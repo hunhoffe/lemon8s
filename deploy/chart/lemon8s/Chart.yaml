@@ -3,3 +3,4 @@ name: lemon8s
 description: Lemonade's server on Kubernetes, on one host
 type: application
 version: 0.1.0
+kubeVersion: ">=1.35.0-0"

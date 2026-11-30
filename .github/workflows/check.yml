@@ -70,8 +70,10 @@ jobs:
           {
             helm template lemonade deploy/chart/lemon8s --set "deviceGroups={992}"
             echo ---
-            helm template lemonade deploy/chart/lemon8s -f "$every"
+            helm template lemonade deploy/chart/lemon8s -f "$every" | tee "$RUNNER_TEMP/every.yaml"
           } > "$RUNNER_TEMP/chart.yaml"
+          # With apiKey.existingSecret set, as GitOps tools need it, a second render matches the first.
+          helm template lemonade deploy/chart/lemon8s -f "$every" | diff "$RUNNER_TEMP/every.yaml" -
           for kubernetes in 1.35.0 1.36.0 "${K3S_VERSION%%+*}"; do
             docker run --rm -i ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e \
               -strict -summary -kubernetes-version "${kubernetes#v}" - < "$RUNNER_TEMP/chart.yaml"
@@ -85,6 +87,31 @@ jobs:
             docker.io/rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color
           docker run --rm -v "$PWD:/repo" -w /repo --entrypoint shellcheck \
             docker.io/rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 .github/scripts/*.sh
+          docker run --rm -v "$PWD:/repo:ro" -w /repo \
+            ghcr.io/zizmorcore/zizmor:1.33.1@sha256:ecd3ffe6158de1322e05a044ed43749bee12b1dccb7e1a7859bc6ac4b2a1c516 --offline .
+
+  helm3:
+    name: Chart on Helm 3
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.22.1
+          checksum-policy: required
+
+      - name: Lint and render the chart with Helm 3
+        run: |
+          [ "$(helm version --template '{{.Version}}')" = v3.22.1 ]
+          every=deploy/chart/lemon8s/tests/all-values.yaml
+          helm lint --strict deploy/chart/lemon8s --set "deviceGroups={992}"
+          helm lint --strict deploy/chart/lemon8s -f "$every"
+          helm template lemonade deploy/chart/lemon8s --set "deviceGroups={992}" >/dev/null
+          helm template lemonade deploy/chart/lemon8s -f "$every" >/dev/null
 
   comment-slop:
     name: Comment check
@@ -108,7 +135,7 @@ jobs:
           python3 -I "$RUNNER_TEMP/check_comment_slop.py" --from-ref "$(git merge-base "origin/$BASE_REF" HEAD)" --to-ref HEAD
 
   e2e-cpu:
-    name: End-to-end on the CPU, after an upgrade
+    name: End-to-end on K3s, after an upgrade
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -127,7 +154,7 @@ jobs:
           git archive HEAD^ deploy/chart/lemon8s | tar -x -C "$RUNNER_TEMP/base"
 
       - name: Install the base chart, upgrade to this one, and run the end-to-end tests
-        uses: ./.github/actions/e2e-cpu
+        uses: ./.github/actions/e2e-cpu # zizmor: ignore[self-repository] actionlint 1.7.12 rejects $/
         timeout-minutes: 20
         with:
           upgrade-from: ${{ runner.temp }}/base/deploy/chart/lemon8s
@@ -139,7 +166,7 @@ jobs:
           kubectl -n lemonade exec deploy/lemonade -- lemonade list --downloaded | grep -w "$MODEL"
           kubectl -n lemonade get secret lemonade-api-key -o jsonpath='{.data}' | sha256sum -c "$RUNNER_TEMP/keys.sha256"
 
-      - name: Upgrade again, uninstall, which keeps the models' volume, and install again
+      - name: Upgrade again, then uninstall and install again, keeping the models' volume
         run: |
           helm -n lemonade upgrade lemonade deploy/chart/lemon8s --reset-then-reuse-values
           kubectl -n lemonade rollout status deploy/lemonade --timeout=15m
@@ -190,7 +217,7 @@ jobs:
           timeout 120 bash -c 'until kubectl get nodes | grep -q " Ready"; do sleep 5; done' || { kubectl get nodes -o wide; exit 1; }
 
       - name: Install lemon8s and run the end-to-end tests
-        uses: ./.github/actions/e2e-cpu
+        uses: ./.github/actions/e2e-cpu # zizmor: ignore[self-repository] actionlint 1.7.12 rejects $/
         timeout-minutes: 10
 
       - name: Cluster state
@@ -226,7 +253,7 @@ jobs:
         run: bash .github/scripts/cluster.sh "$FLAVOR"
 
       - name: Install lemon8s and run the end-to-end tests
-        uses: ./.github/actions/e2e-cpu
+        uses: ./.github/actions/e2e-cpu # zizmor: ignore[self-repository] actionlint 1.7.12 rejects $/
         timeout-minutes: 20
 
       - name: Cluster state
@@ -236,7 +263,7 @@ jobs:
   checks:
     name: Checks
     if: always()
-    needs: [lint, comment-slop, e2e-cpu, e2e-windows, e2e-flavors]
+    needs: [lint, helm3, comment-slop, e2e-cpu, e2e-windows, e2e-flavors]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

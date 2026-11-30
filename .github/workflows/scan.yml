@@ -1,0 +1,42 @@
+name: Image scan
+
+on:
+  schedule:
+    - cron: "43 4 * * 3"
+  push:
+    branches: [main]
+    paths: [deploy/chart/lemon8s/values.yaml]
+  workflow_dispatch:
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  scan:
+    name: Scan the chart's Lemonade image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: HIGH and CRITICAL vulnerabilities with a fix, by Trivy
+        run: |
+          image=$(grep -oE '[a-z0-9][a-z0-9./_-]*:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}' deploy/chart/lemon8s/values.yaml) ||
+            { echo "values.yaml pins no image by digest" >&2; exit 1; }
+          # Never trivy-action, setup-trivy, or Trivy 0.69.4 to 0.69.6, which were compromised.
+          docker run --rm -v "$RUNNER_TEMP:/out" \
+            docker.io/aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb \
+            image --quiet --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --format sarif --output /out/trivy.sarif "$image"
+
+      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: ${{ runner.temp }}/trivy.sarif
+          category: lemonade-image

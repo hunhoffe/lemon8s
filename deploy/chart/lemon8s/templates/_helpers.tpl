@@ -7,5 +7,5 @@ app.kubernetes.io/component: lemonade
 {{- define "lemon8s.labels" -}}
 {{ include "lemon8s.selectorLabels" . }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
-helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
+helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version | replace "+" "_" }}
 {{- end }}

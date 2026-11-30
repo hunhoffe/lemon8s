@@ -6,6 +6,8 @@ updates:
       - /.github/actions/e2e-cpu
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       actions:
         patterns: ["*"]
@@ -14,11 +16,15 @@ updates:
     directory: /tests
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       test-requirements:
         patterns: ["*"]
 
-  - package-ecosystem: helm
+  - package-ecosystem: docker
     directory: /deploy/chart/lemon8s
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7

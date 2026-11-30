@@ -27,7 +27,7 @@ runs:
         helm install lemonade "$CHART" --namespace lemonade --set devices=null --set backend=cpu
         kubectl -n lemonade rollout status deploy/lemonade --timeout=15m
 
-    - name: Download a model, then upgrade to this commit's chart, which keeps it, the keys, and the values
+    - name: Download a model, then upgrade to this commit's chart with the playbook's CPU-only command, which keeps the model and the keys
       if: inputs.upgrade-from
       shell: bash
       env:
@@ -37,12 +37,13 @@ runs:
         kubectl -n lemonade exec deploy/lemonade -- lemonade pull "$MODEL"
         kubectl -n lemonade exec deploy/lemonade -- lemonade list --downloaded | grep -w "$MODEL"
         kubectl -n lemonade get secret lemonade-api-key -o jsonpath='{.data}' | sha256sum > "$RUNNER_TEMP/keys.sha256"
-        helm -n lemonade upgrade lemonade deploy/chart/lemon8s --reset-then-reuse-values
+        helm -n lemonade upgrade lemonade deploy/chart/lemon8s --reset-then-reuse-values --set "devices.amd\.com/gpu=0" --set backend=cpu
+        [ -z "$(kubectl -n lemonade get deploy lemonade -o jsonpath='{.spec.template.spec.containers[0].resources.limits}')" ]
         kubectl -n lemonade rollout status deploy/lemonade --timeout=15m
         kubectl -n lemonade exec deploy/lemonade -- lemonade list --downloaded | grep -w "$MODEL"
         kubectl -n lemonade get secret lemonade-api-key -o jsonpath='{.data}' | sha256sum -c "$RUNNER_TEMP/keys.sha256"
 
-    - name: No other pod reaches Lemonade, until its NetworkPolicy is removed
+    - name: No other pod reaches Lemonade, unless its NetworkPolicy is removed
       shell: bash
       run: |
         ip=$(kubectl -n lemonade get pod -l app.kubernetes.io/component=lemonade -o jsonpath='{.items[0].status.podIP}')
@@ -63,6 +64,14 @@ runs:
         done
         echo "The same pod, without the NetworkPolicy: $result"
         grep -qx reached <<< "$result"
+        helm -n lemonade upgrade lemonade deploy/chart/lemon8s --reset-then-reuse-values
+        for _ in $(seq 10); do
+          result=$(reach)
+          grep -qx blocked <<< "$result" && break
+          sleep 3
+        done
+        echo "The same pod, once an upgrade restores the NetworkPolicy: $result"
+        grep -qx blocked <<< "$result"
         kubectl -n default delete pod reach-lemonade --wait=false
 
     - name: End-to-end tests
