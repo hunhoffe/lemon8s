@@ -26,7 +26,9 @@ apiKey:
   existingSecret: ""
 
 # CPU and memory requests or limits for the pod; devices are added to its limits. A memory
-# limit must leave room for models that load into system memory, as on the CPU backend.
+# limit must leave room for models that load into system memory, as on the CPU backend. With
+# a memory limit, also set settings.ctx_size: otherwise Lemonade sizes the context from the host's
+# memory, and the pod can be OOMKilled when a model loads.
 resources: {}
 
 # Where the pod may run, on a cluster with more than one node. On K3s's default local-path
