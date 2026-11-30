@@ -119,7 +119,7 @@ To make that the default for every model, set `settings.ctx_size=8192` in an upg
 
 ## Questions
 
-**How safe is it?** Only its host can reach it, every request but Lemonade's liveness check needs the API key, and that key can't change Lemonade's settings, though with Lemonade v2026.47.1 it can still download, load, and delete models, install backends, and pass its own llama.cpp arguments. The pod runs without root, privileges, or a writable root filesystem. There's no TLS yet, everyone shares one key, and until llama.cpp's fix for [issue 27148](https://github.com/ggml-org/llama.cpp/issues/27148) ships in a Lemonade release, its cache can carry one conversation's content into another.
+**How safe is it?** Only its host can reach it, every request but Lemonade's liveness check needs the API key, and that key can't change Lemonade's settings, though with the Lemonade release the chart pins, it can still download, load, and delete models, install backends, and pass its own llama.cpp arguments. The pod runs without root, privileges, or a writable root filesystem. There's no TLS yet, everyone shares one key, and until llama.cpp's fix for [issue 27148](https://github.com/ggml-org/llama.cpp/issues/27148) ships in a Lemonade release, its cache can carry one conversation's content into another.
 
 **Does it run on Windows?** Yes, on the CPU, in Rancher Desktop, as [Run it on Windows](#run-it-on-windows) shows.
 

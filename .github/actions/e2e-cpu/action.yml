@@ -24,7 +24,8 @@ runs:
       run: |
         kubectl create namespace lemonade
         kubectl label namespace lemonade pod-security.kubernetes.io/enforce=restricted
-        helm install lemonade "$CHART" --namespace lemonade --set devices=null --set backend=cpu
+        # A fixed context keeps memory use the same everywhere: Lemonade's auto-tune reads /proc/meminfo, which ignores a container's memory limit.
+        helm install lemonade "$CHART" --namespace lemonade --set devices=null --set backend=cpu --set settings.ctx_size=8192
         kubectl -n lemonade rollout status deploy/lemonade --timeout=15m
 
     - name: Download a model, then upgrade to this commit's chart with the playbook's CPU-only command, which keeps the model and the keys
