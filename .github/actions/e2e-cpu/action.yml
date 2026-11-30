@@ -44,36 +44,70 @@ runs:
         kubectl -n lemonade exec deploy/lemonade -- lemonade list --downloaded | grep -w "$MODEL"
         kubectl -n lemonade get secret lemonade-api-key -o jsonpath='{.data}' | sha256sum -c "$RUNNER_TEMP/keys.sha256"
 
-    - name: No other pod reaches Lemonade, unless its NetworkPolicy is removed
+    - name: Install the PodMonitor CRD, then create a PodMonitor with the playbook's command
+      if: inputs.upgrade-from
+      shell: bash
+      env:
+        PODMONITOR_CRD: https://raw.githubusercontent.com/prometheus-operator/prometheus-operator/v0.95.2/example/prometheus-operator-crd/monitoring.coreos.com_podmonitors.yaml
+        PODMONITOR_CRD_SHA256: 29d555a01b8559d560376ecefc1bf84a15eca3066bf97020f81d87c552709cf6
+      run: |
+        curl -fsSL -o "$RUNNER_TEMP/podmonitors.yaml" "$PODMONITOR_CRD"
+        echo "$PODMONITOR_CRD_SHA256  $RUNNER_TEMP/podmonitors.yaml" | sha256sum -c
+        kubectl apply --server-side -f "$RUNNER_TEMP/podmonitors.yaml"
+        kubectl wait --for=condition=Established crd/podmonitors.monitoring.coreos.com --timeout=1m
+        helm -n lemonade upgrade lemonade deploy/chart/lemon8s --reset-then-reuse-values --set metrics.podMonitor.enabled=true --set metrics.podMonitor.labels.release=kube-prometheus-stack
+
+    - name: No other pod reaches Lemonade, unless its NetworkPolicy is removed or the playbook's metrics NetworkPolicy admits it
       shell: bash
       run: |
         ip=$(kubectl -n lemonade get pod -l app.kubernetes.io/component=lemonade -o jsonpath='{.items[0].status.podIP}')
-        kubectl -n default run reach-lemonade --restart=Never \
-          --image=docker.io/library/busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec -- sleep 600
-        kubectl -n default wait pod/reach-lemonade --for=condition=Ready --timeout=2m
+        kubectl create namespace monitoring
+        for pod in prometheus other; do
+          kubectl -n monitoring run "$pod" --restart=Never --labels="app.kubernetes.io/name=$pod" \
+            --image=docker.io/library/busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec -- sleep 600
+        done
+        kubectl -n monitoring wait pod/prometheus pod/other --for=condition=Ready --timeout=2m
         reach() {
-          kubectl -n default exec reach-lemonade -- sh -c "wget -q -T 5 -O /dev/null http://$ip:13305/live && echo reached || echo blocked"
+          kubectl -n monitoring exec "$1" -- sh -c "wget -q -T 5 -O /dev/null http://$ip:13305/live && echo reached || echo blocked"
         }
-        result=$(reach)
-        echo "A pod in another namespace: $result"
-        grep -qx blocked <<< "$result"
+        for pod in prometheus other; do
+          result=$(reach "$pod")
+          echo "The $pod pod, in another namespace: $result"
+          grep -qx blocked <<< "$result"
+        done
         kubectl -n lemonade delete networkpolicy lemonade
         for _ in 1 2 3 4 5; do
-          result=$(reach)
+          result=$(reach other)
           grep -qx reached <<< "$result" && break
           sleep 3
         done
-        echo "The same pod, without the NetworkPolicy: $result"
+        echo "The other pod, without the NetworkPolicy: $result"
         grep -qx reached <<< "$result"
         helm -n lemonade upgrade lemonade deploy/chart/lemon8s --reset-then-reuse-values
         for _ in $(seq 10); do
-          result=$(reach)
+          result=$(reach other)
           grep -qx blocked <<< "$result" && break
           sleep 3
         done
-        echo "The same pod, once an upgrade restores the NetworkPolicy: $result"
+        echo "The other pod, once an upgrade restores the NetworkPolicy: $result"
         grep -qx blocked <<< "$result"
-        kubectl -n default delete pod reach-lemonade --wait=false
+        # The playbook's own command, so the documented policy is the one tested. Windows checks it out with CRLF.
+        [ "$(grep -c "<<'EOF'" docs/playbooks/lemonade-on-kubernetes.md)" = 1 ]
+        tr -d '\r' < docs/playbooks/lemonade-on-kubernetes.md | sed -n "/<<'EOF'$/,/^EOF$/p" > "$RUNNER_TEMP/metrics-policy.sh"
+        grep -q 'name: lemonade-metrics' "$RUNNER_TEMP/metrics-policy.sh"
+        bash -e "$RUNNER_TEMP/metrics-policy.sh"
+        key=$(kubectl -n lemonade get secret lemonade-api-key -o jsonpath='{.data.api-key}' | base64 -d)
+        for _ in $(seq 10); do
+          metrics=$(kubectl -n monitoring exec prometheus -- sh -c "wget -q -T 5 -O - --header 'Authorization: Bearer $key' http://$ip:13305/metrics || true")
+          grep -qx 'lemonade_server_up 1' <<< "$metrics" && break
+          sleep 3
+        done
+        echo "The prometheus pod, once the playbook's policy admits it, read $(grep -c '^lemonade_' <<< "$metrics") samples from /metrics"
+        grep -qx 'lemonade_server_up 1' <<< "$metrics"
+        result=$(reach other)
+        echo "The other pod, beside it: $result"
+        grep -qx blocked <<< "$result"
+        kubectl -n monitoring delete pod prometheus other --wait=false
 
     - name: End-to-end tests
       shell: bash

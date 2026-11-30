@@ -1,0 +1,18 @@
+{{- if ((.Values.metrics).podMonitor).enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    {{- merge (deepCopy (((.Values.metrics).podMonitor).labels | default (dict))) (include "lemon8s.labels" . | fromYaml) | toYaml | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "lemon8s.selectorLabels" . | nindent 6 }}
+  podMetricsEndpoints:
+    - port: http
+      authorization:
+        credentials:
+          name: {{ .Values.apiKey.existingSecret | default (printf "%s-api-key" .Release.Name) }}
+          key: api-key
+{{- end }}

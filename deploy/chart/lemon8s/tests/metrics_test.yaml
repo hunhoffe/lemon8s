@@ -1,0 +1,78 @@
+suite: the PodMonitor
+templates:
+  - podmonitor.yaml
+release:
+  name: lemonade
+  namespace: lemonade
+tests:
+  - it: creates no PodMonitor unless asked
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: renders with values from a release that had no metrics, as --reuse-values keeps them
+    set:
+      metrics: null
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: scrapes /metrics on the pod's port with the api-key, never the admin key
+    set:
+      metrics.podMonitor.enabled: true
+    asserts:
+      - isKind:
+          of: PodMonitor
+      - isAPIVersion:
+          of: monitoring.coreos.com/v1
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/name: lemon8s
+            app.kubernetes.io/instance: lemonade
+            app.kubernetes.io/component: lemonade
+      - equal:
+          path: spec.podMetricsEndpoints
+          value:
+            - port: http
+              authorization:
+                credentials:
+                  name: lemonade-api-key
+                  key: api-key
+
+  - it: reads the api-key from a Secret of your own
+    set:
+      metrics.podMonitor.enabled: true
+      apiKey.existingSecret: team-keys
+    asserts:
+      - equal:
+          path: spec.podMetricsEndpoints[0].authorization.credentials
+          value:
+            name: team-keys
+            key: api-key
+
+  - it: carries the labels a Prometheus selects monitors by, beside its own
+    set:
+      metrics.podMonitor.enabled: true
+      metrics.podMonitor.labels:
+        release: kube-prometheus-stack
+    asserts:
+      - equal:
+          path: metadata.labels.release
+          value: kube-prometheus-stack
+      - equal:
+          path: metadata.labels["app.kubernetes.io/instance"]
+          value: lemonade
+
+  - it: renders a label it already sets once, with your value
+    set:
+      metrics.podMonitor.enabled: true
+      metrics.podMonitor.labels:
+        app.kubernetes.io/managed-by: argocd
+    asserts:
+      - equal:
+          path: metadata.labels["app.kubernetes.io/managed-by"]
+          value: argocd
+      - equal:
+          path: metadata.labels["app.kubernetes.io/name"]
+          value: lemon8s

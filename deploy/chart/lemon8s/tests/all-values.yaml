@@ -31,3 +31,8 @@ affinity:
 storage:
   size: 50Gi
   className: fast-ssd
+metrics:
+  podMonitor:
+    enabled: true
+    labels:
+      release: kube-prometheus-stack

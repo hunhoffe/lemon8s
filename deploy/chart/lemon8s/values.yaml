@@ -43,3 +43,13 @@ affinity: {}
 storage:
   size: 100Gi
   className: ""
+
+# A Prometheus Operator PodMonitor for Lemonade's /metrics. It sends the api-key, which the
+# operator copies into Prometheus's generated config Secret, so Prometheus, and anyone who can
+# read Secrets in its namespace, can also call the API. The operator's CRDs must be installed,
+# and a NetworkPolicy of your own must admit Prometheus, as the playbook shows.
+metrics:
+  podMonitor:
+    enabled: false
+    # Labels your Prometheus selects monitors by, such as release: kube-prometheus-stack.
+    labels: {}
