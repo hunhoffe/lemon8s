@@ -1,0 +1,72 @@
+use crate::label::Label;
+
+/// Why a call was refused. It carries labels and object names, never content, so a decision
+/// stays explainable without exposing restricted data. Only `reason` goes to clients.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Denial {
+    /// The session's `User` was deleted, or deleted and created again.
+    UserRevoked,
+    /// The session was deleted, or deleted and created again.
+    SessionClosed,
+    /// The session is past its `expiresAt`.
+    SessionExpired,
+    /// A session would live past the install's maximum lifetime from its creation: `latest` is
+    /// the latest `expiresAt` allowed.
+    ExpiryBeyondMaximum {
+        latest: String,
+    },
+    LabelExceedsClearance {
+        requested: Label,
+        clearance: Label,
+    },
+    UnknownDeployment,
+    /// The deployment serves another label than the session's. It names neither, since the
+    /// deployment's can hold tags outside the session's clearance.
+    DeploymentServesOtherLabel,
+    /// No deployment of `model` serves the session's label.
+    NoDeploymentForLabel {
+        model: String,
+    },
+    /// The deployment doesn't serve `model`, which the request named.
+    DeploymentServesOtherModel {
+        model: String,
+    },
+    NodeNotReady {
+        node: String,
+    },
+    DeploymentNotReady {
+        deployment: String,
+    },
+    UnknownRequest,
+    RequestNotUnstarted,
+    RequestNotStarted,
+    /// What the request runs on was replaced: its node, deployment, or `Model` was deleted and
+    /// created again, or its node deleted.
+    RequestCut,
+    /// A watch has failed for longer than control trusts its cache, so nothing can be checked.
+    WatchFailing,
+}
+
+impl Denial {
+    /// The denial's kind, for logs and error replies.
+    pub fn reason(&self) -> &'static str {
+        match self {
+            Denial::UserRevoked => "user_revoked",
+            Denial::SessionClosed => "session_closed",
+            Denial::SessionExpired => "session_expired",
+            Denial::ExpiryBeyondMaximum { .. } => "expiry_beyond_maximum",
+            Denial::LabelExceedsClearance { .. } => "label_exceeds_clearance",
+            Denial::UnknownDeployment => "unknown_deployment",
+            Denial::DeploymentServesOtherLabel => "deployment_serves_other_label",
+            Denial::NoDeploymentForLabel { .. } => "no_deployment_for_label",
+            Denial::DeploymentServesOtherModel { .. } => "deployment_serves_other_model",
+            Denial::NodeNotReady { .. } => "node_not_ready",
+            Denial::DeploymentNotReady { .. } => "deployment_not_ready",
+            Denial::UnknownRequest => "unknown_request",
+            Denial::RequestNotUnstarted => "request_not_unstarted",
+            Denial::RequestNotStarted => "request_not_started",
+            Denial::RequestCut => "request_cut",
+            Denial::WatchFailing => "watch_failing",
+        }
+    }
+}

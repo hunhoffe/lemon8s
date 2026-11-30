@@ -1,0 +1,72 @@
+{
+  "apiVersion": "v1",
+  "items": [
+    {
+      "apiVersion": "admissionregistration.k8s.io/v1",
+      "kind": "ValidatingAdmissionPolicy",
+      "metadata": {
+        "name": "lemon8s-sessions"
+      },
+      "spec": {
+        "failurePolicy": "Fail",
+        "matchConstraints": {
+          "resourceRules": [
+            {
+              "apiGroups": [
+                "lemon8s.io"
+              ],
+              "apiVersions": [
+                "*"
+              ],
+              "operations": [
+                "CREATE",
+                "UPDATE"
+              ],
+              "resources": [
+                "sessions"
+              ]
+            }
+          ]
+        },
+        "validations": [
+          {
+            "expression": "request.operation != 'CREATE' || 'lemon8s:operators' in request.userInfo.groups",
+            "message": "only lemon8s:operators create sessions",
+            "reason": "Forbidden"
+          },
+          {
+            "expression": "request.operation != 'CREATE' || (has(object.metadata.ownerReferences) && size(object.metadata.ownerReferences) == 1 && object.metadata.ownerReferences[0].kind == 'User' && object.metadata.ownerReferences[0].apiVersion.startsWith('lemon8s.io/'))",
+            "message": "a session has exactly one owner, its User",
+            "reason": "Forbidden"
+          },
+          {
+            "expression": "request.operation != 'UPDATE' || !has(object.metadata.ownerReferences) || object.metadata.ownerReferences.all(o, has(oldObject.metadata.ownerReferences) && o in oldObject.metadata.ownerReferences)",
+            "message": "a session's owner never changes, though it can be removed",
+            "reason": "Forbidden"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "admissionregistration.k8s.io/v1",
+      "kind": "ValidatingAdmissionPolicyBinding",
+      "metadata": {
+        "name": "lemon8s-sessions-lemonade"
+      },
+      "spec": {
+        "matchResources": {
+          "namespaceSelector": {
+            "matchLabels": {
+              "kubernetes.io/metadata.name": "lemonade"
+            }
+          }
+        },
+        "policyName": "lemon8s-sessions",
+        "validationActions": [
+          "Deny"
+        ]
+      }
+    }
+  ],
+  "kind": "List"
+}

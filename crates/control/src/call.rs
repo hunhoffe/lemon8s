@@ -1,0 +1,95 @@
+use policy::{Denial, Label};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorCode {
+    /// The policy refused; `denial` says why.
+    Denied,
+    /// No session has this key hash, or its `User` is gone; or, with `denial`, the session
+    /// expired.
+    InvalidApiKey,
+    /// The session may use what it named, but it isn't ready now. From `open_request`,
+    /// `unready` lists the deployments serving the model; from `dispatch`, `denial` names the
+    /// node or deployment.
+    NotReady,
+    /// The call doesn't fit the request's state, or names a request the key's session doesn't
+    /// hold: a bug in the gateway, or a request it was told was cut.
+    BadCall,
+    /// Control can't decide now: its caches haven't listed everything yet, or a watch has
+    /// failed for longer than `STALE_AFTER`.
+    Unavailable,
+}
+
+/// A refused call. Only `code`, `denial`'s `reason`, and `unready` go to clients.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorReply {
+    pub code: ErrorCode,
+    pub denial: Option<Denial>,
+    /// For `NotReady` from `open_request`: the deployments serving the model at the session's
+    /// label.
+    pub unready: Vec<String>,
+}
+
+impl From<ErrorCode> for ErrorReply {
+    fn from(code: ErrorCode) -> Self {
+        Self {
+            code,
+            denial: None,
+            unready: Vec::new(),
+        }
+    }
+}
+
+impl From<Denial> for ErrorReply {
+    fn from(denial: Denial) -> Self {
+        let code = match denial {
+            Denial::SessionExpired => ErrorCode::InvalidApiKey,
+            Denial::NodeNotReady { .. } | Denial::DeploymentNotReady { .. } => ErrorCode::NotReady,
+            Denial::UnknownRequest | Denial::RequestNotUnstarted | Denial::RequestNotStarted => {
+                ErrorCode::BadCall
+            }
+            _ => ErrorCode::Denied,
+        };
+        Self {
+            code,
+            denial: Some(denial),
+            unready: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidate {
+    pub deployment: String,
+    pub model: String,
+    pub node: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestOpened {
+    pub request: u64,
+    pub session: String,
+    pub label: Label,
+    pub candidates: Vec<Candidate>,
+    /// Deployments at the session's label that would be candidates if they were ready: with no
+    /// candidates, an empty list means none serves the label, and a full one that none is ready.
+    pub unready: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelList {
+    pub session: String,
+    pub label: Label,
+    /// Ascending, without duplicates.
+    pub models: Vec<String>,
+}
+
+/// An open request that no longer passes its checks, ended by control: the gateway cuts its
+/// stream and erases what it cached for the session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use = "control has ended the request: cut its stream"]
+pub struct Cut {
+    pub request: u64,
+    /// The `Session`'s UID.
+    pub session: String,
+    pub denial: Denial,
+}

@@ -23,7 +23,7 @@ Before you ask for review, check your change the way reviewers will:
 
 ## Tests
 
-Every pull request runs [the checks](workflows/check.yml): spelling, Markdown, and links; Python lint and format; the chart's lint, schema, and [unit tests](../deploy/chart/lemon8s/tests), and until February 2027 its lint and render with Helm 3; the workflows and scripts, with actionlint, shellcheck, and [zizmor](https://docs.zizmor.sh/); and Lemonade's [comment check](https://github.com/lemonade-sdk/lemonade/blob/main/tools/check_comment_slop.py) on the lines a pull request changes. The chart must render the same twice with `apiKey.existingSecret` set, as GitOps users need; without it, each render generates new keys. Among other things, zizmor refuses triggers, such as `pull_request_target`, that run with the repository's secrets on events outsiders can start. On the CPU, the end-to-end tests below and a check that the chart's NetworkPolicy keeps other pods out run on Linux in K3s, kind, k0s, minikube, RKE2, and kubeadm, each started by [cluster.sh](scripts/cluster.sh), and on Windows in [Rancher Desktop](https://rancherdesktop.io). That check removes the policy to prove other pods then get through, and restores it before the tests. A second check applies the [playbook's](../docs/playbooks/lemonade-on-kubernetes.md#collect-its-metrics) metrics NetworkPolicy as written: a pod it admits must read `/metrics`, and another pod in its namespace must stay out. A pull request can merge once the **Checks** job passes, which needs all of these. On your first pull request, the checks start once a maintainer approves them.
+Every pull request runs [the checks](workflows/check.yml): spelling, Markdown, and links; Python lint and format; the chart's lint, schema, and [unit tests](../deploy/chart/lemon8s/tests), and until February 2027 its lint and render with Helm 3; the Rust crates' format, lints, and tests, control's also against a kind cluster, and their licenses, advisories, and notices; the workflows and scripts, with actionlint, shellcheck, and [zizmor](https://docs.zizmor.sh/); and Lemonade's [comment check](https://github.com/lemonade-sdk/lemonade/blob/main/tools/check_comment_slop.py) on the lines a pull request changes. The chart must render the same twice with `apiKey.existingSecret` set, as GitOps users need; without it, each render generates new keys. Among other things, zizmor refuses triggers, such as `pull_request_target`, that run with the repository's secrets on events outsiders can start. On the CPU, the end-to-end tests below and a check that the chart's NetworkPolicy keeps other pods out run on Linux in K3s, kind, k0s, minikube, RKE2, and kubeadm, each started by [cluster.sh](scripts/cluster.sh), and on Windows in [Rancher Desktop](https://rancherdesktop.io). That check removes the policy to prove other pods then get through, and restores it before the tests. A second check applies the [playbook's](../docs/playbooks/lemonade-on-kubernetes.md#collect-its-metrics) metrics NetworkPolicy as written: a pod it admits must read `/metrics`, and another pod in its namespace must stay out. A pull request can merge once the **Checks** job passes, which needs all of these. On your first pull request, the checks start once a maintainer approves them.
 
 Every week, and whenever `main`'s values.yaml changes, [a scan](workflows/scan.yml) checks the chart's Lemonade image with Trivy and lists its HIGH and CRITICAL vulnerabilities that have a fix on the repository's **Security** tab. The scan doesn't run on pull requests, because a fork's read-only token can't upload its results.
 
@@ -47,9 +47,25 @@ python3 -m venv .venv
 .venv/bin/pytest tests --backend vulkan
 ```
 
+The Rust crates in [`crates`](../crates) build with the toolchain that [rust-toolchain.toml](../crates/rust-toolchain.toml) pins. To check them with nothing installed and nothing written to your home directory, run them in Rust's image, with its caches in `/tmp/lemon8s-cargo`, and run control's API-server tests against a throwaway [kind](https://kind.sigs.k8s.io) cluster on the Kubernetes CI uses. Those tests apply the custom resource definitions, the RBAC in [rbac.json](../crates/control/tests/rbac.json), and the admission policy in [admission.json](../crates/control/tests/admission.json) themselves:
+
+```bash
+mkdir -p /tmp/lemon8s-cargo
+rust() {
+  docker run --rm --network host --user "$(id -u):$(id -g)" -v /tmp/lemon8s-cargo:/cache -v "$PWD:/repo" -w /repo/crates \
+    -e CARGO_HOME=/cache/cargo -e RUSTUP_HOME=/cache/rustup -e CARGO_TARGET_DIR=/cache/target -e LEMON8S_KUBECONFIG=/cache/kubeconfig \
+    docker.io/library/rust:1.100.0-slim-trixie@sha256:6f14b2b4b278ec0d50aa1d69541c304ce0f95e0f6268487aa9924af1c2e9aebe "$@"
+}
+rust sh -c 'cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked'
+kind create cluster --name lemon8s-test --kubeconfig /tmp/lemon8s-cargo/kubeconfig \
+  --image kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0
+rust cargo test --locked --test kube -- --ignored
+kind delete cluster --name lemon8s-test --kubeconfig /tmp/lemon8s-cargo/kubeconfig
+```
+
 Install or upgrade with the backend you mean to test, such as `--set backend=vulkan`, and pass the same name to `--backend`. CI runs the end-to-end tests only on the CPU, so a pull request that changes the chart should also state which GPU backends and hardware they passed on. If you have no GPU to test on, say so, and a maintainer will run them.
 
-Dependabot updates the actions, the test requirements, and Lemonade's image in [values.yaml](../deploy/chart/lemon8s/values.yaml), its tag and digest together. The other pins, such as the zizmor and Trivy images in [check.yml](workflows/check.yml) and [scan.yml](workflows/scan.yml), Helm in [release.yml](workflows/release.yml), and the versions in [cluster.sh](scripts/cluster.sh), the [end-to-end action](actions/e2e-cpu/action.yml), and the README, are updated by hand, along with the checksum or digest beside each. Keep kind, the schema check, and the chart's `kubeVersion` on the oldest supported Kubernetes.
+Dependabot updates the actions, the test requirements, the Rust crates, and Lemonade's image in [values.yaml](../deploy/chart/lemon8s/values.yaml), its tag and digest together. The other pins, such as the zizmor and Trivy images and the cargo-deny and cargo-about releases in [check.yml](workflows/check.yml) and [scan.yml](workflows/scan.yml), Helm in [release.yml](workflows/release.yml), Rust in rust-toolchain.toml and in the image above, and the versions in [cluster.sh](scripts/cluster.sh), the [end-to-end action](actions/e2e-cpu/action.yml), and the README, are updated by hand, along with the checksum or digest beside each. Keep kind, the schema check, and the chart's `kubeVersion` on the oldest supported Kubernetes.
 
 Admins release from the browser, as [RELEASING.md](RELEASING.md) describes. Once the chart's version is an alpha, every pull request checks that the README installs that version.
 

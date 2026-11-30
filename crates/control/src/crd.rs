@@ -1,0 +1,253 @@
+//! The operator's configuration as Kubernetes custom resources (`lemon8s.io/v1alpha1`), applied
+//! with Helm or kubectl and watched by control, and the sessions that hold people's keys. The API
+//! server enforces their shape and transition rules (`OpenAPI` patterns and CEL).
+
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+
+use k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::CustomResourceDefinition;
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::{Condition, Time};
+use kube::core::CustomResourceExt;
+use kube::{CustomResource, KubeSchema};
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use crate::Name;
+
+/// The schema of a resource's list of tags: at most 64, each a `Name`.
+#[derive(JsonSchema)]
+pub struct Tags(#[schemars(length(max = 64))] pub Vec<Name>);
+
+/// A person, named by `metadata.name`. Deleting it revokes them: their sessions are deleted with
+/// it, and a `User` created again under the same name is someone new, with no keys.
+#[derive(CustomResource, KubeSchema, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[kube(
+    group = "lemon8s.io",
+    version = "v1alpha1",
+    kind = "User",
+    namespaced,
+    shortname = "l8suser",
+    printcolumn = r#"{"name":"Clearance","type":"string","jsonPath":".spec.clearance"}"#,
+    printcolumn = r#"{"name":"Age","type":"date","jsonPath":".metadata.creationTimestamp"}"#
+)]
+#[serde(rename_all = "camelCase")]
+pub struct UserSpec {
+    /// Tags the user is cleared for (empty: public only).
+    #[schemars(with = "Tags")]
+    pub clearance: Vec<String>,
+}
+
+/// One conversation's key, named by the key's SHA-256 in lowercase hex and owned by its `User`.
+#[derive(CustomResource, KubeSchema, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[kube(
+    group = "lemon8s.io",
+    version = "v1alpha1",
+    kind = "Session",
+    namespaced,
+    printcolumn = r#"{"name":"User","type":"string","jsonPath":".metadata.ownerReferences[0].name"}"#,
+    printcolumn = r#"{"name":"Label","type":"string","jsonPath":".spec.label"}"#,
+    printcolumn = r#"{"name":"Expires","type":"string","jsonPath":".spec.expiresAt"}"#,
+    printcolumn = r#"{"name":"Age","type":"date","jsonPath":".metadata.creationTimestamp"}"#
+)]
+#[x_kube(validation = Rule::new("self == oldSelf").message("a session never changes"))]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSpec {
+    /// The conversation's tags (empty: public).
+    #[schemars(with = "Tags")]
+    pub label: Vec<String>,
+    /// When the key stops working, by control's clock, so leave a margin for clock skew. It
+    /// stops at the API server's `creationTimestamp` plus the install's maximum lifetime if
+    /// that's earlier, and control deletes the session after.
+    pub expires_at: Time,
+}
+
+/// An engine serving one model on one node, to sessions of exactly one label, named by
+/// `metadata.name`.
+#[derive(CustomResource, KubeSchema, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[kube(
+    group = "lemon8s.io",
+    version = "v1alpha1",
+    kind = "ModelDeployment",
+    namespaced,
+    status = "ResourceStatus",
+    shortname = "mdep",
+    printcolumn = r#"{"name":"Node","type":"string","jsonPath":".spec.node"}"#,
+    printcolumn = r#"{"name":"Model","type":"string","jsonPath":".spec.model"}"#,
+    printcolumn = r#"{"name":"Trusted","type":"string","jsonPath":".spec.trustedFor"}"#,
+    printcolumn = r#"{"name":"Ready","type":"string","jsonPath":".status.conditions[?(@.type==\"Ready\")].status"}"#,
+    printcolumn = r#"{"name":"Age","type":"date","jsonPath":".metadata.creationTimestamp"}"#
+)]
+#[x_kube(validation = Rule::new("self.node == oldSelf.node && self.model == oldSelf.model")
+    .message("node and model are immutable: create a new ModelDeployment"))]
+#[serde(rename_all = "camelCase")]
+pub struct ModelDeploymentSpec {
+    /// The Node of this cluster the engine runs on.
+    #[schemars(length(min = 1, max = 253))]
+    pub node: String,
+    /// The `metadata.name` of the Model it serves.
+    #[schemars(length(min = 1, max = 253))]
+    pub model: String,
+    /// Tags this engine serves. The engine's label is the tags both here and in its Model's
+    /// `approvedFor`, and it serves only sessions of exactly that label: a `[finance]` session
+    /// never goes to a `[finance, legal]` engine. Empty: public sessions only.
+    #[schemars(with = "Tags")]
+    pub trusted_for: Vec<String>,
+    /// The Service in front of the engine pod, in this namespace and labeled
+    /// `app.kubernetes.io/name=engine`: the engine is ready when the `EndpointSlices` the
+    /// `EndpointSlice` controller keeps for it list a ready endpoint on `node`. Without one,
+    /// control has no readiness signal and never places work on the engine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_service: Option<ServiceRef>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, KubeSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceRef {
+    #[schemars(length(min = 1, max = 63))]
+    pub name: String,
+}
+
+/// An approved model, named by `metadata.name`, in Lemonade's own terms: its recipe, labels, and
+/// checkpoints pass through to Lemonade untouched, whatever engine the recipe names.
+#[derive(CustomResource, KubeSchema, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[kube(
+    group = "lemon8s.io",
+    version = "v1alpha1",
+    kind = "Model",
+    namespaced,
+    shortname = "l8smodel",
+    printcolumn = r#"{"name":"Served as","type":"string","jsonPath":".spec.name"}"#,
+    printcolumn = r#"{"name":"Recipe","type":"string","jsonPath":".spec.recipe"}"#,
+    printcolumn = r#"{"name":"Approved","type":"string","jsonPath":".spec.approvedFor"}"#,
+    printcolumn = r#"{"name":"Age","type":"date","jsonPath":".metadata.creationTimestamp"}"#
+)]
+#[x_kube(validation = Rule::new("self.source == oldSelf.source && self.checkpoints == oldSelf.checkpoints")
+    .message("source and checkpoints are immutable: create a new Model"))]
+#[serde(rename_all = "camelCase")]
+pub struct ModelSpec {
+    /// The model name clients request, and the `NAME` Lemonade registers it under (`user.NAME`,
+    /// its key in `user_models.json`). When two Models share it, only the older is served.
+    #[schemars(with = "Name")]
+    pub name: String,
+    /// Lemonade's recipe, such as `llamacpp`, `whispercpp`, or `sd-cpp`.
+    #[schemars(length(min = 1, max = 63))]
+    pub recipe: String,
+    /// Lemonade's `recipe_options` for this model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Options")]
+    pub recipe_options: Option<Map<String, Value>>,
+    /// Lemonade's labels for this model, such as `vision` or `embeddings`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 32), inner(length(min = 1, max = 63)))]
+    pub labels: Vec<String>,
+    /// The registry every checkpoint comes from, as Lemonade names it.
+    #[serde(default = "huggingface")]
+    #[schemars(length(min = 1, max = 63))]
+    pub source: String,
+    /// Each file the model needs, by its role in Lemonade (`main`, `mmproj`, `vae`, and so on).
+    #[schemars(with = "Checkpoints")]
+    pub checkpoints: BTreeMap<String, Checkpoint>,
+    /// Tags whose data this model is approved to receive. Each engine of it serves the tags both
+    /// here and in its own `trustedFor`, and only sessions of exactly that label.
+    #[schemars(with = "Tags")]
+    pub approved_for: Vec<String>,
+}
+
+fn huggingface() -> String {
+    "huggingface".to_owned()
+}
+
+/// One role's files: Lemonade's checkpoint for it, and each file it resolves to, pinned.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Checkpoint {
+    /// Lemonade's checkpoint, such as `unsloth/Qwen3-0.6B-GGUF:Q4_0`.
+    #[schemars(length(min = 1, max = 512))]
+    pub checkpoint: String,
+    /// Each file's path in the repository, to its SHA-256 in lowercase hex.
+    #[schemars(with = "Files")]
+    pub files: BTreeMap<String, String>,
+}
+
+/// The schema of `ModelSpec::recipe_options`: any object, kept as it is.
+struct Options;
+
+impl JsonSchema for Options {
+    fn schema_name() -> Cow<'static, str> {
+        "Options".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "type": "object",
+            "x-kubernetes-preserve-unknown-fields": true,
+        })
+    }
+}
+
+/// The schema of `ModelSpec::checkpoints`: roles in Lemonade's spelling, `main` among them.
+struct Checkpoints;
+
+impl JsonSchema for Checkpoints {
+    fn schema_name() -> Cow<'static, str> {
+        "Checkpoints".into()
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "type": "object",
+            "maxProperties": 32,
+            "additionalProperties": generator.subschema_for::<Checkpoint>(),
+            "x-kubernetes-validations": [
+                {"rule": "'main' in self", "message": "every model has a main checkpoint"},
+                {
+                    "rule": "self.all(role, role.size() <= 63 && role.matches('^[a-z0-9_]+$'))",
+                    "message": "a role is lowercase letters, digits, and underscores",
+                },
+            ],
+        })
+    }
+}
+
+/// The schema of `Checkpoint::files`: at least one, each path relative and free of dot parts.
+struct Files;
+
+impl JsonSchema for Files {
+    fn schema_name() -> Cow<'static, str> {
+        "Files".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "type": "object",
+            "minProperties": 1,
+            "maxProperties": 64,
+            "additionalProperties": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+            "x-kubernetes-validations": [{
+                "rule": "self.all(path, path.size() <= 512 && path.matches('^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$'))",
+                "message": "a file is a relative path, and no part of it starts with a dot",
+            }],
+        })
+    }
+}
+
+/// What control made of a `ModelDeployment`, in the Kubernetes condition convention: `Accepted`
+/// (its `Model` exists, or why not) and `Ready` (the engine can take work).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default, schemars::JsonSchema)]
+pub struct ResourceStatus {
+    /// Keyed by `type`, so control's server-side apply leaves other writers' conditions alone.
+    #[serde(default)]
+    #[schemars(extend("x-kubernetes-list-type" = "map", "x-kubernetes-list-map-keys" = ["type"]))]
+    pub conditions: Vec<Condition>,
+}
+
+/// Every lemon8s custom resource definition.
+pub fn definitions() -> Vec<CustomResourceDefinition> {
+    vec![
+        User::crd(),
+        Session::crd(),
+        ModelDeployment::crd(),
+        Model::crd(),
+    ]
+}

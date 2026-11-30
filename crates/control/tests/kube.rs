@@ -1,0 +1,1273 @@
+//! Control on a real API server; ignored by default. Run with
+//!
+//!     LEMON8S_KUBECONFIG=<a test cluster's kubeconfig> cargo test -p control --test kube -- --ignored
+//!
+//! Applies control's CRDs from the code (server-side apply), and each test works in its own new
+//! namespace `lemon8s-test-*`, deleted at the end. The first Ready node stands in for the
+//! deployments' node and runs each engine as a pause pod behind a real Service, made ready or not
+//! through a readiness gate, so the `EndpointSlice` controller writes what control reads.
+
+mod common;
+
+use std::time::Duration;
+
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
+use common::{DEPLOYMENT, MODEL, code, denial, deployment, key_hash, model, name, user};
+use control::crd::{self, Model, ModelDeployment, Session, User};
+use control::{Control, DEFAULT_MAX_SESSION_LIFETIME, ErrorCode};
+use k8s_openapi::api::core::v1::{ConfigMap, Namespace, Node, Pod, Secret, Service};
+use k8s_openapi::api::discovery::v1::EndpointSlice;
+use k8s_openapi::api::rbac::v1::{Role, RoleBinding};
+use k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::CustomResourceDefinition;
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
+use k8s_openapi::jiff::{SignedDuration, Timestamp};
+use kube::api::{DeleteParams, DynamicObject, ListParams, Patch, PatchParams, PostParams};
+use kube::config::{KubeConfigOptions, Kubeconfig};
+use kube::core::GroupVersionKind;
+use kube::discovery::{self, Scope};
+use kube::runtime::wait::{await_condition, conditions};
+use kube::{Api, Client, Config, Resource, ResourceExt};
+use policy::Denial;
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
+use tokio::task::JoinSet;
+use tokio::time::Instant;
+
+const SYNC_TIMEOUT: Duration = Duration::from_secs(30);
+/// Room for the garbage collector of a fresh cluster to start and rediscover resources.
+const COLLECTOR_TIMEOUT: Duration = Duration::from_secs(90);
+/// As `STALE_AFTER`'s doc states: control behind an API server that stops answering refuses
+/// within this.
+const FAIL_CLOSED_WITHIN: Duration = Duration::from_secs(80);
+/// Once it answers again: kube's watch backoff, at most 30 s and up to twice that with its
+/// jitter, then a list.
+const RECOVER_WITHIN: Duration = Duration::from_secs(90);
+const RBAC: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/rbac.json");
+const ADMISSION: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/admission.json");
+/// The namespace `rbac.json` and `admission.json` name, wherever an install's namespace goes.
+const INSTALL_NAMESPACE: &str = "lemonade";
+/// Control's `ServiceAccount` in `rbac.json`.
+const CONTROL_ACCOUNT: &str = "lemon8s-control";
+/// The group `rbac.json` and `admission.json` let create sessions, and no one else.
+const OPERATORS: &str = "lemon8s:operators";
+const READY_GATE: &str = "lemon8s.io/test-ready";
+const HOLD: &str = "lemon8s.io/test-hold";
+const READY: [(&str, &str, &str); 2] = [
+    ("Accepted", "True", "Applied"),
+    ("Ready", "True", "EngineReady"),
+];
+
+/// A client for the test cluster, the CRDs installed, a fresh namespace and a Ready node.
+struct Cluster {
+    client: Client,
+    config: Config,
+    namespace: String,
+    node: String,
+}
+
+async fn test_config() -> Config {
+    let path = std::env::var("LEMON8S_KUBECONFIG")
+        .expect("set LEMON8S_KUBECONFIG to the test cluster's kubeconfig");
+    Config::from_custom_kubeconfig(
+        Kubeconfig::read_from(&path).unwrap(),
+        &KubeConfigOptions::default(),
+    )
+    .await
+    .unwrap()
+}
+
+/// `config`, acting as `user`, in `groups`.
+fn impersonating(mut config: Config, user: &str, groups: &[&str]) -> Config {
+    config.auth_info.impersonate = Some(user.to_owned());
+    config.auth_info.impersonate_groups =
+        (!groups.is_empty()).then(|| groups.iter().map(|g| (*g).to_owned()).collect());
+    config
+}
+
+/// Polls `decide` until `wanted` holds of what it returns: a Session made outside control
+/// reaches its cache a moment later.
+async fn until_decided<T: std::fmt::Debug>(
+    decide: impl Fn() -> T,
+    wanted: impl Fn(&T) -> bool,
+) -> T {
+    let deadline = Instant::now() + SYNC_TIMEOUT;
+    loop {
+        let decided = decide();
+        if wanted(&decided) {
+            return decided;
+        }
+        assert!(Instant::now() < deadline, "never: {decided:?}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+impl Cluster {
+    async fn connect() -> Self {
+        let config = test_config().await;
+        let config_for_impersonation = config.clone();
+        let client = Client::try_from(config).unwrap();
+        let crds = Api::<CustomResourceDefinition>::all(client.clone());
+        for definition in crd::definitions() {
+            let name = definition.name_any();
+            crds.patch(
+                &name,
+                &PatchParams::apply("lemon8s-control-test").force(),
+                &Patch::Apply(definition),
+            )
+            .await
+            .unwrap();
+            let established =
+                await_condition(crds.clone(), &name, conditions::is_crd_established());
+            tokio::time::timeout(SYNC_TIMEOUT, established)
+                .await
+                .unwrap_or_else(|_| panic!("{name} not established"))
+                .unwrap();
+        }
+        let mut suffix = [0u8; 4];
+        SystemRandom::new().fill(&mut suffix).unwrap();
+        let namespace = format!("lemon8s-test-{}", hex::encode(suffix));
+        Api::<Namespace>::all(client.clone())
+            .create(
+                &PostParams::default(),
+                &serde_json::from_value(json!({"metadata": {"name": namespace}})).unwrap(),
+            )
+            .await
+            .unwrap();
+        let node = Api::<Node>::all(client.clone())
+            .list(&ListParams::default())
+            .await
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|n| {
+                n.status
+                    .as_ref()
+                    .and_then(|s| s.conditions.as_ref())
+                    .is_some_and(|c| c.iter().any(|c| c.type_ == "Ready" && c.status == "True"))
+            })
+            .expect("a Ready node")
+            .name_any();
+        Self {
+            client,
+            config: config_for_impersonation,
+            namespace,
+            node,
+        }
+    }
+
+    fn api<K>(&self) -> Api<K>
+    where
+        K: Resource<Scope = kube::core::NamespaceResourceScope, DynamicType = ()>,
+    {
+        Api::namespaced(self.client.clone(), &self.namespace)
+    }
+
+    /// `object` as a new object in this namespace: without the fixtures' UID.
+    fn here<K>(&self, object: &K) -> K
+    where
+        K: Resource + Clone,
+    {
+        let mut object = object.clone();
+        object.meta_mut().namespace = Some(self.namespace.clone());
+        object.meta_mut().uid = None;
+        object
+    }
+
+    /// Creates `object` in this namespace, as a new object.
+    async fn create<K>(&self, object: &K) -> K
+    where
+        K: Resource<Scope = kube::core::NamespaceResourceScope, DynamicType = ()>
+            + Clone
+            + serde::Serialize
+            + serde::de::DeserializeOwned
+            + std::fmt::Debug,
+    {
+        self.api::<K>()
+            .create(&PostParams::default(), &self.here(object))
+            .await
+            .unwrap()
+    }
+
+    /// Control watching this namespace as `config` says, once its caches have synced.
+    async fn control(&self, config: Config) -> (Control, JoinSet<()>) {
+        let (control, running) =
+            Control::start(config, &self.namespace, DEFAULT_MAX_SESSION_LIFETIME).unwrap();
+        tokio::time::timeout(SYNC_TIMEOUT, control.synced())
+            .await
+            .expect("control's caches never synced");
+        (control, running)
+    }
+
+    /// Applies the `List` at `path` for an install in this namespace. Returns the cluster-scoped
+    /// objects named for it, for `delete`.
+    async fn apply(&self, path: &str) -> Vec<(Api<DynamicObject>, String)> {
+        let list = std::fs::read_to_string(path)
+            .unwrap()
+            .replace(INSTALL_NAMESPACE, &self.namespace);
+        let list: Value = serde_json::from_str(&list).unwrap();
+        let mut named = Vec::new();
+        for item in list["items"].as_array().unwrap() {
+            let object: DynamicObject = serde_json::from_value(item.clone()).unwrap();
+            let kind = GroupVersionKind::try_from(object.types.as_ref().unwrap()).unwrap();
+            let (resource, capabilities) =
+                discovery::pinned_kind(&self.client, &kind).await.unwrap();
+            let api = if capabilities.scope == Scope::Namespaced {
+                Api::namespaced_with(self.client.clone(), &self.namespace, &resource)
+            } else {
+                Api::all_with(self.client.clone(), &resource)
+            };
+            api.patch(
+                &object.name_any(),
+                &PatchParams::apply("lemon8s-control-test").force(),
+                &Patch::Apply(&object),
+            )
+            .await
+            .unwrap();
+            if capabilities.scope == Scope::Cluster && object.name_any().contains(&self.namespace) {
+                named.push((api, object.name_any()));
+            }
+        }
+        named
+    }
+
+    /// An engine on the test node: Service `name`, labeled as control's watch expects, in front
+    /// of a pause pod whose readiness gate starts `ready` or not.
+    async fn engine(&self, name: &str, ready: bool) {
+        self.create(
+            &serde_json::from_value::<Service>(json!({
+                "metadata": {"name": name, "labels": {"app.kubernetes.io/name": "engine"}},
+                "spec": {
+                    "selector": {"lemon8s.io/test-engine": name},
+                    "ports": [{"port": 8080}],
+                },
+            }))
+            .unwrap(),
+        )
+        .await;
+        self.create(
+            &serde_json::from_value::<Pod>(json!({
+                "metadata": {"name": name, "labels": {"lemon8s.io/test-engine": name}},
+                "spec": {
+                    "nodeName": self.node,
+                    "readinessGates": [{"conditionType": READY_GATE}],
+                    "containers": [{
+                        "name": "engine",
+                        // Every kind node holds its sandbox image, so nothing is pulled.
+                        "image": "registry.k8s.io/pause:3.10",
+                        "imagePullPolicy": "IfNotPresent",
+                    }],
+                },
+            }))
+            .unwrap(),
+        )
+        .await;
+        self.set_ready(name, ready).await;
+    }
+
+    /// Sets the engine pod's readiness gate, which makes the pod Ready or not once it runs.
+    async fn set_ready(&self, name: &str, ready: bool) {
+        self.api::<Pod>()
+            .patch_status(
+                name,
+                &PatchParams::default(),
+                &Patch::Strategic(json!({"status": {"conditions": [{
+                    "type": READY_GATE,
+                    "status": if ready { "True" } else { "False" },
+                }]}})),
+            )
+            .await
+            .unwrap();
+    }
+
+    /// The system: model qwen3 (finance, legal), deployment engine-test (finance) on the Ready
+    /// node behind engine `engine-test`, ready or not as `engine_ready`; users alice (finance,
+    /// legal) and bob (finance), returned as created.
+    async fn configure(&self, engine_ready: bool) -> [User; 2] {
+        self.create(&model("qwen3", MODEL, &["finance", "legal"]))
+            .await;
+        self.create(&deployment(DEPLOYMENT, &self.node, &["finance"]))
+            .await;
+        self.engine(DEPLOYMENT, engine_ready).await;
+        [
+            self.create(&user("alice", &["finance", "legal"])).await,
+            self.create(&user("bob", &["finance"])).await,
+        ]
+    }
+
+    /// A session for `key`, owned by `owner` and expiring in a day, made through the API as an
+    /// operator makes one, once control's cache shows it.
+    async fn session(&self, control: &Control, key: &str, owner: &User, label: &[&str]) -> Session {
+        let session = self.create(&common::session(key, owner, label)).await;
+        until_decided(|| control.check_key(&key_hash(key)), Result::is_ok)
+            .await
+            .unwrap();
+        session
+    }
+
+    async fn delete_namespace(self) {
+        Api::<Namespace>::all(self.client)
+            .delete(&self.namespace, &DeleteParams::default())
+            .await
+            .unwrap();
+    }
+
+    /// Waits until control's conditions in a `ModelDeployment`'s status are exactly `expected`,
+    /// as (type, status, reason).
+    async fn until_conditions(&self, name: &str, expected: [(&str, &str, &str); 2]) {
+        let written = |deployment: Option<&ModelDeployment>| {
+            deployment.and_then(|d| d.status.as_ref()).is_some_and(|s| {
+                s.conditions
+                    .iter()
+                    .filter(|c| ["Accepted", "Ready"].contains(&c.type_.as_str()))
+                    .map(|c| (c.type_.as_str(), c.status.as_str(), c.reason.as_str()))
+                    .eq(expected)
+            })
+        };
+        tokio::time::timeout(SYNC_TIMEOUT, await_condition(self.api(), name, written))
+            .await
+            .unwrap_or_else(|_| panic!("{name}'s status never became {expected:?}"))
+            .unwrap();
+    }
+
+    /// Waits until `session` is deleted, by its UID; `what` says what didn't happen otherwise.
+    async fn until_gone(&self, session: &Session, what: &str) {
+        let uid = session.uid().unwrap();
+        let name = session.name_any();
+        let gone = await_condition(self.api::<Session>(), &name, conditions::is_deleted(&uid));
+        tokio::time::timeout(SYNC_TIMEOUT, gone)
+            .await
+            .unwrap_or_else(|_| panic!("{what}"))
+            .unwrap();
+    }
+
+    /// Waits until the garbage collector tracks Users and Sessions. It learns of new custom
+    /// resources only when it next rediscovers resources, so on a fresh cluster it can miss a
+    /// Session's owner for a while, and then delete the Session rather than orphan it.
+    async fn until_collector_tracks_sessions(&self) {
+        let owner = self.create(&user("collector-probe", &[])).await;
+        let probe = self
+            .create(&common::session("key-collector-probe", &owner, &[]))
+            .await;
+        self.api::<User>()
+            .delete("collector-probe", &DeleteParams::background())
+            .await
+            .unwrap();
+        let uid = probe.uid().unwrap();
+        let name = probe.name_any();
+        let collected = await_condition(self.api::<Session>(), &name, conditions::is_deleted(&uid));
+        tokio::time::timeout(COLLECTOR_TIMEOUT, collected)
+            .await
+            .expect("the garbage collector never collected a Session")
+            .unwrap();
+    }
+
+    /// Sets or clears the test finalizer that keeps `name` from going while it's deleted.
+    async fn hold<K>(&self, name: &str, held: bool)
+    where
+        K: Resource<Scope = kube::core::NamespaceResourceScope, DynamicType = ()>
+            + Clone
+            + serde::de::DeserializeOwned
+            + std::fmt::Debug,
+    {
+        let finalizers = if held { json!([HOLD]) } else { Value::Null };
+        self.api::<K>()
+            .patch(
+                name,
+                &PatchParams::default(),
+                &Patch::Merge(json!({"metadata": {"finalizers": finalizers}})),
+            )
+            .await
+            .unwrap();
+    }
+}
+
+impl Cluster {
+    /// Waits until the admission policy refuses whoever `config` acts as a session owned by
+    /// `owner`, since a binding, like a Role, takes effect a moment after it's created. Returns
+    /// the refusal.
+    async fn until_admission_refuses(&self, config: Config, owner: &User) -> (u16, String) {
+        let sessions =
+            Api::<Session>::namespaced(Client::try_from(config).unwrap(), &self.namespace);
+        let mut minted = self.here(&common::session("key-minted", owner, &["finance"]));
+        minted.metadata.name = None;
+        minted.metadata.generate_name = Some("minted-".to_owned());
+        let deadline = Instant::now() + SYNC_TIMEOUT;
+        loop {
+            match sessions.create(&PostParams::default(), &minted).await {
+                Err(kube::Error::Api(status))
+                    if status.message.contains("ValidatingAdmissionPolicy") =>
+                {
+                    return (status.code, status.message);
+                }
+                Err(kube::Error::Api(status)) if status.code == 403 => {}
+                Ok(accepted) => self
+                    .api::<Session>()
+                    .delete(&accepted.name_any(), &DeleteParams::default())
+                    .await
+                    .map(drop)
+                    .unwrap(),
+                Err(other) => panic!("{other:?}"),
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the admission policy never took effect"
+            );
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+}
+
+/// A TCP relay between control and the API server, which a test cuts or stalls.
+struct Relay {
+    /// A config for the API server through the relay.
+    config: Config,
+    mode: watch::Sender<u8>,
+    _running: JoinSet<()>,
+}
+
+impl Relay {
+    const FORWARDING: u8 = 0;
+    /// Drops every connection, and refuses new ones.
+    const CUT: u8 = 1;
+    /// Forwards nothing, in either direction, until it forwards again: an API server that
+    /// stops answering, then answers on the same connections.
+    const STALLED: u8 = 2;
+
+    async fn to(cluster: &Cluster) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut config = cluster.config.clone();
+        config.cluster_url = format!("https://{}", listener.local_addr().unwrap())
+            .parse()
+            .unwrap();
+        let upstream = cluster.config.cluster_url.authority().unwrap().to_string();
+        let (mode, _) = watch::channel(Self::FORWARDING);
+        let mut running = JoinSet::new();
+        running.spawn({
+            let mode = mode.clone();
+            async move {
+                let mut pumps = JoinSet::new();
+                loop {
+                    let (inbound, _) = listener.accept().await.unwrap();
+                    if *mode.borrow() == Self::CUT {
+                        continue;
+                    }
+                    let outbound = TcpStream::connect(&upstream).await.unwrap();
+                    let (from_client, to_client) = inbound.into_split();
+                    let (from_server, to_server) = outbound.into_split();
+                    pumps.spawn(Self::pump(from_client, to_server, mode.subscribe()));
+                    pumps.spawn(Self::pump(from_server, to_client, mode.subscribe()));
+                }
+            }
+        });
+        Self {
+            config,
+            mode,
+            _running: running,
+        }
+    }
+
+    /// Copies `from` to `to`, holding what arrives while stalled, until either closes or the
+    /// relay is cut.
+    async fn pump(mut from: OwnedReadHalf, mut to: OwnedWriteHalf, mut mode: watch::Receiver<u8>) {
+        let mut buffer = vec![0; 16 * 1024];
+        loop {
+            let read = tokio::select! {
+                read = from.read(&mut buffer) => read,
+                _ = mode.wait_for(|m| *m == Self::CUT) => return,
+            };
+            let Ok(read @ 1..) = read else { return };
+            let Ok(now) = mode.wait_for(|m| *m != Self::STALLED).await.map(|m| *m) else {
+                return;
+            };
+            if now == Self::CUT || to.write_all(&buffer[..read]).await.is_err() {
+                return;
+            }
+        }
+    }
+
+    fn set(&self, mode: u8) {
+        self.mode.send_replace(mode);
+    }
+}
+
+fn refusal(result: Result<impl std::fmt::Debug, kube::Error>) -> (u16, String) {
+    match result {
+        Err(kube::Error::Api(status)) => (status.code, status.message),
+        other => panic!("expected the API server to refuse, got {other:?}"),
+    }
+}
+
+/// Opens a request for `key` and starts it on the engine.
+fn started(control: &Control, key: &str) -> u64 {
+    let request = control
+        .open_request(&key_hash(key), Some(&name(MODEL)))
+        .unwrap()
+        .request;
+    control
+        .dispatch(&key_hash(key), request, &name(DEPLOYMENT))
+        .unwrap();
+    request
+}
+
+/// Rechecks on each tick of `changes`, as the gateway does, until something is cut.
+async fn until_cut(control: &Control, changes: &mut watch::Receiver<u64>) -> Vec<(u64, Denial)> {
+    let deadline = Instant::now() + SYNC_TIMEOUT;
+    loop {
+        tokio::time::timeout_at(deadline, changes.changed())
+            .await
+            .expect("nothing was cut")
+            .unwrap();
+        let cuts = control.recheck();
+        if !cuts.is_empty() {
+            return cuts.into_iter().map(|c| (c.request, c.denial)).collect();
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs a Kubernetes API server (LEMON8S_KUBECONFIG)"]
+async fn the_api_server_enforces_the_crd_rules() {
+    let cluster = Cluster::connect().await;
+
+    let (code, message) = refusal(
+        cluster
+            .api::<User>()
+            .create(
+                &PostParams::default(),
+                &User::new(
+                    "mallory",
+                    control::crd::UserSpec {
+                        clearance: vec!["top secret".to_owned()],
+                    },
+                ),
+            )
+            .await,
+    );
+    assert_eq!(code, 422);
+    assert!(message.contains("spec.clearance[0]"), "{message}");
+
+    let bob = cluster.create(&user("bob", &["finance"])).await;
+    let session = cluster
+        .create(&common::session("key-b", &bob, &["finance"]))
+        .await;
+    for change in [
+        json!({"spec": {"label": ["finance", "legal"]}}),
+        json!({"spec": {"expiresAt": "2099-01-01T00:00:00Z"}}),
+    ] {
+        let (code, message) = refusal(
+            cluster
+                .api::<Session>()
+                .patch(
+                    &session.name_any(),
+                    &PatchParams::default(),
+                    &Patch::Merge(change),
+                )
+                .await,
+        );
+        assert_eq!(code, 422);
+        assert!(message.contains("a session never changes"), "{message}");
+    }
+
+    cluster
+        .create(&deployment(DEPLOYMENT, &cluster.node, &["finance"]))
+        .await;
+    for change in [
+        json!({"spec": {"node": "elsewhere"}}),
+        json!({"spec": {"model": "another"}}),
+    ] {
+        let (code, message) = refusal(
+            cluster
+                .api::<ModelDeployment>()
+                .patch(DEPLOYMENT, &PatchParams::default(), &Patch::Merge(change))
+                .await,
+        );
+        assert_eq!(code, 422);
+        assert!(message.contains("immutable"), "{message}");
+    }
+    cluster
+        .api::<ModelDeployment>()
+        .patch(
+            DEPLOYMENT,
+            &PatchParams::default(),
+            &Patch::Merge(json!({"spec": {"trustedFor": ["finance", "legal"]}})),
+        )
+        .await
+        .unwrap();
+
+    cluster.delete_namespace().await;
+}
+
+#[tokio::test]
+#[ignore = "needs a Kubernetes API server (LEMON8S_KUBECONFIG)"]
+async fn the_api_server_enforces_the_model_rules() {
+    let cluster = Cluster::connect().await;
+    let models = cluster.api::<Model>();
+
+    let checkpoint = |file: &str, sha256: &str| json!({"checkpoint": "unsloth/Qwen3-0.6B-GGUF:Q4_0", "files": {file: sha256}});
+    let pinned = "ab".repeat(32);
+    for (checkpoints, refused) in [
+        (
+            json!({"main": checkpoint("Qwen3-0.6B-Q4_0.gguf", "latest")}),
+            "should match",
+        ),
+        (
+            json!({"main": checkpoint("../secrets.gguf", &pinned)}),
+            "no part of it starts with a dot",
+        ),
+        (
+            json!({"main": {"checkpoint": "unsloth/Qwen3-0.6B-GGUF:Q4_0", "files": {}}}),
+            "files",
+        ),
+        (
+            json!({"mmproj": checkpoint("mmproj.gguf", &pinned)}),
+            "every model has a main checkpoint",
+        ),
+        (
+            json!({"main": checkpoint("a.gguf", &pinned), "Main-2": checkpoint("b.gguf", &pinned)}),
+            "a role is lowercase letters",
+        ),
+    ] {
+        let object = json!({
+            "apiVersion": "lemon8s.io/v1alpha1",
+            "kind": "Model",
+            "metadata": {"name": "refused"},
+            "spec": {"name": MODEL, "recipe": "llamacpp", "checkpoints": checkpoints,
+                     "approvedFor": []},
+        });
+        let (code, message) = refusal(
+            models
+                .create(
+                    &PostParams::default(),
+                    &serde_json::from_value(object).unwrap(),
+                )
+                .await,
+        );
+        assert_eq!(code, 422, "{message}");
+        assert!(message.contains(refused), "{refused}: {message}");
+    }
+
+    let created = cluster.create(&model("qwen3", MODEL, &["finance"])).await;
+    assert_eq!(created.spec.source, "huggingface");
+    for change in [
+        json!({"spec": {"source": "modelscope"}}),
+        json!({"spec": {"checkpoints": {"main": checkpoint("Qwen3-0.6B-Q4_0.gguf", &"cd".repeat(32))}}}),
+    ] {
+        let (code, message) = refusal(
+            models
+                .patch("qwen3", &PatchParams::default(), &Patch::Merge(change))
+                .await,
+        );
+        assert_eq!(code, 422);
+        assert!(message.contains("immutable"), "{message}");
+    }
+    let changed = models
+        .patch(
+            "qwen3",
+            &PatchParams::default(),
+            &Patch::Merge(json!({"spec": {
+                "approvedFor": ["finance", "legal"],
+                "recipe": "llamacpp-hrx",
+                "labels": ["vision"],
+                "recipeOptions": {"ctx_size": 8192, "llamacpp_args": "--no-mmap"},
+            }})),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        changed.spec.recipe_options.map(Value::Object),
+        Some(json!({"ctx_size": 8192, "llamacpp_args": "--no-mmap"})),
+        "Lemonade's options pass through untouched"
+    );
+
+    cluster.delete_namespace().await;
+}
+
+#[tokio::test]
+#[ignore = "needs a Kubernetes API server (LEMON8S_KUBECONFIG)"]
+async fn sessions_live_in_kubernetes_and_go_with_their_user() {
+    let cluster = Cluster::connect().await;
+    cluster.until_collector_tracks_sessions().await;
+    let [alice, bob] = cluster.configure(true).await;
+    let (control, _running) = cluster.control(cluster.config.clone()).await;
+
+    let finance = cluster
+        .session(&control, "key-a", &alice, &["finance"])
+        .await;
+    cluster.session(&control, "key-b", &bob, &["legal"]).await;
+    assert!(
+        matches!(
+            denial(control.open_request(&key_hash("key-b"), None)),
+            Denial::LabelExceedsClearance { .. }
+        ),
+        "a session above its person's clearance is refused, whoever made it"
+    );
+
+    cluster
+        .api::<User>()
+        .delete("alice", &DeleteParams::default())
+        .await
+        .unwrap();
+    let key = String::from(key_hash("key-a"));
+    let uid = finance.uid().unwrap();
+    let collected = await_condition(cluster.api::<Session>(), &key, conditions::is_deleted(&uid));
+    tokio::time::timeout(SYNC_TIMEOUT, collected)
+        .await
+        .expect("the garbage collector kept alice's session")
+        .unwrap();
+    let refused = until_decided(|| control.check_key(&key_hash("key-a")), Result::is_err).await;
+    assert_eq!(refused.unwrap_err().code, ErrorCode::InvalidApiKey);
+
+    cluster.delete_namespace().await;
+}
+
+#[tokio::test]
+#[ignore = "needs a Kubernetes API server (LEMON8S_KUBECONFIG)"]
+async fn a_watch_cut_off_lists_everything_again_once_it_reconnects() {
+    let cluster = Cluster::connect().await;
+    let relay = Relay::to(&cluster).await;
+    let (control, _running) = cluster.control(relay.config.clone()).await;
+    let mut changes = control.changes();
+    changes.mark_unchanged();
+
+    relay.set(Relay::CUT);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    relay.set(Relay::FORWARDING);
+
+    // Nothing in the namespace changes, so only a watch's new list can signal.
+    tokio::time::timeout(SYNC_TIMEOUT, changes.changed())
+        .await
+        .expect("no watch listed everything again after reconnecting")
+        .unwrap();
+    cluster.delete_namespace().await;
+}
+
+#[tokio::test]
+#[ignore = "needs a Kubernetes API server (LEMON8S_KUBECONFIG)"]
+async fn a_stalled_api_server_fails_control_closed_in_time_and_a_quiet_one_never() {
+    let cluster = Cluster::connect().await;
+    let relay = Relay::to(&cluster).await;
+    let (quiet, _quiet_running) = cluster.control(cluster.config.clone()).await;
+    let (stalled, _stalled_running) = cluster.control(relay.config.clone()).await;
+
+    // Nothing in the namespace changes from here on.
+    relay.set(Relay::STALLED);
+    let since = Instant::now();
+    let mut closed_after = None;
+    while since.elapsed() < FAIL_CLOSED_WITHIN + Duration::from_secs(5) {
+        assert!(
+            quiet.users().is_some(),
+            "a quiet watch that works counted as failing after {:?}",
+            since.elapsed()
+        );
+        if closed_after.is_none() && stalled.users().is_none() {
+            closed_after = Some(since.elapsed());
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    let closed_after =
+        closed_after.expect("control behind a stalled API server never failed closed");
+    assert!(closed_after <= FAIL_CLOSED_WITHIN, "{closed_after:?}");
+
+    relay.set(Relay::FORWARDING);
+    let answering = Instant::now();
+    while stalled.users().is_none() {
+        assert!(
+            answering.elapsed() < RECOVER_WITHIN,
+            "control never trusted the API server again"
+        );
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    cluster.delete_namespace().await;
+}
+
+#[tokio::test]
+#[ignore = "needs a Kubernetes API server (LEMON8S_KUBECONFIG)"]
+async fn a_deleted_model_deployment_cuts_the_stream() {
+    let cluster = Cluster::connect().await;
+    let [_, bob] = cluster.configure(true).await;
+    let (control, _running) = cluster.control(cluster.config.clone()).await;
+    cluster.until_conditions(DEPLOYMENT, READY).await;
+    cluster.session(&control, "key-b", &bob, &["finance"]).await;
+    let request = started(&control, "key-b");
+    let mut changes = control.changes();
+    changes.mark_unchanged();
+
+    cluster
+        .api::<ModelDeployment>()
+        .delete(DEPLOYMENT, &DeleteParams::default())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        until_cut(&control, &mut changes).await,
+        [(request, Denial::UnknownDeployment)]
+    );
+    cluster.delete_namespace().await;
+}
+
+#[tokio::test]
+#[ignore = "needs a Kubernetes API server (LEMON8S_KUBECONFIG)"]
+async fn a_session_expires_cuts_its_stream_and_is_swept() {
+    let cluster = Cluster::connect().await;
+    let [_, bob] = cluster.configure(true).await;
+    let (control, _running) = cluster.control(cluster.config.clone()).await;
+    cluster.until_conditions(DEPLOYMENT, READY).await;
+    let mut soon = common::session("key-b", &bob, &["finance"]);
+    soon.spec.expires_at = Time(Timestamp::now() + SignedDuration::from_secs(3));
+    let created = cluster.create(&soon).await;
+    until_decided(|| control.check_key(&key_hash("key-b")), Result::is_ok)
+        .await
+        .unwrap();
+    let request = started(&control, "key-b");
+    let mut changes = control.changes();
+    changes.mark_unchanged();
+
+    assert_eq!(
+        until_cut(&control, &mut changes).await,
+        [(request, Denial::SessionExpired)]
+    );
+    assert!(Timestamp::now() >= created.spec.expires_at.0);
+    let key = String::from(key_hash("key-b"));
+    let uid = created.uid().unwrap();
+    let swept = await_condition(cluster.api::<Session>(), &key, conditions::is_deleted(&uid));
+    tokio::time::timeout(SYNC_TIMEOUT, swept)
+        .await
+        .expect("control never deleted the expired session")
+        .unwrap();
+
+    cluster.delete_namespace().await;
+}
+
+#[tokio::test]
+#[ignore = "needs a Kubernetes API server (LEMON8S_KUBECONFIG)"]
+async fn a_user_or_session_being_deleted_is_refused_at_once() {
+    let cluster = Cluster::connect().await;
+    let [alice, bob] = cluster.configure(true).await;
+    cluster.hold::<User>("alice", true).await;
+    let (control, _running) = cluster.control(cluster.config.clone()).await;
+    cluster.until_conditions(DEPLOYMENT, READY).await;
+    cluster
+        .session(&control, "key-a", &alice, &["finance"])
+        .await;
+    cluster.session(&control, "key-b", &bob, &["finance"]).await;
+    let alices = started(&control, "key-a");
+    let bobs = started(&control, "key-b");
+    let mut changes = control.changes();
+    changes.mark_unchanged();
+    let sessions = cluster.api::<Session>();
+
+    // Held by a finalizer, alice stays, and the garbage collector leaves her session alone.
+    cluster
+        .api::<User>()
+        .delete("alice", &DeleteParams::background())
+        .await
+        .unwrap();
+    assert_eq!(
+        until_cut(&control, &mut changes).await,
+        [(alices, Denial::UserRevoked)]
+    );
+    assert_eq!(
+        code(control.check_key(&key_hash("key-a"))),
+        ErrorCode::InvalidApiKey
+    );
+    let alices_key = String::from(key_hash("key-a"));
+    assert!(sessions.get_opt(&alices_key).await.unwrap().is_some());
+
+    let bobs_key = String::from(key_hash("key-b"));
+    cluster.hold::<Session>(&bobs_key, true).await;
+    sessions
+        .delete(&bobs_key, &DeleteParams::foreground())
+        .await
+        .unwrap();
+    assert_eq!(
+        until_cut(&control, &mut changes).await,
+        [(bobs, Denial::SessionClosed)]
+    );
+    assert_eq!(
+        code(control.check_key(&key_hash("key-b"))),
+        ErrorCode::InvalidApiKey
+    );
+    assert!(sessions.get_opt(&bobs_key).await.unwrap().is_some());
+
+    cluster.hold::<User>("alice", false).await;
+    cluster.hold::<Session>(&bobs_key, false).await;
+    cluster.delete_namespace().await;
+}
+
+#[tokio::test]
+#[ignore = "needs a Kubernetes API server (LEMON8S_KUBECONFIG)"]
+async fn an_engine_is_ready_only_while_its_pod_is_and_its_status_says_so() {
+    let cluster = Cluster::connect().await;
+    let (_control, _running) = cluster.control(cluster.config.clone()).await;
+    let deployments = cluster.api::<ModelDeployment>();
+
+    cluster.configure(false).await;
+    cluster
+        .until_conditions(
+            DEPLOYMENT,
+            [
+                ("Accepted", "True", "Applied"),
+                ("Ready", "False", "EndpointNotReady"),
+            ],
+        )
+        .await;
+    deployments
+        .patch_status(
+            DEPLOYMENT,
+            &PatchParams::apply("another-writer"),
+            &Patch::Apply(json!({
+                "apiVersion": "lemon8s.io/v1alpha1",
+                "kind": "ModelDeployment",
+                "status": {"conditions": [{
+                    "type": "Scheduled", "status": "True", "reason": "Placed", "message": "",
+                    "lastTransitionTime": "2026-01-01T00:00:00Z",
+                }]},
+            })),
+        )
+        .await
+        .unwrap();
+    cluster.set_ready(DEPLOYMENT, true).await;
+    cluster.until_conditions(DEPLOYMENT, READY).await;
+    let written = deployments.get(DEPLOYMENT).await.unwrap();
+    let conditions = &written.status.as_ref().unwrap().conditions;
+    assert!(
+        conditions.iter().any(|c| c.type_ == "Scheduled"),
+        "another writer's condition stays: {conditions:?}"
+    );
+    let accepted = conditions.iter().find(|c| c.type_ == "Accepted").unwrap();
+    assert_eq!(accepted.message, "serves only sessions labeled finance");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(
+        deployments
+            .get(DEPLOYMENT)
+            .await
+            .unwrap()
+            .resource_version(),
+        written.resource_version(),
+        "control doesn't rewrite a status that already says what it would"
+    );
+    cluster.set_ready(DEPLOYMENT, false).await;
+    cluster
+        .until_conditions(
+            DEPLOYMENT,
+            [
+                ("Accepted", "True", "Applied"),
+                ("Ready", "False", "EndpointNotReady"),
+            ],
+        )
+        .await;
+
+    cluster.delete_namespace().await;
+}
+
+#[tokio::test]
+#[ignore = "needs a Kubernetes API server (LEMON8S_KUBECONFIG)"]
+async fn control_sweeps_ended_sessions_on_its_rbac() {
+    let cluster = Cluster::connect().await;
+    let installed = cluster.apply(RBAC).await;
+    let account = format!(
+        "system:serviceaccount:{}:{CONTROL_ACCOUNT}",
+        cluster.namespace
+    );
+    let bob = cluster.create(&user("bob", &["finance"])).await;
+    let mut expired = common::session("key-b", &bob, &["finance"]);
+    expired.spec.expires_at = Time(Timestamp::now() - SignedDuration::from_mins(1));
+    let expired = cluster.create(&expired).await;
+    let as_control = impersonating(cluster.config.clone(), &account, &[]);
+    let (_control, _running) = cluster.control(as_control).await;
+
+    cluster
+        .until_gone(
+            &expired,
+            "control never deleted a session expired at its start",
+        )
+        .await;
+    let mut late = common::session("key-late", &bob, &["finance"]);
+    late.spec.expires_at = Time(Timestamp::now() - SignedDuration::from_mins(1));
+    let late = cluster.create(&late).await;
+    cluster
+        .until_gone(
+            &late,
+            "control never deleted a session that arrived expired",
+        )
+        .await;
+
+    for (api, name) in installed {
+        api.delete(&name, &DeleteParams::default()).await.unwrap();
+    }
+    cluster.delete_namespace().await;
+}
+
+#[tokio::test]
+#[ignore = "needs a Kubernetes API server (LEMON8S_KUBECONFIG)"]
+async fn control_runs_on_its_rbac_alone() {
+    let cluster = Cluster::connect().await;
+    let installed = cluster.apply(RBAC).await;
+    let account = format!(
+        "system:serviceaccount:{}:{CONTROL_ACCOUNT}",
+        cluster.namespace
+    );
+    let as_control = impersonating(cluster.config.clone(), &account, &[]);
+    let [_, bob] = cluster.configure(true).await;
+    let (_control, _running) = cluster.control(as_control.clone()).await;
+    let as_control = Client::try_from(as_control).unwrap();
+
+    let mut orphan = deployment("engine-orphan", &cluster.node, &["finance"]);
+    orphan.spec.model = "missing".to_owned();
+    cluster.create(&orphan).await;
+    cluster
+        .create(&model("qwen3-copy", MODEL, &["finance"]))
+        .await;
+    let mut copy = deployment("engine-copy", &cluster.node, &["finance"]);
+    copy.spec.model = "qwen3-copy".to_owned();
+    cluster.create(&copy).await;
+    cluster.until_conditions(DEPLOYMENT, READY).await;
+    cluster
+        .until_conditions(
+            "engine-orphan",
+            [
+                ("Accepted", "False", "ModelNotFound"),
+                ("Ready", "False", "NotAdmitted"),
+            ],
+        )
+        .await;
+    cluster
+        .until_conditions(
+            "engine-copy",
+            [
+                ("Accepted", "False", "DuplicateModelName"),
+                ("Ready", "False", "NotAdmitted"),
+            ],
+        )
+        .await;
+
+    let forbidden = [
+        refusal(
+            Api::<Session>::namespaced(as_control.clone(), &cluster.namespace)
+                .create(
+                    &PostParams::default(),
+                    &cluster.here(&common::session("key-c", &bob, &["finance"])),
+                )
+                .await,
+        ),
+        refusal(
+            Api::<Secret>::namespaced(as_control.clone(), &cluster.namespace)
+                .list(&ListParams::default())
+                .await,
+        ),
+        refusal(
+            Api::<Pod>::all(as_control.clone())
+                .list(&ListParams::default())
+                .await,
+        ),
+        refusal(
+            Api::<EndpointSlice>::all(as_control.clone())
+                .list(&ListParams::default())
+                .await,
+        ),
+        refusal(
+            Api::<User>::namespaced(as_control.clone(), &cluster.namespace)
+                .patch(
+                    "bob",
+                    &PatchParams::default(),
+                    &Patch::Merge(json!({"spec": {"clearance": ["finance", "legal"]}})),
+                )
+                .await,
+        ),
+        refusal(
+            Api::<ConfigMap>::namespaced(as_control, &cluster.namespace)
+                .get("kube-root-ca.crt")
+                .await,
+        ),
+    ];
+    assert!(
+        forbidden.iter().all(|(code, _)| *code == 403),
+        "{forbidden:?}"
+    );
+
+    for (api, name) in installed {
+        api.delete(&name, &DeleteParams::default()).await.unwrap();
+    }
+    cluster.delete_namespace().await;
+}
+
+#[tokio::test]
+#[ignore = "needs a Kubernetes API server (LEMON8S_KUBECONFIG)"]
+async fn only_operators_create_sessions_each_with_one_user_owner() {
+    let cluster = Cluster::connect().await;
+    let mut installed = cluster.apply(RBAC).await;
+    installed.extend(cluster.apply(ADMISSION).await);
+    let account = format!(
+        "system:serviceaccount:{}:{CONTROL_ACCOUNT}",
+        cluster.namespace
+    );
+    let as_control = impersonating(cluster.config.clone(), &account, &[]);
+    let operator = Client::try_from(impersonating(
+        cluster.config.clone(),
+        "olivia",
+        &[OPERATORS],
+    ))
+    .unwrap();
+    let outsider = impersonating(cluster.config.clone(), "oscar", &[]);
+    cluster
+        .create(
+            &serde_json::from_value::<Role>(json!({
+                "metadata": {"name": "session-writer"},
+                "rules": [{"apiGroups": ["lemon8s.io"], "resources": ["sessions"], "verbs": ["create"]}],
+            }))
+            .unwrap(),
+        )
+        .await;
+    cluster
+        .create(
+            &serde_json::from_value::<RoleBinding>(json!({
+                "metadata": {"name": "session-writer"},
+                "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": "session-writer"},
+                "subjects": [
+                    {"apiGroup": "rbac.authorization.k8s.io", "kind": "User", "name": "oscar"},
+                    {"kind": "ServiceAccount", "name": CONTROL_ACCOUNT, "namespace": cluster.namespace},
+                ],
+            }))
+            .unwrap(),
+        )
+        .await;
+    let alice = cluster.create(&user("alice", &["finance", "legal"])).await;
+    let bob = cluster.create(&user("bob", &["finance"])).await;
+    let (control, _running) = cluster.control(as_control.clone()).await;
+
+    for (who, refused) in [("oscar", outsider), ("control", as_control)] {
+        let (code, message) = cluster.until_admission_refuses(refused, &bob).await;
+        assert_eq!(code, 403, "{who}");
+        assert!(
+            message.contains("only lemon8s:operators create sessions"),
+            "{who}: {message}"
+        );
+    }
+
+    let as_operator = Api::<Session>::namespaced(operator, &cluster.namespace);
+    as_operator
+        .create(
+            &PostParams::default(),
+            &cluster.here(&common::session("key-o", &bob, &["finance"])),
+        )
+        .await
+        .unwrap();
+    until_decided(|| control.check_key(&key_hash("key-o")), Result::is_ok)
+        .await
+        .unwrap();
+    let maximum = SignedDuration::try_from(DEFAULT_MAX_SESSION_LIFETIME).unwrap();
+    let mut over = cluster.here(&common::session("key-over", &bob, &["finance"]));
+    over.spec.expires_at = Time(Timestamp::now() + maximum + SignedDuration::from_hours(24));
+    as_operator
+        .create(&PostParams::default(), &over)
+        .await
+        .unwrap();
+    let refused = until_decided(
+        || control.check_key(&key_hash("key-over")),
+        |r| r.as_ref().is_err_and(|e| e.denial.is_some()),
+    )
+    .await;
+    assert!(matches!(
+        denial(refused),
+        Denial::ExpiryBeyondMaximum { .. }
+    ));
+
+    let mut two_owners = cluster.here(&common::session("key-two", &bob, &["finance"]));
+    two_owners
+        .metadata
+        .owner_references
+        .as_mut()
+        .unwrap()
+        .extend(alice.owner_ref(&()));
+    let mut not_a_user = cluster.here(&common::session("key-model", &bob, &["finance"]));
+    not_a_user.metadata.owner_references.as_mut().unwrap()[0].kind = "Model".to_owned();
+    for wrong_owners in [two_owners, not_a_user] {
+        let (code, message) = refusal(
+            as_operator
+                .create(&PostParams::default(), &wrong_owners)
+                .await,
+        );
+        assert_eq!(code, 403);
+        assert!(message.contains("exactly one owner"), "{message}");
+    }
+
+    for (api, name) in installed {
+        api.delete(&name, &DeleteParams::default()).await.unwrap();
+    }
+    cluster.delete_namespace().await;
+}
+
+#[tokio::test]
+#[ignore = "needs a Kubernetes API server (LEMON8S_KUBECONFIG)"]
+async fn a_sessions_owner_never_changes_though_it_can_be_removed() {
+    let cluster = Cluster::connect().await;
+    cluster.until_collector_tracks_sessions().await;
+    let mut installed = cluster.apply(RBAC).await;
+    installed.extend(cluster.apply(ADMISSION).await);
+    let account = format!(
+        "system:serviceaccount:{}:{CONTROL_ACCOUNT}",
+        cluster.namespace
+    );
+    let as_control = impersonating(cluster.config.clone(), &account, &[]);
+    let operator = Client::try_from(impersonating(
+        cluster.config.clone(),
+        "olivia",
+        &[OPERATORS],
+    ))
+    .unwrap();
+    let alice = cluster.create(&user("alice", &["finance", "legal"])).await;
+    let bob = cluster.create(&user("bob", &["finance"])).await;
+    let (control, _running) = cluster.control(as_control).await;
+    cluster
+        .until_admission_refuses(cluster.config.clone(), &bob)
+        .await;
+    Api::<Session>::namespaced(operator, &cluster.namespace)
+        .create(
+            &PostParams::default(),
+            &cluster.here(&common::session("key-b", &bob, &["finance"])),
+        )
+        .await
+        .unwrap();
+    until_decided(|| control.check_key(&key_hash("key-b")), Result::is_ok)
+        .await
+        .unwrap();
+    let bobs_key = String::from(key_hash("key-b"));
+    let (code, message) = refusal(
+        cluster
+            .api::<Session>()
+            .patch(
+                &bobs_key,
+                &PatchParams::default(),
+                &Patch::Merge(json!({"metadata": {"ownerReferences": [
+                    bob.owner_ref(&()), alice.owner_ref(&()),
+                ]}})),
+            )
+            .await,
+    );
+    assert_eq!(code, 403);
+    assert!(message.contains("owner never changes"), "{message}");
+    cluster
+        .api::<User>()
+        .delete("bob", &DeleteParams::orphan())
+        .await
+        .unwrap();
+    let orphaned = await_condition(
+        cluster.api::<Session>(),
+        &bobs_key,
+        |s: Option<&Session>| s.is_some_and(|s| s.owner_references().is_empty()),
+    );
+    tokio::time::timeout(SYNC_TIMEOUT, orphaned)
+        .await
+        .expect("the garbage collector never orphaned bob's session")
+        .unwrap();
+    let orphaned = until_decided(|| control.check_key(&key_hash("key-b")), Result::is_err).await;
+    assert_eq!(orphaned.unwrap_err().code, ErrorCode::InvalidApiKey);
+
+    for (api, name) in installed {
+        api.delete(&name, &DeleteParams::default()).await.unwrap();
+    }
+    cluster.delete_namespace().await;
+}

@@ -1,0 +1,902 @@
+//! Control's decisions over its caches: a request's arrival, dispatch, and end; who may use which
+//! engine; which open requests a change cuts; and when control can't decide at all.
+
+mod common;
+
+use std::time::Duration;
+
+use common::{
+    DEPLOYMENT, MODEL, NAMESPACE, NODE, OTHER_DEPLOYMENT, OTHER_NODE, World, code, denial,
+    deployment, endpoint_slice, key_hash, model, name, node, put, remove, session, user,
+    user_with_uid,
+};
+use control::crd::{Session, User};
+use control::{Control, DEFAULT_MAX_SESSION_LIFETIME, ErrorCode, STALE_AFTER};
+use k8s_openapi::api::discovery::v1::EndpointSlice;
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
+use k8s_openapi::jiff::{SignedDuration, Timestamp};
+use kube::runtime::watcher;
+use kube::{Config, Resource, ResourceExt};
+use policy::{Denial, Label};
+
+/// Opens a request for `key` and starts it on `deployment`.
+fn started(world: &World, key: &str, deployment: &str) -> u64 {
+    let request = world
+        .control
+        .open_request(&key_hash(key), Some(&name(MODEL)))
+        .unwrap()
+        .request;
+    world
+        .control
+        .dispatch(&key_hash(key), request, &name(deployment))
+        .unwrap();
+    request
+}
+
+fn cut(world: &World) -> Vec<(u64, Denial)> {
+    world
+        .control
+        .recheck()
+        .into_iter()
+        .map(|c| (c.request, c.denial))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_key_acts_only_on_its_own_sessions_requests() {
+    let world = World::new();
+    let alices = world
+        .control
+        .open_request(&key_hash("key-a"), None)
+        .unwrap()
+        .request;
+
+    for refused in [
+        world
+            .control
+            .dispatch(&key_hash("key-b"), alices, &name(DEPLOYMENT))
+            .map(drop),
+        world.control.complete_request(&key_hash("key-b"), alices),
+        world.control.fail_request(&key_hash("key-b"), alices),
+    ] {
+        assert_eq!(refused.clone().unwrap_err().code, ErrorCode::BadCall);
+        assert_eq!(denial(refused), Denial::UnknownRequest);
+    }
+    assert_eq!(
+        code(world.control.open_request(&key_hash("key-nobody"), None)),
+        ErrorCode::InvalidApiKey
+    );
+}
+
+#[tokio::test]
+async fn a_request_starts_once_and_completes_only_once_started() {
+    let world = World::new();
+    let request = world
+        .control
+        .open_request(&key_hash("key-a"), None)
+        .unwrap()
+        .request;
+
+    assert_eq!(
+        denial(world.control.complete_request(&key_hash("key-a"), request)),
+        Denial::RequestNotStarted
+    );
+    world
+        .control
+        .dispatch(&key_hash("key-a"), request, &name(DEPLOYMENT))
+        .unwrap();
+    assert_eq!(
+        denial(
+            world
+                .control
+                .dispatch(&key_hash("key-a"), request, &name(DEPLOYMENT))
+        ),
+        Denial::RequestNotUnstarted
+    );
+    world
+        .control
+        .complete_request(&key_hash("key-a"), request)
+        .unwrap();
+    assert_eq!(
+        denial(world.control.complete_request(&key_hash("key-a"), request)),
+        Denial::UnknownRequest,
+        "a request ends once"
+    );
+}
+
+#[tokio::test]
+async fn a_request_belongs_to_the_session_object_it_was_opened_under() {
+    let mut world = World::new();
+    let request = world
+        .control
+        .open_request(&key_hash("key-b"), None)
+        .unwrap()
+        .request;
+
+    let mut again = session("key-b", &user("bob", &["finance"]), &[]);
+    again.meta_mut().uid = Some("session-key-b-again".to_owned());
+    put(&mut world.sessions, again);
+
+    assert_eq!(
+        denial(
+            world
+                .control
+                .dispatch(&key_hash("key-b"), request, &name(DEPLOYMENT))
+        ),
+        Denial::UnknownRequest,
+        "a session created again under the key, here public, doesn't inherit its requests"
+    );
+}
+
+#[tokio::test]
+async fn a_request_for_a_model_starts_only_where_that_model_is_served() {
+    let mut world = World::new();
+    put(
+        &mut world.models,
+        model("other", "Other-GGUF", &["finance"]),
+    );
+    let mut serving_other = deployment("engine-other-model", NODE, &["finance"]);
+    serving_other.spec.model = "other".to_owned();
+    put(&mut world.deployments, serving_other);
+    put(
+        &mut world.endpoint_slices,
+        endpoint_slice("engine-other-model", NODE, true),
+    );
+
+    let named = world
+        .control
+        .open_request(&key_hash("key-a"), Some(&name(MODEL)))
+        .unwrap()
+        .request;
+    assert_eq!(
+        denial(
+            world
+                .control
+                .dispatch(&key_hash("key-a"), named, &name("engine-other-model"))
+        ),
+        Denial::DeploymentServesOtherModel {
+            model: MODEL.to_owned()
+        }
+    );
+    let routed = world
+        .control
+        .open_request(&key_hash("key-a"), None)
+        .unwrap()
+        .request;
+    world
+        .control
+        .dispatch(&key_hash("key-a"), routed, &name("engine-other-model"))
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_narrowed_clearance_refuses_the_session_and_cuts_its_streams() {
+    let mut world = World::new();
+    let alice = user("alice", &["finance", "legal"]);
+    put(&mut world.sessions, session("key-l", &alice, &["legal"]));
+    put(
+        &mut world.deployments,
+        deployment(DEPLOYMENT, NODE, &["legal"]),
+    );
+    let legal = started(&world, "key-l", DEPLOYMENT);
+    let finance = started(&world, "key-a", OTHER_DEPLOYMENT);
+
+    put(&mut world.users, user("alice", &["finance"]));
+
+    assert_eq!(
+        cut(&world),
+        [(
+            legal,
+            Denial::LabelExceedsClearance {
+                requested: Label::new(["legal"]),
+                clearance: Label::new(["finance"]),
+            }
+        )]
+    );
+    assert!(matches!(
+        denial(world.control.open_request(&key_hash("key-l"), None)),
+        Denial::LabelExceedsClearance { .. }
+    ));
+    world
+        .control
+        .complete_request(&key_hash("key-a"), finance)
+        .unwrap();
+}
+
+#[tokio::test]
+async fn deleting_a_user_refuses_their_keys_for_good_and_cuts_their_streams() {
+    let mut world = World::new();
+    let bobs = started(&world, "key-b", DEPLOYMENT);
+
+    remove(&mut world.users, user("bob", &["finance"]));
+
+    assert_eq!(cut(&world), [(bobs, Denial::UserRevoked)]);
+    assert_eq!(
+        code(world.control.check_key(&key_hash("key-b"))),
+        ErrorCode::InvalidApiKey
+    );
+    put(
+        &mut world.users,
+        user_with_uid("bob", "uid-bob-again", &["finance"]),
+    );
+    assert_eq!(
+        code(world.control.check_key(&key_hash("key-b"))),
+        ErrorCode::InvalidApiKey,
+        "a User created again is someone new"
+    );
+    world.control.check_key(&key_hash("key-a")).unwrap();
+}
+
+#[tokio::test]
+async fn a_user_or_session_being_deleted_is_refused_and_cuts_its_streams() {
+    let mut world = World::new();
+    let alices = started(&world, "key-a", DEPLOYMENT);
+    let bobs = started(&world, "key-b", DEPLOYMENT);
+    let terminating = Some(Time(Timestamp::now()));
+
+    let mut alice = user("alice", &["finance", "legal"]);
+    alice.meta_mut().deletion_timestamp.clone_from(&terminating);
+    put(&mut world.users, alice);
+    let mut bobs_session = session("key-b", &user("bob", &["finance"]), &["finance"]);
+    bobs_session.meta_mut().deletion_timestamp = terminating;
+    put(&mut world.sessions, bobs_session);
+
+    assert_eq!(
+        cut(&world),
+        [(alices, Denial::UserRevoked), (bobs, Denial::SessionClosed)]
+    );
+    for key in ["key-a", "key-b"] {
+        assert_eq!(
+            code(world.control.check_key(&key_hash(key))),
+            ErrorCode::InvalidApiKey
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_session_has_exactly_one_owner_and_it_is_a_user() {
+    let mut world = World::new();
+    let alice = user("alice", &["finance", "legal"]);
+    let bob = user("bob", &["finance"]);
+    let mut two_owners = session("key-a", &alice, &["finance"]);
+    two_owners
+        .meta_mut()
+        .owner_references
+        .as_mut()
+        .unwrap()
+        .extend(bob.owner_ref(&()));
+    put(&mut world.sessions, two_owners);
+    let mut not_a_user = session("key-b", &bob, &["finance"]);
+    not_a_user.meta_mut().owner_references.as_mut().unwrap()[0].kind = "Model".to_owned();
+    put(&mut world.sessions, not_a_user);
+
+    for key in ["key-a", "key-b"] {
+        assert_eq!(
+            code(world.control.check_key(&key_hash(key))),
+            ErrorCode::InvalidApiKey
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_expired_session_is_refused_and_cuts_its_streams() {
+    let mut world = World::new();
+    let bobs = started(&world, "key-b", DEPLOYMENT);
+
+    let mut expired = session("key-b", &user("bob", &["finance"]), &["finance"]);
+    expired.spec.expires_at = Time(Timestamp::now() - SignedDuration::from_secs(1));
+    put(&mut world.sessions, expired);
+
+    assert_eq!(cut(&world), [(bobs, Denial::SessionExpired)]);
+    let refused = world.control.check_key(&key_hash("key-b"));
+    assert_eq!(refused.clone().unwrap_err().code, ErrorCode::InvalidApiKey);
+    assert_eq!(denial(refused), Denial::SessionExpired);
+    world.control.check_key(&key_hash("key-a")).unwrap();
+}
+
+#[tokio::test]
+async fn a_session_however_created_is_refused_past_the_maximum_lifetime() {
+    let mut world = World::new();
+    let bobs = started(&world, "key-b", DEPLOYMENT);
+    let maximum = SignedDuration::try_from(DEFAULT_MAX_SESSION_LIFETIME).unwrap();
+
+    let mut over = session("key-b", &user("bob", &["finance"]), &["finance"]);
+    let created = over.creation_timestamp().unwrap().0;
+    over.spec.expires_at = Time(created + maximum + SignedDuration::from_hours(1));
+    put(&mut world.sessions, over);
+
+    assert!(matches!(
+        cut(&world).as_slice(),
+        [(request, Denial::ExpiryBeyondMaximum { .. })] if *request == bobs
+    ));
+    assert!(matches!(
+        denial(world.control.check_key(&key_hash("key-b"))),
+        Denial::ExpiryBeyondMaximum { .. }
+    ));
+}
+
+#[tokio::test]
+async fn a_session_replaced_under_the_same_key_cuts_the_old_ones_streams() {
+    let mut world = World::new();
+    let bobs = started(&world, "key-b", DEPLOYMENT);
+
+    let mut again = session("key-b", &user("bob", &["finance"]), &["finance"]);
+    again.meta_mut().uid = Some("session-key-b-again".to_owned());
+    put(&mut world.sessions, again);
+
+    assert_eq!(cut(&world), [(bobs, Denial::SessionClosed)]);
+}
+
+#[tokio::test]
+async fn an_engines_label_is_its_trusted_tags_within_its_models_approval() {
+    let mut world = World::new();
+    let alice = user("alice", &["finance", "legal"]);
+    put(&mut world.sessions, session("key-l", &alice, &["legal"]));
+    put(
+        &mut world.deployments,
+        deployment(DEPLOYMENT, NODE, &["legal"]),
+    );
+    let legal = started(&world, "key-l", DEPLOYMENT);
+
+    put(&mut world.models, model("qwen3", MODEL, &["finance"]));
+
+    assert_eq!(cut(&world), [(legal, Denial::DeploymentServesOtherLabel)]);
+    assert_eq!(
+        denial(
+            world
+                .control
+                .open_request(&key_hash("key-l"), Some(&name(MODEL)))
+        ),
+        Denial::NoDeploymentForLabel {
+            model: MODEL.to_owned()
+        }
+    );
+    let request = world
+        .control
+        .open_request(&key_hash("key-l"), None)
+        .unwrap();
+    assert_eq!(
+        (request.candidates.as_slice(), request.unready.as_slice()),
+        (&[][..], &[][..]),
+        "automatic routing finds nothing at the label, and isn't refused"
+    );
+    assert_eq!(
+        denial(
+            world
+                .control
+                .dispatch(&key_hash("key-l"), request.request, &name(DEPLOYMENT))
+        ),
+        Denial::DeploymentServesOtherLabel
+    );
+}
+
+#[tokio::test]
+async fn a_session_goes_only_to_an_engine_of_exactly_its_label() {
+    let mut world = World::new();
+    put(
+        &mut world.deployments,
+        deployment(OTHER_DEPLOYMENT, OTHER_NODE, &["finance", "legal"]),
+    );
+    put(
+        &mut world.deployments,
+        deployment("engine-public", NODE, &[]),
+    );
+    put(
+        &mut world.endpoint_slices,
+        endpoint_slice("engine-public", NODE, true),
+    );
+    let alice = user("alice", &["finance", "legal"]);
+    put(&mut world.sessions, session("key-p", &alice, &[]));
+
+    let candidates = |key: &str| -> Vec<String> {
+        let opened = world.control.open_request(&key_hash(key), None).unwrap();
+        opened
+            .candidates
+            .into_iter()
+            .map(|c| c.deployment)
+            .collect()
+    };
+    assert_eq!(candidates("key-a"), [DEPLOYMENT]);
+    assert_eq!(candidates("key-p"), ["engine-public"]);
+    for (key, elsewhere) in [
+        ("key-a", OTHER_DEPLOYMENT),
+        ("key-a", "engine-public"),
+        ("key-p", DEPLOYMENT),
+    ] {
+        let request = world
+            .control
+            .open_request(&key_hash(key), None)
+            .unwrap()
+            .request;
+        assert_eq!(
+            denial(
+                world
+                    .control
+                    .dispatch(&key_hash(key), request, &name(elsewhere))
+            ),
+            Denial::DeploymentServesOtherLabel,
+            "{key} on {elsewhere}"
+        );
+    }
+    started(&world, "key-a", DEPLOYMENT);
+}
+
+#[tokio::test]
+async fn a_stream_is_cut_when_its_engine_comes_to_serve_another_label() {
+    let mut world = World::new();
+    let finance = started(&world, "key-a", DEPLOYMENT);
+
+    put(
+        &mut world.deployments,
+        deployment(DEPLOYMENT, NODE, &["finance", "legal"]),
+    );
+
+    assert_eq!(cut(&world), [(finance, Denial::DeploymentServesOtherLabel)]);
+}
+
+#[tokio::test]
+async fn an_engine_takes_work_only_with_a_ready_endpoint_on_its_own_node() {
+    let mut world = World::new();
+    let mut no_service = deployment(OTHER_DEPLOYMENT, OTHER_NODE, &["finance"]);
+    no_service.spec.engine_service = None;
+    put(&mut world.deployments, no_service);
+
+    for slice in [
+        endpoint_slice(DEPLOYMENT, NODE, false),
+        endpoint_slice(DEPLOYMENT, OTHER_NODE, true),
+    ] {
+        put(&mut world.endpoint_slices, slice);
+        let refused = world
+            .control
+            .open_request(&key_hash("key-a"), Some(&name(MODEL)))
+            .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::NotReady);
+        assert_eq!(refused.unready, [OTHER_DEPLOYMENT, DEPLOYMENT]);
+        let request = world
+            .control
+            .open_request(&key_hash("key-a"), None)
+            .unwrap();
+        assert_eq!(request.candidates, []);
+        assert_eq!(
+            request.unready,
+            [OTHER_DEPLOYMENT, DEPLOYMENT],
+            "nothing is ready, rather than nothing at the label"
+        );
+        let refused =
+            world
+                .control
+                .dispatch(&key_hash("key-a"), request.request, &name(DEPLOYMENT));
+        assert_eq!(refused.clone().unwrap_err().code, ErrorCode::NotReady);
+        assert_eq!(
+            denial(refused),
+            Denial::DeploymentNotReady {
+                deployment: DEPLOYMENT.to_owned()
+            }
+        );
+    }
+
+    put(
+        &mut world.endpoint_slices,
+        endpoint_slice(DEPLOYMENT, NODE, true),
+    );
+    let candidates: Vec<String> = world
+        .control
+        .open_request(&key_hash("key-a"), None)
+        .unwrap()
+        .candidates
+        .into_iter()
+        .map(|c| c.deployment)
+        .collect();
+    assert_eq!(candidates, [DEPLOYMENT]);
+}
+
+#[tokio::test]
+async fn a_cordoned_or_unready_node_takes_no_new_work_but_lets_started_streams_finish() {
+    for (ready, cordoned) in [(false, false), (true, true)] {
+        let mut world = World::new();
+        let request = started(&world, "key-a", DEPLOYMENT);
+
+        put(&mut world.nodes, node(NODE, "uid-node-a", ready, cordoned));
+
+        assert_eq!(cut(&world), []);
+        let next = world
+            .control
+            .open_request(&key_hash("key-a"), None)
+            .unwrap()
+            .request;
+        let refused = world
+            .control
+            .dispatch(&key_hash("key-a"), next, &name(DEPLOYMENT));
+        assert_eq!(refused.clone().unwrap_err().code, ErrorCode::NotReady);
+        assert_eq!(
+            denial(refused),
+            Denial::NodeNotReady {
+                node: NODE.to_owned()
+            }
+        );
+        world
+            .control
+            .complete_request(&key_hash("key-a"), request)
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_node_deleted_or_joined_again_cuts_its_streams() {
+    let mut world = World::new();
+    let deleted = started(&world, "key-a", DEPLOYMENT);
+    let rejoined = started(&world, "key-b", OTHER_DEPLOYMENT);
+
+    remove(&mut world.nodes, node(NODE, "uid-node-a", true, false));
+    put(
+        &mut world.nodes,
+        node(OTHER_NODE, "uid-node-b-again", true, false),
+    );
+
+    assert_eq!(
+        cut(&world),
+        [
+            (deleted, Denial::RequestCut),
+            (rejoined, Denial::RequestCut)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_engine_takes_work_only_on_a_node_with_an_identity() {
+    let mut world = World::new();
+    let mut nameless = node(NODE, "unused", true, false);
+    nameless.meta_mut().uid = None;
+    put(&mut world.nodes, nameless);
+
+    let opened = world
+        .control
+        .open_request(&key_hash("key-a"), Some(&name(MODEL)))
+        .unwrap();
+    let candidates: Vec<&str> = opened
+        .candidates
+        .iter()
+        .map(|c| c.deployment.as_str())
+        .collect();
+    assert_eq!(candidates, [OTHER_DEPLOYMENT]);
+    assert_eq!(
+        denial(
+            world
+                .control
+                .dispatch(&key_hash("key-a"), opened.request, &name(DEPLOYMENT))
+        ),
+        Denial::NodeNotReady {
+            node: NODE.to_owned()
+        },
+        "a stream with no node UID to compare could outlive its node"
+    );
+}
+
+#[tokio::test]
+async fn a_deployment_or_model_created_again_cuts_its_streams() {
+    let mut world = World::new();
+    let on_deployment = started(&world, "key-a", DEPLOYMENT);
+
+    let mut again = deployment(DEPLOYMENT, NODE, &["finance"]);
+    again.meta_mut().uid = Some("uid-engine-test-again".to_owned());
+    put(&mut world.deployments, again);
+    assert_eq!(cut(&world), [(on_deployment, Denial::RequestCut)]);
+
+    let on_model = started(&world, "key-b", OTHER_DEPLOYMENT);
+    let mut again = model("qwen3", MODEL, &["finance", "legal"]);
+    again.meta_mut().uid = Some("uid-qwen3-again".to_owned());
+    put(&mut world.models, again);
+    assert_eq!(cut(&world), [(on_model, Denial::RequestCut)]);
+}
+
+#[tokio::test]
+async fn closing_a_session_cuts_its_streams_and_refuses_its_key() {
+    let mut world = World::new();
+    let request = started(&world, "key-b", DEPLOYMENT);
+    let unstarted = world
+        .control
+        .open_request(&key_hash("key-b"), None)
+        .unwrap()
+        .request;
+
+    remove(
+        &mut world.sessions,
+        session("key-b", &user("bob", &["finance"]), &["finance"]),
+    );
+
+    let cuts = world.control.recheck();
+    let shown: Vec<(u64, &str, &Denial)> = cuts
+        .iter()
+        .map(|c| (c.request, c.session.as_str(), &c.denial))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (request, "session-key-b", &Denial::SessionClosed),
+            (unstarted, "session-key-b", &Denial::SessionClosed)
+        ],
+        "a cut names its session, for the gateway to erase what it cached"
+    );
+    assert_eq!(
+        code(world.control.check_key(&key_hash("key-b"))),
+        ErrorCode::InvalidApiKey
+    );
+}
+
+#[tokio::test]
+async fn a_deleted_deployment_or_model_cuts_its_streams() {
+    let mut world = World::new();
+    let on_deleted = started(&world, "key-a", DEPLOYMENT);
+    let on_other = started(&world, "key-b", OTHER_DEPLOYMENT);
+
+    remove(
+        &mut world.deployments,
+        deployment(DEPLOYMENT, NODE, &["finance"]),
+    );
+    assert_eq!(cut(&world), [(on_deleted, Denial::UnknownDeployment)]);
+
+    remove(
+        &mut world.models,
+        model("qwen3", MODEL, &["finance", "legal"]),
+    );
+    assert_eq!(cut(&world), [(on_other, Denial::UnknownDeployment)]);
+}
+
+#[tokio::test]
+async fn only_the_oldest_model_of_a_name_is_served() {
+    let mut world = World::new();
+    put(
+        &mut world.models,
+        model("qwen3-copy", MODEL, &["finance", "legal"]),
+    );
+    let mut copy = deployment("engine-copy", NODE, &["finance"]);
+    copy.spec.model = "qwen3-copy".to_owned();
+    put(&mut world.deployments, copy);
+    put(
+        &mut world.endpoint_slices,
+        endpoint_slice("engine-copy", NODE, true),
+    );
+
+    let request = world
+        .control
+        .open_request(&key_hash("key-a"), Some(&name(MODEL)))
+        .unwrap();
+    let candidates: Vec<&str> = request
+        .candidates
+        .iter()
+        .map(|c| c.deployment.as_str())
+        .collect();
+    assert_eq!(candidates, [OTHER_DEPLOYMENT, DEPLOYMENT]);
+    assert_eq!(
+        denial(
+            world
+                .control
+                .dispatch(&key_hash("key-a"), request.request, &name("engine-copy"))
+        ),
+        Denial::UnknownDeployment
+    );
+}
+
+#[tokio::test]
+async fn listing_models_reads_eligibility() {
+    let mut world = World::new();
+    put(&mut world.models, model("other", "Other-GGUF", &["legal"]));
+    let mut serving_other = deployment("engine-legal", NODE, &["legal"]);
+    serving_other.spec.model = "other".to_owned();
+    put(&mut world.deployments, serving_other);
+    put(
+        &mut world.endpoint_slices,
+        endpoint_slice("engine-legal", NODE, true),
+    );
+    let alice = user("alice", &["finance", "legal"]);
+    put(&mut world.sessions, session("key-l", &alice, &["legal"]));
+
+    let finance = world.control.list_models(&key_hash("key-a")).unwrap();
+    let legal = world.control.list_models(&key_hash("key-l")).unwrap();
+
+    assert_eq!(finance.models, [MODEL]);
+    assert_eq!(legal.models, ["Other-GGUF"]);
+    assert_eq!(legal.session, "session-key-l");
+    assert_eq!(
+        (world.control.users(), world.control.sessions()),
+        (Some(2), Some(3))
+    );
+}
+
+#[tokio::test]
+async fn only_changes_that_can_cut_signal_a_recheck() {
+    let world = World::new();
+    let mut changes = world.control.changes();
+    changes.mark_unchanged();
+    let alice = user("alice", &["finance", "legal"]);
+
+    world
+        .control
+        .observe(&Ok(watcher::Event::Apply(endpoint_slice(
+            DEPLOYMENT, NODE, false,
+        ))));
+    world.control.observe(&Ok(watcher::Event::Apply(session(
+        "key-new",
+        &alice,
+        &["finance"],
+    ))));
+    world
+        .control
+        .observe::<EndpointSlice>(&Ok(watcher::Event::InitApply(endpoint_slice(
+            DEPLOYMENT, NODE, true,
+        ))));
+    assert!(!changes.has_changed().unwrap());
+
+    let mut closing = session("key-a", &alice, &["finance"]);
+    closing.meta_mut().deletion_timestamp = Some(Time(Timestamp::now()));
+    for signals in [
+        watcher::Event::Apply(closing.clone()),
+        watcher::Event::Delete(closing),
+        watcher::Event::InitDone,
+    ] {
+        changes.mark_unchanged();
+        world.control.observe::<Session>(&Ok(signals));
+        assert!(changes.has_changed().unwrap());
+    }
+    changes.mark_unchanged();
+    world.control.observe(&Ok(watcher::Event::Apply(alice)));
+    assert!(changes.has_changed().unwrap());
+}
+
+#[tokio::test]
+async fn a_request_ends_whatever_has_become_of_its_session() {
+    let mut world = World::new();
+    let bobs = started(&world, "key-b", DEPLOYMENT);
+    remove(
+        &mut world.sessions,
+        session("key-b", &user("bob", &["finance"]), &["finance"]),
+    );
+    assert_eq!(
+        denial(world.control.complete_request(&key_hash("key-b"), bobs)),
+        Denial::SessionClosed,
+        "it reports that the session can't use it, and ends it"
+    );
+
+    let completing = started(&world, "key-a", DEPLOYMENT);
+    let failing = world
+        .control
+        .open_request(&key_hash("key-a"), None)
+        .unwrap()
+        .request;
+    let mut expired = session("key-a", &user("alice", &["finance", "legal"]), &["finance"]);
+    expired.spec.expires_at = Time(Timestamp::now() - SignedDuration::from_secs(1));
+    put(&mut world.sessions, expired);
+    assert_eq!(
+        denial(
+            world
+                .control
+                .complete_request(&key_hash("key-a"), completing)
+        ),
+        Denial::SessionExpired
+    );
+    world
+        .control
+        .fail_request(&key_hash("key-a"), failing)
+        .unwrap();
+
+    for (key, ended) in [("key-b", bobs), ("key-a", completing), ("key-a", failing)] {
+        assert_eq!(
+            denial(world.control.fail_request(&key_hash(key), ended)),
+            Denial::UnknownRequest,
+            "request {ended} ended once"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_ends_while_a_watch_is_stale() {
+    let world = World::new();
+    let completing = started(&world, "key-a", DEPLOYMENT);
+    let failing = world
+        .control
+        .open_request(&key_hash("key-b"), None)
+        .unwrap()
+        .request;
+
+    world
+        .control
+        .observe::<User>(&Err(watcher::Error::NoResourceVersion));
+    tokio::time::advance(STALE_AFTER).await;
+    assert_eq!(
+        denial(
+            world
+                .control
+                .complete_request(&key_hash("key-a"), completing)
+        ),
+        Denial::WatchFailing
+    );
+    world
+        .control
+        .fail_request(&key_hash("key-b"), failing)
+        .unwrap();
+
+    for (key, ended) in [("key-a", completing), ("key-b", failing)] {
+        assert_eq!(
+            denial(world.control.fail_request(&key_hash(key), ended)),
+            Denial::UnknownRequest
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_watch_failing_past_stale_after_stops_decisions_and_cuts_every_stream() {
+    let world = World::new();
+    let alices = started(&world, "key-a", DEPLOYMENT);
+    let bobs = world
+        .control
+        .open_request(&key_hash("key-b"), None)
+        .unwrap()
+        .request;
+
+    world
+        .control
+        .observe::<User>(&Err(watcher::Error::NoResourceVersion));
+    tokio::time::advance(STALE_AFTER.saturating_sub(Duration::from_secs(1))).await;
+    world.control.check_key(&key_hash("key-a")).unwrap();
+    assert_eq!(cut(&world), []);
+
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert_eq!(
+        code(world.control.check_key(&key_hash("key-a"))),
+        ErrorCode::Unavailable
+    );
+    assert_eq!(world.control.users(), None);
+    assert_eq!(
+        cut(&world),
+        [(alices, Denial::WatchFailing), (bobs, Denial::WatchFailing)]
+    );
+
+    // A new watch lists everything again, and only its end shows the watch works.
+    world.control.observe::<User>(&Ok(watcher::Event::Init));
+    world.control.observe(&Ok(watcher::Event::InitApply(user(
+        "alice",
+        &["finance", "legal"],
+    ))));
+    assert_eq!(
+        code(world.control.check_key(&key_hash("key-a"))),
+        ErrorCode::Unavailable
+    );
+    world.control.observe::<User>(&Ok(watcher::Event::InitDone));
+    world.control.check_key(&key_hash("key-a")).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn lists_that_keep_failing_keep_the_first_failures_clock() {
+    let world = World::new();
+
+    // A failed list sends kube's watcher back to `Init` without reaching the API server.
+    for _ in 0..3 {
+        world
+            .control
+            .observe::<User>(&Err(watcher::Error::NoResourceVersion));
+        world.control.observe::<User>(&Ok(watcher::Event::Init));
+        tokio::time::advance(STALE_AFTER / 2).await;
+    }
+
+    assert_eq!(
+        code(world.control.check_key(&key_hash("key-a"))),
+        ErrorCode::Unavailable
+    );
+}
+
+#[tokio::test]
+async fn nothing_is_decided_before_every_cache_has_listed() {
+    let unreachable = Config::new("http://127.0.0.1:1".parse().unwrap());
+    let (control, _running) =
+        Control::start(unreachable, NAMESPACE, DEFAULT_MAX_SESSION_LIFETIME).unwrap();
+
+    assert_eq!(
+        code(control.check_key(&key_hash("key-a"))),
+        ErrorCode::Unavailable
+    );
+    assert_eq!(
+        code(control.open_request(&key_hash("key-a"), None)),
+        ErrorCode::Unavailable
+    );
+    assert_eq!((control.users(), control.sessions()), (None, None));
+}

@@ -1,0 +1,25 @@
+//! lemon8s `control`, the policy decision point: decides on metadata only, from kube's caches of
+//! the operator's custom resources, the sessions, Nodes, and engine `EndpointSlices`.
+
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::todo,
+        clippy::unimplemented,
+        clippy::dbg_macro,
+        clippy::indexing_slicing
+    )
+)]
+
+mod call;
+mod control;
+pub mod crd;
+mod watch;
+mod wire;
+
+pub use call::{Candidate, Cut, ErrorCode, ErrorReply, ModelList, RequestOpened};
+pub use control::{Control, DEFAULT_MAX_SESSION_LIFETIME, STALE_AFTER, Stores};
+pub use wire::{KeyHash, Name, WireError};
