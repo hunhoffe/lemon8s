@@ -134,6 +134,37 @@ jobs:
           git fetch --no-tags origin "$BASE_REF"
           python3 -I "$RUNNER_TEMP/check_comment_slop.py" --from-ref "$(git merge-base "origin/$BASE_REF" HEAD)" --to-ref HEAD
 
+  release-version:
+    name: Release version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: The README installs the chart's version, an alpha no older than the latest release
+        run: |
+          version=$(sed -n 's/^version: //p' deploy/chart/lemon8s/Chart.yaml)
+          if [[ $version == *-alpha* ]] && ! grep -qF -- "oci://ghcr.io/lemonade-sdk/charts/lemon8s --version $version " README.md; then
+            echo "::error::The README must install the released chart from ghcr.io with --version $version"
+            exit 1
+          fi
+          if grep -nF 'charts/lemon8s --version' README.md | grep -vF -- "--version $version "; then
+            echo "::error::The README must install the released chart with --version $version, the version in Chart.yaml"
+            exit 1
+          fi
+          latest=$(git ls-remote --tags --refs origin 'refs/tags/v*' | sed 's|.*refs/tags/v||' | sort -V | tail -n 1)
+          # Until the first release, the chart's version isn't an alpha.
+          if [[ ($version == *-alpha* || -n $latest) && ! $version =~ ^0\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-alpha$ ]]; then
+            echo "::error::$version isn't 0.MINOR.PATCH-alpha"
+            exit 1
+          fi
+          if [[ -n $latest ]] && ! printf '%s\n' "${latest%-alpha}" "${version%-alpha}" | sort -V -C; then
+            echo "::error::$version is older than the latest release, $latest"
+            exit 1
+          fi
+
   e2e-cpu:
     name: End-to-end on K3s, after an upgrade
     runs-on: ubuntu-24.04
@@ -263,7 +294,7 @@ jobs:
   checks:
     name: Checks
     if: always()
-    needs: [lint, helm3, comment-slop, e2e-cpu, e2e-windows, e2e-flavors]
+    needs: [lint, helm3, comment-slop, release-version, e2e-cpu, e2e-windows, e2e-flavors]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
