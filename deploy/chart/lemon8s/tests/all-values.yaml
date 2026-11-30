@@ -1,6 +1,22 @@
 backend: vulkan
 settings:
   ctx_size: 8192
+models:
+  - name: Gemma-3-4b
+    recipe: llamacpp
+    labels: [vision]
+    recipeOptions:
+      ctx_size: 8192
+    source: huggingface
+    checkpoints:
+      main:
+        checkpoint: ggml-org/gemma-3-4b-it-GGUF:Q4_K_M
+        files:
+          gemma-3-4b-it-Q4_K_M.gguf: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      mmproj:
+        checkpoint: ggml-org/gemma-3-4b-it-GGUF:mmproj-model-f16.gguf
+        files:
+          mmproj-model-f16.gguf: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 devices:
   amd.com/gpu: 1
   example.com/npu: 1

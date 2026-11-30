@@ -2,6 +2,13 @@
 {{- fail "settings.port would move Lemonade off the port the pod serves; set service.port instead" }}
 {{- end }}
 {{- $defaults := mergeOverwrite (deepCopy (.Values.settings | default dict)) (dict "llamacpp" (dict "backend" .Values.backend)) }}
+{{- $names := dict }}
+{{- range .Values.models }}
+{{- if hasKey $names .name }}
+{{- fail (printf "models lists %s twice" .name) }}
+{{- end }}
+{{- $_ := set $names .name true }}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -11,3 +18,33 @@ metadata:
 data:
   defaults.json: |
     {{- $defaults | toPrettyJson | nindent 4 }}
+  {{- range $i, $model := .Values.models }}
+  {{- $checkpoints := dict }}
+  {{- range $role, $checkpoint := $model.checkpoints }}
+  {{- $_ := set $checkpoints $role $checkpoint.checkpoint }}
+  {{- end }}
+  {{- $options := mergeOverwrite (deepCopy ($model.recipeOptions | default dict)) (dict "auto_update" false) }}
+  {{- $definition := dict "model_name" (printf "user.%s" $model.name) "recipe" $model.recipe "checkpoints" $checkpoints "recipe_options" $options }}
+  {{- with $model.source }}
+  {{- $_ := set $definition "source" . }}
+  {{- end }}
+  {{- with $model.labels }}
+  {{- $_ := set $definition "labels" . }}
+  {{- end }}
+  model-{{ $i }}.json: |
+    {{- $definition | toPrettyJson | nindent 4 }}
+  {{- range $role, $checkpoint := $model.checkpoints }}
+  model-{{ $i }}-{{ $role }}.sha256: |
+    {{- range $path, $sha256 := $checkpoint.files }}
+    {{ $sha256 }}  {{ $path }}
+    {{- end }}
+  {{- end }}
+  {{- end }}
+  {{- with .Values.models }}
+  models.txt: |
+    {{- range $i, $model := . }}
+    {{- range $role, $_ := $model.checkpoints }}
+    user.{{ $model.name }} {{ $role }} model-{{ $i }}-{{ $role }}.sha256
+    {{- end }}
+    {{- end }}
+  {{- end }}

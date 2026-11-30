@@ -109,7 +109,10 @@ def loaded_model(pytestconfig: pytest.Config, lemonade: Lemonade) -> LoadedModel
     status, body = lemonade.call("unload", {})
     assert status == 200, body
     before = lemonade.gpu_gb_used()
-    status, body = lemonade.call("pull", {"model_name": name}, timeout=1800)
+    # Without do_not_upgrade, a pull can move a declared model past its pins.
+    status, body = lemonade.call(
+        "pull", {"model_name": name, "do_not_upgrade": True}, timeout=1800
+    )
     assert status == 200 and body.get("status") == "success", body
     status, body = lemonade.call("load", {"model_name": name}, timeout=1800)
     assert status == 200, body

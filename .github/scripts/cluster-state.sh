@@ -7,6 +7,7 @@ kubectl get nodes,pods,pvc,networkpolicies,events -A
 kubectl -n lemonade describe pod,pvc
 kubectl -n lemonade logs deploy/lemonade --tail=200
 kubectl -n lemonade logs deploy/lemonade --tail=200 --previous
+kubectl -n lemonade logs deploy/lemonade --tail=200 -c models
 cat "$RUNNER_TEMP/port-forward.log"
 case "$flavor" in
   k3s) sudo journalctl -u k3s --no-pager | tail -n 200 ;;

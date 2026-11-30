@@ -1,4 +1,3 @@
-{{- $secret := .Values.apiKey.existingSecret | default (printf "%s-api-key" .Release.Name) }}
 {{- $devices := dict }}
 {{- range $name, $count := .Values.devices }}
 {{- if $count }}
@@ -54,23 +53,60 @@ spec:
       affinity:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      {{- if .Values.models }}
+      initContainers:
+        - name: models
+          image: {{ .Values.image }}
+          command:
+            - sh
+            - -c
+            - |
+              set -eu
+              lemond --host 127.0.0.1 --port 13305 --no-broadcast &
+              curl -sf --retry 60 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:13305/live ||
+                { echo "lemon8s: Lemonade didn't start"; exit 1; }
+              for model in /etc/lemonade/model-*.json; do
+                lemonade import "$model" || {
+                  echo "lemon8s: $(sed -n 's/.*"model_name": "\(.*\)".*/\1/p' "$model") didn't import. A declared model's files can't change under the same name: give it a new name, or delete the old model (see Declare models in the playbook)."
+                  exit 1
+                }
+              done
+              while read -r id role pins; do
+                listed=$(curl -sf -H "Authorization: Bearer $LEMONADE_API_KEY" "http://127.0.0.1:13305/v1/models/$id/files?include_paths=true" |
+                  grep -o "\"exists\":true,\"name\":\"[^\"]*\",\"path\":\"[^\"]*\",\"role\":\"$role\"" | sed 's/.*"path":"\([^"]*\)".*/\1/')
+                root=$(printf '%s\n' "$listed" | sed -n '1s|^\(.*/snapshots/[^/]*\)/.*|\1|p')
+                found=$(printf '%s\n' "$listed" | sed "s|^$root/||" | sort)
+                pinned=$(sed 's/^[0-9a-f]*  //' "/etc/lemonade/$pins" | sort)
+                [ -n "$root" ] && [ "$found" = "$pinned" ] || {
+                  echo "lemon8s: $id's $role files are" $found "but its pins list" $pinned
+                  exit 1
+                }
+                cd "$root"
+                sha256sum --strict --quiet -c "/etc/lemonade/$pins" || {
+                  echo "lemon8s: $id differs from its pins. Check them; to download it again, remove it from models, upgrade, run kubectl -n {{ .Release.Namespace }} exec deploy/{{ .Release.Name }} -- lemonade delete $id, and add it back."
+                  exit 1
+                }
+              done < /etc/lemonade/models.txt
+          env:
+            {{- include "lemon8s.env" . | nindent 12 }}
+          securityContext:
+            {{- include "lemon8s.containerSecurityContext" . | nindent 12 }}
+          {{- with .Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            {{- include "lemon8s.volumeMounts" . | nindent 12 }}
+      {{- end }}
       containers:
         - name: lemonade
           image: {{ .Values.image }}
           env:
-            - name: HOME
-              value: /var/lib/lemonade
-            - name: LEMONADE_DEFAULTS_PATH
-              value: /etc/lemonade/defaults.json
-            - name: LEMONADE_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: {{ $secret }}
-                  key: api-key
+            {{- include "lemon8s.env" . | nindent 12 }}
             - name: LEMONADE_ADMIN_API_KEY
               valueFrom:
                 secretKeyRef:
-                  name: {{ $secret }}
+                  name: {{ .Values.apiKey.existingSecret | default (printf "%s-api-key" .Release.Name) }}
                   key: admin-api-key
           ports:
             - name: http
@@ -80,11 +116,7 @@ spec:
               path: /live
               port: http
           securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities:
-              drop:
-                - ALL
+            {{- include "lemon8s.containerSecurityContext" . | nindent 12 }}
           {{- if or $limits (.Values.resources).requests }}
           resources:
             {{- with (.Values.resources).requests }}
@@ -97,15 +129,7 @@ spec:
             {{- end }}
           {{- end }}
           volumeMounts:
-            - name: data
-              mountPath: /var/lib/lemonade
-            - name: defaults
-              mountPath: /etc/lemonade
-              readOnly: true
-            - name: run
-              mountPath: /run/lemonade
-            - name: tmp
-              mountPath: /tmp
+            {{- include "lemon8s.volumeMounts" . | nindent 12 }}
       volumes:
         - name: data
           persistentVolumeClaim:

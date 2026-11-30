@@ -259,6 +259,7 @@ jobs:
           kubectl get pods,pvc,events -A || true
           kubectl -n lemonade describe pod,pvc || true
           kubectl -n lemonade logs deploy/lemonade --tail=200 || true
+          kubectl -n lemonade logs deploy/lemonade --tail=200 -c models || true
           cat "$RUNNER_TEMP/port-forward.log" || true
           tail -n 200 "$RUNNER_TEMP"/rd-logs/{k3s,background,wsl}.log || true
 

@@ -8,6 +8,10 @@ backend: auto
 # They're stored in a ConfigMap, so keep credentials out of them.
 settings: {}
 
+# llama.cpp GGUF models to download before Lemonade starts, with every file each role loads
+# pinned by its SHA-256. The playbook's "Declare models" section shows how.
+models: []
+
 # Devices from the host's device plugins, by resource name.
 # A count of 0 leaves a device out; set every count to 0, or devices=null at install, to run on the CPU only.
 devices:

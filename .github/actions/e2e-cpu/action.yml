@@ -17,18 +17,21 @@ runs:
       with:
         version: ${{ env.HELM_VERSION }}
 
-    - name: Install lemon8s on the CPU
+    - name: Install lemon8s on the CPU, with the test model declared unless the base chart comes first
       shell: bash
       env:
         CHART: ${{ inputs.upgrade-from || 'deploy/chart/lemon8s' }}
+        UPGRADE_FROM: ${{ inputs.upgrade-from }}
       run: |
         kubectl create namespace lemonade
         kubectl label namespace lemonade pod-security.kubernetes.io/enforce=restricted
+        models=(-f tests/e2e/models.yaml)
+        [ -z "$UPGRADE_FROM" ] || models=()
         # A fixed context keeps memory use the same everywhere: Lemonade's auto-tune reads /proc/meminfo, which ignores a container's memory limit.
-        helm install lemonade "$CHART" --namespace lemonade --set devices=null --set backend=cpu --set settings.ctx_size=8192
+        helm install lemonade "$CHART" --namespace lemonade --set devices=null --set backend=cpu --set settings.ctx_size=8192 "${models[@]}"
         kubectl -n lemonade rollout status deploy/lemonade --timeout=15m
 
-    - name: Download a model, then upgrade to this commit's chart with the playbook's CPU-only command, which keeps the model and the keys
+    - name: Download a model, then upgrade to this commit's chart with the playbook's CPU-only command and the test model declared, which keeps the model and the keys
       if: inputs.upgrade-from
       shell: bash
       env:
@@ -38,7 +41,7 @@ runs:
         kubectl -n lemonade exec deploy/lemonade -- lemonade pull "$MODEL"
         kubectl -n lemonade exec deploy/lemonade -- lemonade list --downloaded | grep -w "$MODEL"
         kubectl -n lemonade get secret lemonade-api-key -o jsonpath='{.data}' | sha256sum > "$RUNNER_TEMP/keys.sha256"
-        helm -n lemonade upgrade lemonade deploy/chart/lemon8s --reset-then-reuse-values --set "devices.amd\.com/gpu=0" --set backend=cpu
+        helm -n lemonade upgrade lemonade deploy/chart/lemon8s --reset-then-reuse-values --set "devices.amd\.com/gpu=0" --set backend=cpu -f tests/e2e/models.yaml
         [ -z "$(kubectl -n lemonade get deploy lemonade -o jsonpath='{.spec.template.spec.containers[0].resources.limits}')" ]
         kubectl -n lemonade rollout status deploy/lemonade --timeout=15m
         kubectl -n lemonade exec deploy/lemonade -- lemonade list --downloaded | grep -w "$MODEL"
@@ -119,4 +122,21 @@ runs:
         export OPENAI_BASE_URL=http://localhost:13308/v1
         OPENAI_API_KEY=$(kubectl -n lemonade get secret lemonade-api-key -o jsonpath='{.data.api-key}' | base64 -d)
         export OPENAI_API_KEY
-        python -m pytest tests --backend cpu --model "$MODEL"
+        python -m pytest tests --backend cpu --model Qwen3-0.6B
+
+    - name: A wrong pin stops Lemonade from starting, with sha256sum's FAILED line, until a rollback
+      shell: bash
+      run: |
+        zeros=$(printf '%064d' 0)
+        helm -n lemonade upgrade lemonade deploy/chart/lemon8s --reset-then-reuse-values -f tests/e2e/models.yaml \
+          --set "models[0].checkpoints.main.files.Qwen3-0\.6B-Q4_0\.gguf=$zeros"
+        for _ in $(seq 60); do
+          log=$(kubectl -n lemonade logs -l app.kubernetes.io/component=lemonade -c models --tail=-1 2>/dev/null || true)
+          grep -aqF 'Qwen3-0.6B-Q4_0.gguf: FAILED' <<< "$log" && break
+          sleep 5
+        done
+        echo "$log" | grep -aF -e ': FAILED' -e 'lemon8s:'
+        grep -aqF 'lemon8s: user.Qwen3-0.6B differs from its pins' <<< "$log"
+        [ "$(kubectl -n lemonade get deploy lemonade -o jsonpath='{.status.availableReplicas}')" = "" ]
+        helm -n lemonade rollback lemonade
+        kubectl -n lemonade rollout status deploy/lemonade --timeout=15m

@@ -106,6 +106,15 @@ tests:
 
   - it: runs unprivileged, with a read-only root filesystem and no service account token
     template: deployment.yaml
+    set:
+      models:
+        - name: Qwen3-0.6B
+          recipe: llamacpp
+          checkpoints:
+            main:
+              checkpoint: unsloth/Qwen3-0.6B-GGUF:Q4_0
+              files:
+                Qwen3-0.6B-Q4_0.gguf: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     asserts:
       - equal:
           path: spec.template.spec.securityContext.runAsNonRoot
@@ -115,6 +124,13 @@ tests:
           value: RuntimeDefault
       - equal:
           path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+      - equal:
+          path: spec.template.spec.initContainers[0].securityContext
           value:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

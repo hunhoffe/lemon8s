@@ -1,0 +1,246 @@
+suite: declared models
+templates:
+  - deployment.yaml
+  - configmap.yaml
+release:
+  name: lemonade
+  namespace: lemonade
+set:
+  devices: null
+tests:
+  - it: runs no init container and adds nothing to the ConfigMap without models
+    asserts:
+      - notExists:
+          path: spec.template.spec.initContainers
+        template: deployment.yaml
+      - equal:
+          path: data
+          value:
+            defaults.json: |
+              {
+                "llamacpp": {
+                  "backend": "auto"
+                }
+              }
+        template: configmap.yaml
+
+  - it: checks the models in an init container with Lemonade's image, the regular key, and the volumes
+    template: deployment.yaml
+    set:
+      image: example.com/lemonade-server:test
+      models: &declared
+        - name: Gemma-3-4b
+          recipe: llamacpp
+          labels: [vision]
+          recipeOptions:
+            ctx_size: 8192
+            auto_update: true
+          checkpoints:
+            main:
+              checkpoint: ggml-org/gemma-3-4b-it-GGUF:Q4_K_M
+              files:
+                gemma-3-4b-it-Q4_K_M.gguf: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+            mmproj:
+              checkpoint: ggml-org/gemma-3-4b-it-GGUF:mmproj-model-f16.gguf
+              files:
+                mmproj-model-f16.gguf: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+        - name: Qwen3-0.6B
+          recipe: llamacpp
+          source: modelscope
+          checkpoints:
+            main:
+              checkpoint: unsloth/Qwen3-0.6B-GGUF:Q4_0
+              files:
+                Qwen3-0.6B-Q4_0.gguf: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+                sub/dir/config.json: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].name
+          value: models
+      - equal:
+          path: spec.template.spec.initContainers[0].image
+          value: example.com/lemonade-server:test
+      - lengthEqual:
+          path: spec.template.spec.initContainers[0].env
+          count: 3
+      - notContains:
+          path: spec.template.spec.initContainers[0].env
+          content:
+            name: LEMONADE_ADMIN_API_KEY
+            valueFrom:
+              secretKeyRef:
+                name: lemonade-api-key
+                key: admin-api-key
+      - lengthEqual:
+          path: spec.template.spec.initContainers[0].volumeMounts
+          count: 4
+
+  - it: gives the init container the pod's requests and limits, without its devices
+    template: deployment.yaml
+    set:
+      models: *declared
+      devices:
+        amd.com/gpu: 1
+      deviceGroups: []
+      resources:
+        requests:
+          memory: 4Gi
+        limits:
+          memory: 16Gi
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].resources
+          value:
+            requests:
+              memory: 4Gi
+            limits:
+              memory: 16Gi
+
+  - it: writes each model in Lemonade's own JSON, as a user model that never updates itself
+    template: configmap.yaml
+    set:
+      models: *declared
+    asserts:
+      - equal:
+          path: data["model-0.json"]
+          value: |
+            {
+              "checkpoints": {
+                "main": "ggml-org/gemma-3-4b-it-GGUF:Q4_K_M",
+                "mmproj": "ggml-org/gemma-3-4b-it-GGUF:mmproj-model-f16.gguf"
+              },
+              "labels": [
+                "vision"
+              ],
+              "model_name": "user.Gemma-3-4b",
+              "recipe": "llamacpp",
+              "recipe_options": {
+                "auto_update": false,
+                "ctx_size": 8192
+              }
+            }
+      - matchRegex:
+          path: data["model-1.json"]
+          pattern: '"source": "modelscope"'
+
+  - it: pins each role's files by their paths in the repository, for sha256sum -c
+    template: configmap.yaml
+    set:
+      models: *declared
+    asserts:
+      - equal:
+          path: data["model-0-main.sha256"]
+          value: |
+            aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  gemma-3-4b-it-Q4_K_M.gguf
+      - equal:
+          path: data["model-0-mmproj.sha256"]
+          value: |
+            bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  mmproj-model-f16.gguf
+      - equal:
+          path: data["model-1-main.sha256"]
+          value: |
+            cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc  Qwen3-0.6B-Q4_0.gguf
+            dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd  sub/dir/config.json
+      - equal:
+          path: data["models.txt"]
+          value: |
+            user.Gemma-3-4b main model-0-main.sha256
+            user.Gemma-3-4b mmproj model-0-mmproj.sha256
+            user.Qwen3-0.6B main model-1-main.sha256
+
+  - it: refuses a model listed twice
+    template: deployment.yaml
+    set:
+      models:
+        - name: Qwen3-0.6B
+          recipe: llamacpp
+          checkpoints:
+            main:
+              checkpoint: unsloth/Qwen3-0.6B-GGUF:Q4_0
+              files:
+                Qwen3-0.6B-Q4_0.gguf: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+        - name: Qwen3-0.6B
+          recipe: llamacpp
+          checkpoints:
+            main:
+              checkpoint: unsloth/Qwen3-0.6B-GGUF:Q8_0
+              files:
+                Qwen3-0.6B-Q8_0.gguf: ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+    asserts:
+      - failedTemplate:
+          errorPattern: models lists Qwen3-0.6B twice
+
+  - it: refuses a pin that isn't a SHA-256
+    template: configmap.yaml
+    set:
+      models:
+        - name: Qwen3-0.6B
+          recipe: llamacpp
+          checkpoints:
+            main:
+              checkpoint: unsloth/Qwen3-0.6B-GGUF:Q4_0
+              files:
+                Qwen3-0.6B-Q4_0.gguf: 33BCC570
+    asserts:
+      - failedTemplate:
+          errorPattern: "at '/models/0/checkpoints/main/files/Qwen3-0.6B-Q4_0.gguf': '33BCC570' does not match pattern"
+
+  - it: refuses a model without a main checkpoint
+    template: configmap.yaml
+    set:
+      models:
+        - name: Qwen3-0.6B
+          recipe: llamacpp
+          checkpoints:
+            mmproj:
+              checkpoint: unsloth/Qwen3-0.6B-GGUF:Q4_0
+              files:
+                Qwen3-0.6B-Q4_0.gguf: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+    asserts:
+      - failedTemplate:
+          errorPattern: "missing property 'main'"
+
+  - it: refuses a file path that leaves the repository
+    template: configmap.yaml
+    set:
+      models:
+        - name: Qwen3-0.6B
+          recipe: llamacpp
+          checkpoints:
+            main:
+              checkpoint: unsloth/Qwen3-0.6B-GGUF:Q4_0
+              files:
+                ../../etc/passwd: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+    asserts:
+      - failedTemplate:
+          errorPattern: "'../../etc/passwd' does not match pattern"
+
+  - it: refuses a name with a space
+    template: configmap.yaml
+    set:
+      models:
+        - name: Qwen3 0.6B
+          recipe: llamacpp
+          checkpoints:
+            main:
+              checkpoint: unsloth/Qwen3-0.6B-GGUF:Q4_0
+              files:
+                Qwen3-0.6B-Q4_0.gguf: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+    asserts:
+      - failedTemplate:
+          errorPattern: "at '/models/0/name': 'Qwen3 0.6B' does not match pattern"
+
+  - it: refuses a recipe whose files the check doesn't cover
+    template: configmap.yaml
+    set:
+      models:
+        - name: Whisper-Tiny
+          recipe: whispercpp
+          checkpoints:
+            main:
+              checkpoint: ggerganov/whisper.cpp:ggml-tiny.bin
+              files:
+                ggml-tiny.bin: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+    asserts:
+      - failedTemplate:
+          errorPattern: "at '/models/0/recipe': value must be 'llamacpp'"
