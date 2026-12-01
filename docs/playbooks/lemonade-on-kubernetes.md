@@ -159,6 +159,8 @@ helm -n lemonade upgrade lemonade deploy/chart/lemon8s --reset-then-reuse-values
 
 Prometheus's Targets page then lists `podMonitor/lemonade/lemonade/0` as up, and the query `lemonade_server_up` returns 1.
 
+To see them in Grafana, add the [lemon8s dashboard](grafana-dashboard.md).
+
 Turn the monitor off with `--set metrics.podMonitor.enabled=false`, in an upgrade, before you remove the Prometheus Operator's CRDs; otherwise every later upgrade and rollback fails. If the CRDs are already gone, apply the PodMonitor CRD again, then upgrade with the monitor off.
 
 Without the Prometheus Operator, admit your scraper with a NetworkPolicy like this one, and scrape `lemonade.lemonade.svc:13308` with the `api-key` as its bearer token.
