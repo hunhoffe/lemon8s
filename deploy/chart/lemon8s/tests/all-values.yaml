@@ -47,6 +47,16 @@ affinity:
 storage:
   size: 50Gi
   className: fast-ssd
+networkPolicy:
+  egress:
+    restrict: true
+    extraRules:
+      - to:
+          - ipBlock:
+              cidr: 192.168.1.10/32
+        ports:
+          - port: 3128
+            protocol: TCP
 metrics:
   podMonitor:
     enabled: true

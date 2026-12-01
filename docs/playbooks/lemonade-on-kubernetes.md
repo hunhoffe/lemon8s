@@ -165,6 +165,31 @@ Turn the monitor off with `--set metrics.podMonitor.enabled=false`, in an upgrad
 
 Without the Prometheus Operator, admit your scraper with a NetworkPolicy like this one, and scrape `lemonade.lemonade.svc:13308` with the `api-key` as its bearer token.
 
+## Restrict its outbound traffic
+
+By default the pod can open connections anywhere: to Hugging Face and GitHub, which it downloads models and llama.cpp builds from, but also to the Kubernetes API, other pods, and your local network. Anyone with the `api-key` can make Lemonade download things, so limit it to the cluster's DNS and HTTPS on public addresses:
+
+```bash
+helm -n lemonade upgrade lemonade deploy/chart/lemon8s --reset-then-reuse-values --set networkPolicy.egress.restrict=true
+```
+
+This needs a network plugin that enforces egress policy, as K3s's does, and DNS pods labeled `k8s-app=kube-dns`, as K3s, kind, minikube, k0s, RKE2, and kubeadm label CoreDNS. It blocks private addresses, so a proxy or mirror on your network needs a rule of its own in `networkPolicy.egress.extraRules`, as in this values file for a proxy at 192.168.1.10:3128:
+
+```yaml
+networkPolicy:
+  egress:
+    restrict: true
+    extraRules:
+      - to:
+          - ipBlock:
+              cidr: 192.168.1.10/32
+        ports:
+          - port: 3128
+            protocol: TCP
+```
+
+If `lemonade load` then fails with "Couldn't resolve host name", the cluster's DNS pods have another label, or a node-local DNS cache answers on a private address: admit it the same way, through `extraRules`.
+
 ## Uninstall
 
 `helm -n lemonade uninstall lemonade` removes lemon8s and its keys but keeps the models' volume, so a reinstall doesn't download them again. `kubectl -n lemonade delete pvc lemonade-models` removes the volume, and `kubectl -n lemonade delete networkpolicy lemonade-metrics` removes the policy that admits Prometheus, if you made it. K3s has its own [uninstall script](https://docs.k3s.io/installation/uninstall).

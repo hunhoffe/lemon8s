@@ -1,0 +1,86 @@
+suite: the pod's NetworkPolicy
+templates:
+  - networkpolicy.yaml
+tests:
+  - it: admits no ingress to the pod, and leaves egress open unless asked
+    asserts:
+      - equal:
+          path: spec.policyTypes
+          value: [Ingress]
+      - notExists:
+          path: spec.ingress
+      - notExists:
+          path: spec.egress
+      - equal:
+          path: spec.podSelector.matchLabels
+          value:
+            app.kubernetes.io/name: lemon8s
+            app.kubernetes.io/instance: RELEASE-NAME
+            app.kubernetes.io/component: lemonade
+
+  - it: renders with values from a release that had no networkPolicy, as --reuse-values keeps them
+    set:
+      networkPolicy: null
+    asserts:
+      - equal:
+          path: spec.policyTypes
+          value: [Ingress]
+
+  - it: limits egress to the cluster's DNS and HTTPS on public addresses
+    set:
+      networkPolicy.egress.restrict: true
+    asserts:
+      - equal:
+          path: spec.policyTypes
+          value: [Ingress, Egress]
+      - notExists:
+          path: spec.ingress
+      - lengthEqual:
+          path: spec.egress
+          count: 2
+      - equal:
+          path: spec.egress[0].to[0].podSelector.matchLabels
+          value:
+            k8s-app: kube-dns
+      - equal:
+          path: spec.egress[1].ports
+          value:
+            - port: 443
+              protocol: TCP
+      - contains:
+          path: spec.egress[1].to[0].ipBlock.except
+          content: 10.0.0.0/8
+      - contains:
+          path: spec.egress[1].to[0].ipBlock.except
+          content: 169.254.0.0/16
+
+  - it: adds extra egress rules only when egress is restricted
+    set:
+      networkPolicy.egress.extraRules:
+        - to:
+            - ipBlock:
+                cidr: 192.168.1.10/32
+          ports:
+            - port: 3128
+              protocol: TCP
+    asserts:
+      - notExists:
+          path: spec.egress
+
+  - it: adds extra egress rules, such as for a proxy on the local network
+    set:
+      networkPolicy.egress.restrict: true
+      networkPolicy.egress.extraRules:
+        - to:
+            - ipBlock:
+                cidr: 192.168.1.10/32
+          ports:
+            - port: 3128
+              protocol: TCP
+    asserts:
+      - lengthEqual:
+          path: spec.egress
+          count: 3
+      - equal:
+          path: spec.egress[2].to[0].ipBlock.cidr
+          value: 192.168.1.10/32
