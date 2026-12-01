@@ -12,19 +12,19 @@ Goal: one private AI endpoint for your team, with the easy deployment of Lemonad
 > [!WARNING]
 > lemon8s is an experimental prototype. Expect breaking changes, and don't rely on lemon8s.
 
-Today lemon8s runs [Lemonade](https://github.com/lemonade-sdk/lemonade)'s server on Kubernetes, on one host. People and their AI agents connect with any OpenAI-compatible app and an API key. It's tested with [K3s](https://k3s.io), a lightweight Kubernetes, on a Strix Halo (Ryzen AI Max+ 395), with Lemonade's Vulkan, ROCm, and CPU backends.
+Today lemon8s runs [Lemonade](https://github.com/lemonade-sdk/lemonade)'s server on Kubernetes, on one host. People and their AI agents connect with any OpenAI-compatible app and an API key. With its gateway, which you build from this repository until the first release publishes its image, each person gets a key of their own over HTTPS, and conversations with different tags of data run on different engines. It's tested with [K3s](https://k3s.io), a lightweight Kubernetes, on a Strix Halo (Ryzen AI Max+ 395), with Lemonade's Vulkan, ROCm, and CPU backends.
 
-Planned: each conversation tagged with the kinds of data it may hold, so that only people cleared for those tags can open it; more hosts behind the same URL; and NPUs as well as GPUs.
+Planned: answers that stop as soon as their key, their person's clearance, or their engine no longer allows them; more hosts behind the same URL; and NPUs as well as GPUs.
 
 ## Try it
 
-The chart supports Kubernetes 1.35 to 1.37, and should run on any distribution with a default storage class. To use a GPU, it needs the GPU vendor's device plugin, and to keep other pods out, a network plugin that enforces NetworkPolicy. Every pull request tests it on the CPU, on Linux in K3s, kind, k0s, minikube, RKE2, and upstream Kubernetes set up by kubeadm with Cilium, and on Windows in Rancher Desktop. These steps use K3s on Linux with an AMD GPU; for Windows, see [Run it on Windows](docs/playbooks/lemonade-on-kubernetes.md#run-it-on-windows). lemon8s uses port 13308, so a Lemonade already running on the host can keep its 13305. The two then share the GPU's memory, with nothing dividing it, so either can take memory the other needs.
+The chart supports Kubernetes 1.35 to 1.37, and should run on any distribution with a default storage class. To use a GPU, it needs the GPU vendor's device plugin, and to keep other pods out, a network plugin that enforces NetworkPolicy; with Cilium, set its `policyCIDRMatchMode` to `nodes`, so the gateway's NetworkPolicy can let it reach the API server. Every pull request tests it on the CPU, on Linux in K3s, kind, k0s, minikube, RKE2, and upstream Kubernetes set up by kubeadm with Cilium, and on Windows in Rancher Desktop. These steps use K3s on Linux with an AMD GPU; for Windows, see [Run it on Windows](docs/playbooks/lemonade-on-kubernetes.md#run-it-on-windows). lemon8s uses port 13308, so a Lemonade already running on the host can keep its 13305. The two then share the GPU's memory, with nothing dividing it, so either can take memory the other needs.
 
-1. Install K3s without its bundled ingress and load balancer, which lemon8s doesn't use, then [Helm](https://helm.sh/docs/intro/install/) and AMD's GPU device plugin:
+1. Install K3s without its bundled ingress, which lemon8s doesn't use, then [Helm](https://helm.sh/docs/intro/install/) and AMD's GPU device plugin:
 
    ```bash
    curl -sfL https://raw.githubusercontent.com/k3s-io/k3s/v1.37.2+k3s1/install.sh |
-     INSTALL_K3S_VERSION=v1.37.2+k3s1 INSTALL_K3S_EXEC="--disable=traefik --disable=servicelb" sh -
+     INSTALL_K3S_VERSION=v1.37.2+k3s1 INSTALL_K3S_EXEC="--disable=traefik" sh -
    (umask 077 && mkdir -p ~/.kube && sudo k3s kubectl config view --raw > ~/.kube/k3s.yaml)
    export KUBECONFIG=~/.kube/k3s.yaml
    helm install amd-gpu amd-gpu --repo https://rocm.github.io/k8s-device-plugin --version 0.22.0 \
@@ -57,7 +57,7 @@ The chart supports Kubernetes 1.35 to 1.37, and should run on any distribution w
 
    The OpenAI SDKs read these variables, and other apps take the same URL, key, and model name in their settings.
 
-The [Run Lemonade on Kubernetes](docs/playbooks/lemonade-on-kubernetes.md) playbook compares this with Lemonade on its own and covers changing settings, reaching it from another computer, issuing new keys, uninstalling, troubleshooting, and common questions.
+The [Run Lemonade on Kubernetes](docs/playbooks/lemonade-on-kubernetes.md) playbook compares this with Lemonade on its own and covers changing settings, reaching it from another computer, giving each person a key through the gateway, issuing new keys, uninstalling, troubleshooting, and common questions.
 
 ## Contributing
 

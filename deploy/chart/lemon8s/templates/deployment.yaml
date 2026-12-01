@@ -5,6 +5,12 @@
 {{- end }}
 {{- end }}
 {{- $limits := mergeOverwrite (deepCopy ((.Values.resources).limits | default dict)) $devices }}
+{{- $requests := deepCopy ((.Values.resources).requests | default dict) }}
+{{- /* With the gateway, a memory request keeps Lemonade from being the first pod a node short of
+memory evicts; a memory limit alone already sets the request, as Kubernetes defaults it. */}}
+{{- if and .Values.gateway.image (not (hasKey $requests "memory")) (not (hasKey $limits "memory")) }}
+{{- $_ := set $requests "memory" (printf "%dMi" (add 512 (mul (len (.Values.engines | default list)) .Values.engineMemoryMiB))) }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -41,6 +47,9 @@ spec:
         {{- end }}
         seccompProfile:
           type: RuntimeDefault
+      {{- if and .Values.gateway.image .Values.priority }}
+      priorityClassName: {{ include "lemon8s.priorityClass" . }}
+      {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
@@ -49,7 +58,21 @@ spec:
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .Values.affinity }}
+      {{- $affinity := deepCopy (.Values.affinity | default dict) }}
+      {{- with .Values.node }}
+      {{- /* By the Node's name, not a label: each of the affinity's own terms must also hold. */}}
+      {{- $pin := dict "key" "metadata.name" "operator" "In" "values" (list .) }}
+      {{- $nodeAffinity := $affinity.nodeAffinity | default dict }}
+      {{- $required := $nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution | default dict }}
+      {{- $terms := list }}
+      {{- range $required.nodeSelectorTerms | default (list dict) }}
+      {{- $terms = append $terms (set (deepCopy .) "matchFields" (append (.matchFields | default list) $pin)) }}
+      {{- end }}
+      {{- $_ := set $required "nodeSelectorTerms" $terms }}
+      {{- $_ := set $nodeAffinity "requiredDuringSchedulingIgnoredDuringExecution" $required }}
+      {{- $_ := set $affinity "nodeAffinity" $nodeAffinity }}
+      {{- end }}
+      {{- with $affinity }}
       affinity:
         {{- toYaml . | nindent 8 }}
       {{- end }}
@@ -87,6 +110,13 @@ spec:
                   exit 1
                 }
               done < /etc/lemonade/models.txt
+              for engine in /etc/lemonade/engine-*.json; do
+                [ -e "$engine" ] || continue
+                lemonade import "$engine" || {
+                  echo "lemon8s: engine $(sed -n 's/.*"model_name": "user\.\(.*\)".*/\1/p' "$engine") didn't import. An engine's model can't change under the same name: give the engine a new name."
+                  exit 1
+                }
+              done
           env:
             {{- include "lemon8s.env" . | nindent 12 }}
           securityContext:
@@ -111,15 +141,17 @@ spec:
           ports:
             - name: http
               containerPort: 13305
+          # Every second, so new requests leave an engine that stops answering within a few.
           readinessProbe:
             httpGet:
               path: /live
               port: http
+            periodSeconds: 1
           securityContext:
             {{- include "lemon8s.containerSecurityContext" . | nindent 12 }}
-          {{- if or $limits (.Values.resources).requests }}
+          {{- if or $requests $limits }}
           resources:
-            {{- with (.Values.resources).requests }}
+            {{- with $requests }}
             requests:
               {{- toYaml . | nindent 14 }}
             {{- end }}

@@ -106,7 +106,31 @@
           ],
           "verbs": [
             "create",
-            "delete"
+            "delete",
+            "get",
+            "list"
+          ]
+        },
+        {
+          "apiGroups": [
+            "lemon8s.io"
+          ],
+          "resources": [
+            "users"
+          ],
+          "verbs": [
+            "get"
+          ]
+        },
+        {
+          "apiGroups": [
+            "apps"
+          ],
+          "resources": [
+            "deployments"
+          ],
+          "verbs": [
+            "list"
           ]
         }
       ]

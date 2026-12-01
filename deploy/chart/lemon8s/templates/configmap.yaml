@@ -2,12 +2,27 @@
 {{- fail "settings.port would move Lemonade off the port the pod serves; set service.port instead" }}
 {{- end }}
 {{- $defaults := mergeOverwrite (deepCopy (.Values.settings | default dict)) (dict "llamacpp" (dict "backend" .Values.backend)) }}
+{{- if and .Values.engines (not (hasKey (.Values.settings | default dict) "max_loaded_models")) }}
+{{- $_ := set $defaults "max_loaded_models" (len .Values.engines) }}
+{{- end }}
 {{- $names := dict }}
+{{- $models := dict }}
 {{- range .Values.models }}
 {{- if hasKey $names .name }}
 {{- fail (printf "models lists %s twice" .name) }}
 {{- end }}
 {{- $_ := set $names .name true }}
+{{- $_ := set $models .name . }}
+{{- end }}
+{{- $engines := dict }}
+{{- range .Values.engines }}
+{{- if hasKey $engines .name }}
+{{- fail (printf "engines lists %s twice" .name) }}
+{{- end }}
+{{- $_ := set $engines .name true }}
+{{- if not (hasKey $models .model) }}
+{{- fail (printf "engine %s serves %s, which models doesn't list" .name .model) }}
+{{- end }}
 {{- end }}
 apiVersion: v1
 kind: ConfigMap
@@ -39,6 +54,29 @@ data:
     {{ $sha256 }}  {{ $path }}
     {{- end }}
   {{- end }}
+  {{- end }}
+  {{- range $i, $engine := .Values.engines }}
+  {{- $model := index $models $engine.model }}
+  {{- $checkpoints := dict }}
+  {{- range $role, $checkpoint := $model.checkpoints }}
+  {{- $_ := set $checkpoints $role $checkpoint.checkpoint }}
+  {{- end }}
+  {{- $args := ($model.recipeOptions | default dict).llamacpp_args | default "" }}
+  {{- if regexMatch "(^|\\s)(--parallel|-np)(\\s|=|$)" $args }}
+  {{- fail (printf "model %s sets llamacpp's slots; set engineParallel instead" $model.name) }}
+  {{- end }}
+  {{- /* As many slots as the gateway sends at once, each with the engine's whole context. */}}
+  {{- $slots := printf "--parallel %d" (int $.Values.engineParallel) }}
+  {{- $options := mergeOverwrite (deepCopy ($model.recipeOptions | default dict)) (dict "auto_update" false "ctx_size" (mul $engine.ctxSize $.Values.engineParallel) "llamacpp_args" (trim (printf "%s %s" $args $slots))) }}
+  {{- $definition := dict "model_name" (printf "user.%s" (include "lemon8s.deploymentObject" (list $ $engine))) "recipe" $model.recipe "checkpoints" $checkpoints "recipe_options" $options }}
+  {{- with $model.source }}
+  {{- $_ := set $definition "source" . }}
+  {{- end }}
+  {{- with $model.labels }}
+  {{- $_ := set $definition "labels" . }}
+  {{- end }}
+  engine-{{ $i }}.json: |
+    {{- $definition | toPrettyJson | nindent 4 }}
   {{- end }}
   {{- with .Values.models }}
   models.txt: |

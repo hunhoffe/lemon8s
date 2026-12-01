@@ -105,9 +105,122 @@ Forward the port over SSH, then use the same URL, key, and model name there:
 ssh -N -L 13308:localhost:13308 <you>@<host>
 ```
 
+To serve apps on other machines directly, each person with a key of their own, use the gateway.
+
+## Give each person a key, through the gateway
+
+The gateway serves HTTPS on port 13308 to apps on other machines. Each person gets a key of their own, with the tags of data their conversations hold, and each request goes only to an engine that serves exactly those tags, so data of different tags never shares an engine.
+
+1. Build the gateway's image and the `lemon8s` CLI, as CI does, and load the image into K3s. Until lemon8s's first release publishes the image, build it from this repository:
+
+   ```bash
+   docker build -t lemon8s-gateway:dev crates
+   docker build --target cli --output . crates
+   docker save lemon8s-gateway:dev | sudo k3s ctr images import -
+   ```
+
+2. Declare the engines in a values file, each serving one of your [declared models](#declare-models) to one set of tags:
+
+   ```yaml
+   engines:
+     - name: qwen-finance
+       model: Qwen3-4B-Instruct-2507
+       tags: [finance]
+       ctxSize: 8192
+     - name: qwen-public
+       model: Qwen3-4B-Instruct-2507
+       tags: []
+       ctxSize: 8192
+   ```
+
+   Each engine is a full copy of its model in the GPU's memory, with KV cache for `engineParallel` requests at once, 4 by default, each of `ctxSize` tokens: the gateway sends an engine that many requests at a time, and its llama-server works on all of them together. On a Strix Halo, which has 62.5 GiB for the GPU, at a `ctxSize` of 8,192:
+
+   | Model | With one request's context, measured | KV cache for each further request, at f16 | Memory per engine, 4 requests at once | Engines that fit |
+   | --- | --- | --- | --- | --- |
+   | Qwen3-4B-Instruct-2507, Q4_K_M | about 3.9 GiB | about 1.1 GiB | about 7.3 GiB | about 8 |
+   | Qwen3-30B-A3B-Instruct-2507, Q4_K_M | about 18.3 GiB | about 0.75 GiB | about 20.6 GiB | 3 |
+
+   The KV cache is computed from each model's layers and KV heads; set `engineParallel` lower to fit more engines, at the cost of requests waiting at the gateway. An engine past that still loads, but into the host's memory, and decodes about 45% slower. To change a model's files, give it a new name, as [Declare models](#declare-models) says, and point every engine on it at the new name.
+
+   An engine's label is its tags within its model's `approvedFor`, which defaults to every tag the model's engines serve. Changing either makes a new Model and new engines, under new names, and no live object changes its label: until the upgrade deletes them, the old engines keep their old Model and label, and the new engines take work once the old Model is gone, since control serves only the older of two Models with the same name. The upgrade also restarts Lemonade, which ends the old engines' processes and their caches, so no engine ever holds data of two labels. The old registration stays on the volume, unused, until `kubectl -n lemonade exec deploy/lemonade -- lemonade delete user.<its name>`.
+
+3. Install or upgrade with the gateway, the Node Lemonade runs on, and the addresses apps reach it at, which the certificate must name. Helm installs the custom resource definitions only on a first install, so an upgrade applies them first:
+
+   ```bash
+   kubectl apply --server-side --force-conflicts --field-manager=helm -f deploy/chart/lemon8s/crds/
+   helm -n lemonade upgrade lemonade deploy/chart/lemon8s --reset-then-reuse-values -f models.yaml -f engines.yaml \
+     --set gateway.image=lemon8s-gateway:dev --set "tls.ipAddresses={<the host's IP address>}" \
+     --set "node=$(kubectl -n lemonade get pod -l app.kubernetes.io/component=lemonade -o jsonpath='{.items[0].spec.nodeName}')"
+   kubectl -n lemonade rollout status deploy/lemonade-gateway
+   ```
+
+   One gateway runs per namespace: control reads every engine in it, so a second release there refuses to install.
+
+   So that a node short of memory keeps them, the gateway and Lemonade share a PriorityClass the chart makes, at `priority`, 100,000 by default, which never preempts other pods. The gateway is Guaranteed, with requests equal to its limits. Lemonade requests 512 MiB plus `engineMemoryMiB`, 1,024 by default, for each engine, the host memory its process takes beyond the GPU's, unless `resources` sets a memory request or limit; to make it Guaranteed too, set `resources.requests` and `resources.limits` to the same CPU and memory, and `settings.ctx_size`, as values.yaml says.
+
+   The gateway's Service is a LoadBalancer, which needs one from the cluster, or it stays Pending; otherwise set `service.type` to `NodePort` and give apps the node's address and port. Add the address apps use to `tls.ipAddresses` or `tls.dnsNames`.
+
+   | Distribution | LoadBalancer |
+   | --- | --- |
+   | K3s, Rancher Desktop | built in (ServiceLB), unless K3s was installed with `--disable=servicelb` |
+   | RKE2 | `--enable-servicelb`, or MetalLB |
+   | kubeadm | Cilium's LB IPAM, or MetalLB |
+   | k0s | MetalLB |
+   | kind | cloud-provider-kind |
+   | minikube | `minikube tunnel` |
+
+   The certificate comes from cert-manager if it's installed, otherwise from the chart. With cert-manager, a CA of the install's own signs it, and that CA may vouch only for the gateway's names and addresses. Without it, the chart makes a self-signed certificate, with no CA at all, and keeps it across upgrades and uninstalls. Either way, when `tls.dnsNames` or `tls.ipAddresses` change, apps must trust the new CA or certificate; the chart's own certificate is also replaced a month before it expires, about every two years. To keep the choice from changing when cert-manager comes or goes, set `tls.source` to `cert-manager` or `chart`. To use a certificate of your own, set `tls.existingSecret` to a `kubernetes.io/tls` Secret with `ca.crt`. GitOps tools such as Argo CD render the chart without reading the cluster, so with them set `tls.source` to `cert-manager` or `existing`, never the chart's own certificate, which they'd make again at each render, and set `gateway.apiServer` to the API server's addresses and ports from `kubectl get endpointslice -n default kubernetes`.
+
+4. Give each person a User with the tags they're cleared for. Deleting a User closes all their keys.
+
+   ```bash
+   kubectl -n lemonade apply -f - <<'USERS'
+   apiVersion: lemon8s.io/v1alpha1
+   kind: User
+   metadata: {name: ana}
+   spec: {clearance: [finance]}
+   USERS
+   ```
+
+5. Issue keys as a member of the `lemon8s:operators` group, which alone may create them. A cluster admin outside the group can act as a member with a copy of their kubeconfig, which holds their credentials, so only they may read it:
+
+   ```bash
+   (umask 077 && touch operator.json && chmod 600 operator.json && kubectl config view --raw -o json | jq '.users[].user += {"as": "'"$USER"'", "as-groups": ["lemon8s:operators"]}' > operator.json)
+   KUBECONFIG=operator.json ./lemon8s -n lemonade session create --user ana --label finance --expires 30d
+   ```
+
+   The key is printed once; lemon8s keeps only its SHA-256, as the Session's name. The CLI refuses tags outside the User's clearance and a lifetime past `sessions.maxLifetimeDays`, 30 days by default. `kubectl -n lemonade get sessions` lists the keys issued. To close one, pass its session's name, or the key on standard input so that it stays out of your shell's history: `KUBECONFIG=operator.json ./lemon8s -n lemonade session close < key.txt`.
+
+6. Give the person their key and the certificate to trust, the `ca.crt` in the gateway's Secret: the CA with cert-manager, otherwise the gateway's own certificate. Have each app trust it for this URL only, never system-wide. Check the key first:
+
+   ```bash
+   kubectl -n lemonade get secret lemonade-gateway-tls -o jsonpath='{.data.ca\.crt}' | base64 -d > lemon8s-ca.pem
+   curl --cacert lemon8s-ca.pem -H "Authorization: Bearer <their key>" https://<the host's IP address>:13308/v1/models
+   ```
+
+   - **Python, with the OpenAI SDK:** leave Python's certificate bundle and `SSL_CERT_FILE` alone, and give the SDK a client of its own that trusts it: `OpenAI(base_url="https://<address>:13308/v1", api_key=key, http_client=httpx.Client(verify="lemon8s-ca.pem"))`.
+   - **Node.js:** `NODE_EXTRA_CA_CERTS=lemon8s-ca.pem` adds it to Node's own.
+   - **Other apps:** most take the URL, the key, and a CA file in their settings.
+
+   They ask for a model by its name in `models`. The gateway serves `/v1/chat/completions`, `/v1/responses`, and `/v1/models`, which lists only the models an engine serves for their key's tags. Every answer carries a `Lemon8s-Label` header, such as `{"version":1,"confidentiality":["finance"],"integrity":"untrusted"}`, refusals included, once the gateway knows the key's session; answers to a missing or invalid key, and to paths it doesn't serve, carry none. It's version 1 of lemon8s's label, which the chart's [label.schema.json](../../deploy/chart/lemon8s/label.schema.json) describes: `confidentiality` lists the tags of data the answer holds, in ascending order, and an empty list is public data; `integrity` is always `untrusted`, since a model's output can be steered by what went into it. An answer that isn't streamed names the model as they asked for it; a streamed one names the engine's model in Lemonade, until a later release.
+
+The gateway turns prompt caching off on every request, so people with the same tags can't tell from timing what each other asked; each turn processes the whole conversation again. It refuses fields that steer the engine, such as `id_slot` or `ctx_size`, and, on the Responses API, references to stored responses or items. The gateway sends each engine `engineParallel` requests at once and holds 32 more for up to 30 seconds; past that, it answers 429 with `Retry-After`. It holds at most 128 MiB of request bodies at once, counting each twice, as read and as sent on, and never parses one into more, and a stream silent for `gateway.idleTimeoutSeconds`, 60 by default, ends as cut off; Lemonade sends a comment every second while it works, prefill included. Before it checks a key, the gateway gives a client 10 seconds to send a request's headers, lets one address hold at most `gateway.connectionsPerSource` of its 512 connections, 64 by default, and closes the connection after refusing a missing or invalid key. Behind a LoadBalancer that rewrites clients' addresses, they all count as one; set the Service's `externalTrafficPolicy` to `Local` where your distribution supports it.
+
+The gateway refuses new requests at once when any of these happens, but doesn't yet end an answer already streaming, which runs to its end however long that takes: the key is closed or expires; its User is deleted, or their clearance stops covering the key's tags; the engine's label changes; the engine's ModelDeployment, its Model, or its Node is deleted or created again; or one of control's watches fails for more than 80 seconds. An answer that isn't streamed is withheld if any of these happens before it's done. A later release ends streaming answers too.
+
+Without the gateway, a namespace admin installs with `--skip-crds`, and the chart then makes nothing cluster-scoped; Helm installs `crds/` only on a first install, never on an upgrade, so upgrading an install made before the gateway needs nothing more. With the gateway, a namespace admin can install without cluster-wide rights, once a cluster admin has applied the custom resource definitions and the chart's cluster-scoped objects. Those include a ClusterRole that lets every namespace admin manage lemon8s's objects in their namespace, so each namespace admin is a full lemon8s operator there, Users and Sessions included. That grants nothing they don't already have: they can read Lemonade's own key from its Secret. The cluster admin, with the namespace admin's values:
+
+```bash
+kubectl apply --server-side -f deploy/chart/lemon8s/crds/
+helm template lemonade deploy/chart/lemon8s -n lemonade <values> --dry-run=server --show-only templates/cluster.yaml | kubectl apply -f -
+kubectl get endpointslice -n default kubernetes -o jsonpath='{.endpoints[*].addresses[*]} {.ports[*].port}'
+```
+
+The namespace admin then installs with `--skip-crds --set clusterResources=false`, and sets `gateway.apiServer.cidrs` and `gateway.apiServer.ports` to the addresses, each with `/32`, and the ports the last command printed. To remove the cluster-scoped objects after an uninstall, the cluster admin runs the same `helm template` command into `kubectl delete -f -`.
+
 ## Issue new keys
 
-Apps use the `api-key` in the `lemonade-api-key` Secret. The `admin-api-key` beside it can also change Lemonade's settings, so keep it to yourself; `kubectl -n lemonade exec deploy/lemonade -- lemonade ...` uses it from inside the pod. To replace both keys:
+Without the gateway, apps use the `api-key` in the `lemonade-api-key` Secret; with it, only the gateway does, and people use keys from `lemon8s session create`. The `admin-api-key` beside it can also change Lemonade's settings, so keep it to yourself; `kubectl -n lemonade exec deploy/lemonade -- lemonade ...` uses it from inside the pod. To replace both keys:
 
 ```bash
 kubectl -n lemonade delete secret lemonade-api-key
@@ -115,7 +228,7 @@ helm -n lemonade upgrade lemonade deploy/chart/lemon8s --reset-then-reuse-values
 kubectl -n lemonade rollout restart deploy/lemonade
 ```
 
-The old keys stop working once the pod restarts. With a Secret of your own, replace its keys, then run only the last command.
+The old keys stop working once the pod restarts. With the gateway, also run `kubectl -n lemonade rollout restart deploy/lemonade-gateway`, which reads the key when it starts; until then, apps get `engine_misconfigured`. With a Secret of your own, replace its keys, then run only the restarts.
 
 ## Collect its metrics
 
@@ -161,13 +274,27 @@ Prometheus's Targets page then lists `podMonitor/lemonade/lemonade/0` as up, and
 
 Turn the monitor off with `--set metrics.podMonitor.enabled=false`, in an upgrade, before you remove the Prometheus Operator's CRDs; otherwise every later upgrade and rollback fails. If the CRDs are already gone, apply the PodMonitor CRD again, then upgrade with the monitor off.
 
-Without the Prometheus Operator, admit your scraper with a NetworkPolicy like this one, and scrape `lemonade.lemonade.svc:13308` with the `api-key` as its bearer token.
+Without the Prometheus Operator, admit your scraper with a NetworkPolicy like this one, and scrape `lemonade.lemonade.svc:13308` with the `api-key` as its bearer token; with the gateway, which takes that Service, scrape `lemonade-lemonade.lemonade.svc:13305`.
 
 ## Uninstall
 
-`helm -n lemonade uninstall lemonade` removes lemon8s and its keys but keeps the models' volume, so a reinstall doesn't download them again. `kubectl -n lemonade delete pvc lemonade-models` removes the volume, and `kubectl -n lemonade delete networkpolicy lemonade-metrics` removes the policy that admits Prometheus, if you made it. K3s has its own [uninstall script](https://docs.k3s.io/installation/uninstall).
+`helm -n lemonade uninstall lemonade` removes lemon8s and its keys but keeps the models' volume, so a reinstall doesn't download them again. `kubectl -n lemonade delete pvc lemonade-models` removes the volume, and `kubectl -n lemonade delete networkpolicy lemonade-metrics` removes the policy that admits Prometheus, if you made it. With the gateway, the custom resource definitions, and the Users and keys made from them, stay; `kubectl delete -f deploy/chart/lemon8s/crds/` removes them all. The chart's CA stays too, so apps that trust it keep working after a reinstall; `kubectl -n lemonade delete secret lemonade-gateway-ca` removes it. K3s has its own [uninstall script](https://docs.k3s.io/installation/uninstall).
 
 ## Troubleshooting
+
+**An app gets an error from the gateway.** Its `error.code` says why:
+
+| Status | Codes | What to do |
+| --- | --- | --- |
+| 401 | `invalid_api_key` | Send the key as `Authorization: Bearer <key>`. A missing, closed, or expired key, or one whose User was deleted, gets only this; the gateway's log has the reason. Issue a new key |
+| 403 | `no_deployment_for_label`, `label_exceeds_clearance` | No engine serves that model for the key's exact tags, or the key's tags now exceed the User's clearance; add an engine, or issue a key with the right tags |
+| 400 | `operator_field`, `stored_state`, `unsupported_input`, `missing_model`, `invalid_model`, `invalid_json`, `invalid_body`, `duplicate_field`, `too_many_fields` | Fix the field the message names; a body has each field once, and at most 128 |
+| 408, 413 | `body_timeout`, `body_too_large` | Send the body within 30 seconds, and under 16 MiB |
+| 429 | `engine_busy` | The engine has `engineParallel` requests running and 32 waiting, or one waited 30 seconds; retry after the `Retry-After` seconds |
+| 503 | `gateway_busy` | The gateway is reading 128 MiB of request bodies at once; retry shortly |
+| 502, 504 | `engine_unreachable`, `engine_timeout`, `engine_answer_truncated` | Lemonade stopped or hung; `kubectl -n lemonade logs deploy/lemonade` shows why |
+| 502 | `engine_misconfigured` | Lemonade refused the gateway's key or didn't know the engine: restart the gateway after replacing Lemonade's keys, and check `kubectl -n lemonade logs deploy/lemonade-gateway` |
+| 503 | `deployment_not_ready`, `node_not_ready`, `not_ready`, `unavailable` | The engine or the gateway is starting or stopped; `kubectl -n lemonade get modeldeployments` shows each engine's `Ready` and why |
 
 **The pod stays Pending.** `kubectl -n lemonade describe pod` shows why. `Insufficient amd.com/gpu` means no device plugin offers the GPU: check that it runs, with `kubectl -n kube-system get pods`, and that the node offers it, with `kubectl get node -o jsonpath='{.items[0].status.allocatable}'`.
 

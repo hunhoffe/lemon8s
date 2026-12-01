@@ -1,0 +1,51 @@
+{{- if .Values.engines }}
+{{- if not .Values.node }}
+{{- fail "engines need node: set it to the Node Lemonade runs on, from kubectl get nodes" }}
+{{- end }}
+{{- $served := dict }}
+{{- range .Values.engines }}
+{{- $_ := set $served .model true }}
+{{- end }}
+{{- range .Values.models }}
+{{- if hasKey $served .name }}
+---
+apiVersion: lemon8s.io/v1alpha1
+kind: Model
+metadata:
+  name: {{ include "lemon8s.modelObject" (list $ .name) }}
+  labels:
+    {{- include "lemon8s.labels" $ | nindent 4 }}
+spec:
+  name: {{ .name | quote }}
+  recipe: {{ .recipe }}
+  source: {{ .source | default "huggingface" }}
+  {{- with .recipeOptions }}
+  recipeOptions:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with .labels }}
+  labels:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  checkpoints:
+    {{- toYaml .checkpoints | nindent 4 }}
+  approvedFor: {{ include "lemon8s.approvedFor" (list $ .name) }}
+{{- end }}
+{{- end }}
+{{- range .Values.engines }}
+---
+apiVersion: lemon8s.io/v1alpha1
+kind: ModelDeployment
+metadata:
+  name: {{ include "lemon8s.deploymentObject" (list $ .) }}
+  labels:
+    {{- include "lemon8s.labels" $ | nindent 4 }}
+spec:
+  node: {{ $.Values.node | quote }}
+  model: {{ include "lemon8s.modelObject" (list $ .model) }}
+  trustedFor:
+    {{- toYaml .tags | nindent 4 }}
+  engineService:
+    name: {{ $.Release.Name }}-lemonade
+{{- end }}
+{{- end }}

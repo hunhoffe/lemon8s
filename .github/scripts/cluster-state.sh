@@ -8,7 +8,10 @@ kubectl -n lemonade describe pod,pvc
 kubectl -n lemonade logs deploy/lemonade --tail=200
 kubectl -n lemonade logs deploy/lemonade --tail=200 --previous
 kubectl -n lemonade logs deploy/lemonade --tail=200 -c models
+kubectl -n lemonade logs deploy/lemonade-gateway --tail=200
+kubectl -n lemonade get modeldeployments,models,users,sessions -o wide
 cat "$RUNNER_TEMP/port-forward.log"
+cat "$RUNNER_TEMP/port-forward-gateway.log"
 case "$flavor" in
   k3s) sudo journalctl -u k3s --no-pager | tail -n 200 ;;
   kind) kind export logs "$RUNNER_TEMP/kind-logs" --name lemon8s && tail -n 200 "$RUNNER_TEMP"/kind-logs/*/kubelet.log ;;

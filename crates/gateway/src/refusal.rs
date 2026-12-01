@@ -1,0 +1,121 @@
+//! A refused request as a client sees it.
+
+use control::{ErrorCode, ErrorReply};
+use http::StatusCode;
+use policy::Denial;
+
+/// The status, a stable code, and a message without content.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub status: StatusCode,
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl Refusal {
+    pub fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            code,
+            message: message.into(),
+        }
+    }
+
+    /// The one refusal an unauthenticated caller gets, whatever was wrong with the key.
+    pub fn invalid_key() -> Self {
+        Self::new(
+            StatusCode::UNAUTHORIZED,
+            "invalid_api_key",
+            "send a key that is open and unexpired, as Authorization: Bearer <key>",
+        )
+    }
+}
+
+impl From<ErrorReply> for Refusal {
+    fn from(reply: ErrorReply) -> Self {
+        let reason = reply.denial.as_ref().map(Denial::reason);
+        let unauthenticated = reply.code == ErrorCode::InvalidApiKey
+            || matches!(
+                reply.denial,
+                Some(
+                    Denial::ExpiryBeyondMaximum { .. }
+                        | Denial::SessionClosed
+                        | Denial::UserRevoked
+                )
+            );
+        if unauthenticated {
+            tracing::info!(reason = reason.unwrap_or("unknown_key"), "refused a key");
+            return Self::invalid_key();
+        }
+        if matches!(reply.denial, Some(Denial::WatchFailing)) {
+            return Self::from(ErrorReply::from(ErrorCode::Unavailable));
+        }
+        match reply.code {
+            ErrorCode::Denied => Self::new(
+                StatusCode::FORBIDDEN,
+                reason.unwrap_or("denied"),
+                "this key may not use that model",
+            ),
+            ErrorCode::NotReady => Self::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                reason.unwrap_or("not_ready"),
+                "the model's engine for this key isn't ready; try again shortly",
+            ),
+            ErrorCode::Unavailable => Self::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "unavailable",
+                "the gateway can't decide right now; try again shortly",
+            ),
+            ErrorCode::InvalidApiKey | ErrorCode::BadCall => Self::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                reason.unwrap_or("internal_error"),
+                "the gateway lost track of this request",
+            ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refusals_map_to_the_statuses_clients_act_on() {
+        let cases = [
+            (
+                ErrorReply::from(Denial::NoDeploymentForLabel {
+                    model: "m".to_owned(),
+                }),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                ErrorReply::from(Denial::DeploymentNotReady {
+                    deployment: "d".to_owned(),
+                }),
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (
+                ErrorReply::from(ErrorCode::Unavailable),
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+        ];
+        for (reply, status) in cases {
+            assert_eq!(Refusal::from(reply.clone()).status, status, "{reply:?}");
+        }
+    }
+
+    #[test]
+    fn an_unauthenticated_caller_learns_nothing_about_the_key() {
+        for reply in [
+            ErrorReply::from(ErrorCode::InvalidApiKey),
+            ErrorReply::from(Denial::SessionExpired),
+            ErrorReply::from(Denial::ExpiryBeyondMaximum {
+                latest: "2026-12-30T00:00:00Z".to_owned(),
+            }),
+            ErrorReply::from(Denial::SessionClosed),
+            ErrorReply::from(Denial::UserRevoked),
+        ] {
+            assert_eq!(Refusal::from(reply), Refusal::invalid_key());
+        }
+    }
+}

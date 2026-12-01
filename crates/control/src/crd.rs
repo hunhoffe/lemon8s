@@ -104,7 +104,8 @@ pub struct ModelDeploymentSpec {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, KubeSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceRef {
-    #[schemars(length(min = 1, max = 63))]
+    /// A Service's name, a DNS label: the gateway puts it in a URL.
+    #[schemars(length(min = 1, max = 63), pattern(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"))]
     pub name: String,
 }
 

@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::fmt;
 
+use aws_lc_rs::digest;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 
@@ -96,6 +97,15 @@ impl JsonSchema for Name {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct KeyHash(pub [u8; 32]);
+
+impl KeyHash {
+    /// The hash of a presented key.
+    pub fn of(key: &str) -> Self {
+        let mut bytes = [0u8; 32];
+        bytes.copy_from_slice(digest::digest(&digest::SHA256, key.as_bytes()).as_ref());
+        Self(bytes)
+    }
+}
 
 impl TryFrom<String> for KeyHash {
     type Error = WireError;

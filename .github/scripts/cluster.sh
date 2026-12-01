@@ -20,7 +20,7 @@ case "$flavor" in
   k3s)
     fetch "https://raw.githubusercontent.com/k3s-io/k3s/$K3S_VERSION/install.sh" "$K3S_INSTALL_SHA256" "$RUNNER_TEMP/k3s-install.sh"
     INSTALL_K3S_VERSION="$K3S_VERSION" INSTALL_K3S_SYMLINK=force \
-      INSTALL_K3S_EXEC="--disable=traefik --disable=servicelb" sh "$RUNNER_TEMP/k3s-install.sh"
+      INSTALL_K3S_EXEC="--disable=traefik" sh "$RUNNER_TEMP/k3s-install.sh"
     (umask 077 && sudo k3s kubectl config view --raw | tee "$kubeconfig" >/dev/null)
     ;;
   kind)
@@ -45,7 +45,9 @@ case "$flavor" in
     fetch https://github.com/kubernetes/minikube/releases/download/v1.39.0/minikube-linux-amd64 \
       b738496da01be06bbaf80c688f57ce25acd3849fbb518155f3a88e03ef555aa4 "$bin/minikube"
     chmod +x "$bin/minikube"
-    minikube start --driver=docker --cni=calico --kubernetes-version=v1.37.2 --wait=all
+    # minikube's default node, 2 CPUs and a quarter of the runner's memory, doesn't fit the gateway's
+    # Guaranteed request beside Lemonade's and its engines' KV caches, which every other flavor fits.
+    minikube start --driver=docker --cni=calico --kubernetes-version=v1.37.2 --cpus=max --memory=max --wait=all
     ;;
   rke2)
     fetch "https://raw.githubusercontent.com/rancher/rke2/v1.37.2+rke2r1/install.sh" \
@@ -73,7 +75,7 @@ case "$flavor" in
     fetch https://helm.cilium.io/cilium-1.20.5.tgz \
       0c7592eb75179ecf46dd3ec22145916f0164c4401214ea15afb5b230b1d11a21 "$RUNNER_TEMP/cilium.tgz"
     helm install cilium "$RUNNER_TEMP/cilium.tgz" --namespace kube-system \
-      --set ipam.mode=kubernetes --set operator.replicas=1 --wait --timeout 5m
+      --set ipam.mode=kubernetes --set operator.replicas=1 --set "policyCIDRMatchMode={nodes}" --wait --timeout 5m
     ;;
   *)
     echo "unknown flavor: $flavor" >&2
@@ -82,9 +84,11 @@ case "$flavor" in
 esac
 
 timeout 300 bash -c 'until kubectl get nodes | grep -q " Ready"; do sleep 2; done' || { kubectl get nodes -o wide; exit 1; }
+# kubectl wait resolves its selector once, and a network plugin may replace the DNS pods it found, as
+# Cilium's operator does, so each attempt looks them up again.
 {
   timeout 300 bash -c 'until kubectl -n kube-system get pods -l k8s-app=kube-dns -o name | grep -q .; do sleep 2; done' &&
-    kubectl -n kube-system wait --for=condition=Ready pod -l k8s-app=kube-dns --timeout=5m
+    timeout 300 bash -c 'until kubectl -n kube-system wait --for=condition=Ready pod -l k8s-app=kube-dns --timeout=20s; do sleep 2; done'
 } || { echo "cluster DNS isn't ready" >&2; kubectl -n kube-system get pods -o wide; exit 1; }
 
 # k0s, RKE2, and kubeadm ship no default storage class; Rancher's local-path provisioner is the one K3s bundles.

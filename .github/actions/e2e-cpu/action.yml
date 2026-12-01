@@ -5,6 +5,18 @@ inputs:
   upgrade-from:
     description: Install this chart first, download a model, then upgrade to this commit's chart as the playbook does.
     default: ""
+  flavor:
+    description: The cluster cluster.sh started, for loading the gateway's image into it.
+    default: ""
+  gateway:
+    description: Build the gateway, install it with two engines, and test through it with keys from the CLI.
+    default: "true"
+  install-as:
+    description: Who installs the chart, cluster-admin or namespace-admin, after a cluster admin applies the cluster-scoped objects as the playbook says.
+    default: cluster-admin
+  load-balancer:
+    description: Serve the gateway from a LoadBalancer Service the cluster provides, and test it at the node's address.
+    default: "false"
 
 runs:
   using: composite
@@ -17,19 +29,63 @@ runs:
       with:
         version: ${{ env.HELM_VERSION }}
 
-    - name: Install lemon8s on the CPU, with the test model declared unless the base chart comes first
+    - name: Build the gateway's image and the CLI, load the image into the cluster, and write the gateway's values
+      if: inputs.gateway == 'true'
+      shell: bash
+      env:
+        FLAVOR: ${{ inputs.flavor }}
+        LOAD_BALANCER: ${{ inputs.load-balancer }}
+      run: |
+        docker build -t lemon8s-gateway:ci crates
+        docker build --target cli --output "type=local,dest=$RUNNER_TEMP/bin" crates
+        bash .github/scripts/load-image.sh "$FLAVOR" lemon8s-gateway:ci
+        node=$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')
+        address=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')
+        {
+          echo "gateway: {image: lemon8s-gateway:ci}"
+          echo "node: $node"
+          if [ "$LOAD_BALANCER" = true ]; then
+            echo "service: {type: LoadBalancer}"
+            echo "tls: {ipAddresses: [$address]}"
+          else
+            echo "service: {type: ClusterIP}"
+          fi
+        } > "$RUNNER_TEMP/gateway.yaml"
+
+    - name: Install lemon8s on the CPU, with the test model and the gateway unless the base chart comes first
       shell: bash
       env:
         CHART: ${{ inputs.upgrade-from || 'deploy/chart/lemon8s' }}
         UPGRADE_FROM: ${{ inputs.upgrade-from }}
+        GATEWAY: ${{ inputs.gateway }}
+        INSTALL_AS: ${{ inputs.install-as }}
       run: |
         kubectl create namespace lemonade
         kubectl label namespace lemonade pod-security.kubernetes.io/enforce=restricted
-        models=(-f tests/e2e/models.yaml)
-        [ -z "$UPGRADE_FROM" ] || models=()
+        values=(-f tests/e2e/models.yaml)
+        [ "$GATEWAY" != true ] || values+=(-f tests/e2e/gateway.yaml -f "$RUNNER_TEMP/gateway.yaml")
+        [ -z "$UPGRADE_FROM" ] || values=()
         # A fixed context keeps memory use the same everywhere: Lemonade's auto-tune reads /proc/meminfo, which ignores a container's memory limit.
-        helm install lemonade "$CHART" --namespace lemonade --set devices=null --set backend=cpu --set settings.ctx_size=8192 "${models[@]}"
+        values=(--set devices=null --set backend=cpu --set settings.ctx_size=8192 "${values[@]}")
+        if [ "$INSTALL_AS" = namespace-admin ]; then
+          # A cluster admin applies the custom resource definitions and the chart's cluster-scoped objects once, then a namespace admin installs.
+          kubectl apply --server-side -f deploy/chart/lemon8s/crds/
+          helm template lemonade "$CHART" --namespace lemonade --dry-run=server "${values[@]}" --show-only templates/cluster.yaml | kubectl apply -f -
+          kubectl -n lemonade create rolebinding ci-namespace-admin --clusterrole=admin --user=ci-namespace-admin
+          cidrs=$(kubectl -n default get endpointslice kubernetes -o jsonpath='{range .endpoints[*].addresses[*]}{@}/32,{end}')
+          ports=$(kubectl -n default get endpointslice kubernetes -o jsonpath='{range .ports[*]}{.port},{end}')
+          values+=(--skip-crds --set clusterResources=false --set "gateway.apiServer.cidrs={${cidrs%,}}" --set "gateway.apiServer.ports={${ports%,}}" --kube-as-user ci-namespace-admin)
+        fi
+        helm install lemonade "$CHART" --namespace lemonade "${values[@]}"
+        if [ "$INSTALL_AS" = namespace-admin ]; then
+          # Without the gateway, a namespace admin needs only --skip-crds: nothing else is cluster-scoped.
+          kubectl create namespace plain
+          kubectl -n plain create rolebinding ci-namespace-admin --clusterrole=admin --user=ci-namespace-admin
+          helm install plain "$CHART" --namespace plain --set devices=null --set backend=cpu --skip-crds --kube-as-user ci-namespace-admin
+          helm uninstall plain --namespace plain --kube-as-user ci-namespace-admin --wait
+        fi
         kubectl -n lemonade rollout status deploy/lemonade --timeout=15m
+        [ -n "$UPGRADE_FROM" ] || [ "$GATEWAY" != true ] || kubectl -n lemonade rollout status deploy/lemonade-gateway --timeout=5m
 
     - name: Download a model, then upgrade to this commit's chart with the playbook's CPU-only command and the test model declared, which keeps the model and the keys
       if: inputs.upgrade-from
@@ -41,7 +97,11 @@ runs:
         kubectl -n lemonade exec deploy/lemonade -- lemonade pull "$MODEL"
         kubectl -n lemonade exec deploy/lemonade -- lemonade list --downloaded | grep -w "$MODEL"
         kubectl -n lemonade get secret lemonade-api-key -o jsonpath='{.data}' | sha256sum > "$RUNNER_TEMP/keys.sha256"
-        helm -n lemonade upgrade lemonade deploy/chart/lemon8s --reset-then-reuse-values --set "devices.amd\.com/gpu=0" --set backend=cpu -f tests/e2e/models.yaml
+        # Helm installs crds/ only on a first install, so an upgrade applies them as the playbook says.
+        kubectl apply --server-side --force-conflicts --field-manager=helm -f deploy/chart/lemon8s/crds/
+        helm -n lemonade upgrade lemonade deploy/chart/lemon8s --reset-then-reuse-values --set "devices.amd\.com/gpu=0" --set backend=cpu -f tests/e2e/models.yaml \
+          -f tests/e2e/gateway.yaml -f "$RUNNER_TEMP/gateway.yaml"
+        kubectl -n lemonade rollout status deploy/lemonade-gateway --timeout=5m
         [ -z "$(kubectl -n lemonade get deploy lemonade -o jsonpath='{.spec.template.spec.containers[0].resources.limits}')" ]
         kubectl -n lemonade rollout status deploy/lemonade --timeout=15m
         kubectl -n lemonade exec deploy/lemonade -- lemonade list --downloaded | grep -w "$MODEL"
@@ -112,17 +172,88 @@ runs:
         grep -qx blocked <<< "$result"
         kubectl -n monitoring delete pod prometheus other --wait=false
 
-    - name: End-to-end tests
+    - name: End-to-end tests of Lemonade, through a port-forward with its own key as an operator would
       shell: bash
+      env:
+        GATEWAY: ${{ inputs.gateway }}
       run: |
         python -m pip install --require-hashes -r tests/requirements.txt
-        kubectl -n lemonade port-forward svc/lemonade 13308 >"$RUNNER_TEMP/port-forward.log" 2>&1 &
+        # With the gateway, the Service is the gateway's, so Lemonade itself is reached on its pod.
+        if [ "$GATEWAY" = true ]; then
+          kubectl -n lemonade port-forward deploy/lemonade 13308:13305 >"$RUNNER_TEMP/port-forward.log" 2>&1 &
+        else
+          kubectl -n lemonade port-forward svc/lemonade 13308 >"$RUNNER_TEMP/port-forward.log" 2>&1 &
+        fi
+        forward=$!
         curl -sf --retry 60 --retry-delay 1 --retry-all-errors -o /dev/null http://localhost:13308/live ||
           { echo "Lemonade didn't answer through the port-forward"; exit 1; }
         export OPENAI_BASE_URL=http://localhost:13308/v1
         OPENAI_API_KEY=$(kubectl -n lemonade get secret lemonade-api-key -o jsonpath='{.data.api-key}' | base64 -d)
         export OPENAI_API_KEY
         python -m pytest tests --backend cpu --model Qwen3-0.6B
+        kill "$forward"
+
+    - name: End-to-end tests through the gateway, with keys issued by lemon8s session create
+      if: inputs.gateway == 'true'
+      shell: bash
+      env:
+        LOAD_BALANCER: ${{ inputs.load-balancer }}
+      run: |
+        export PATH="$RUNNER_TEMP/bin:$PATH"
+        kubectl -n lemonade apply -f - <<'EOF'
+        apiVersion: lemon8s.io/v1alpha1
+        kind: User
+        metadata: {name: ana}
+        spec: {clearance: [finance, legal]}
+        ---
+        apiVersion: lemon8s.io/v1alpha1
+        kind: User
+        metadata: {name: lee}
+        spec: {clearance: [legal]}
+        EOF
+        # The CLI under an operator's identity: a member of lemon8s:operators, as the admission policy requires.
+        kubectl config view --raw -o json | jq '.users[].user += {"as": "ci-operator", "as-groups": ["lemon8s:operators"]}' > "$RUNNER_TEMP/operator.json"
+        operator() { KUBECONFIG="$RUNNER_TEMP/operator.json" lemon8s -n lemonade "$@"; }
+        KEY_FINANCE=$(operator session create --user ana --label finance --expires 1h)
+        KEY_FINANCE_LEGAL=$(operator session create --user ana --label finance,legal --expires 1h)
+        KEY_LEGAL=$(operator session create --user lee --label legal --expires 1h)
+        KEY_CLOSED=$(operator session create --user lee --label legal --expires 1h)
+        printf '%s' "$KEY_CLOSED" | operator session close
+        # A key past its expiry, made as an operator could, without the CLI's margin.
+        KEY_EXPIRED=l8s-$(openssl rand -hex 32)
+        expired=$(printf '%s' "$KEY_EXPIRED" | sha256sum | cut -d' ' -f1)
+        uid=$(kubectl -n lemonade get user lee -o jsonpath='{.metadata.uid}')
+        KUBECONFIG="$RUNNER_TEMP/operator.json" kubectl -n lemonade create -f - <<EOF
+        apiVersion: lemon8s.io/v1alpha1
+        kind: Session
+        metadata:
+          name: $expired
+          ownerReferences: [{apiVersion: lemon8s.io/v1alpha1, kind: User, name: lee, uid: $uid}]
+        spec: {label: [legal], expiresAt: "2026-01-01T00:00:00Z"}
+        EOF
+        kubectl -n lemonade get sessions
+        # Someone outside lemon8s:operators can't issue a key.
+        if refused=$(lemon8s -n lemonade session create --user lee --label legal --expires 1h 2>&1); then
+          echo "a key was issued outside lemon8s:operators"
+          exit 1
+        fi
+        grep -F 'only lemon8s:operators create sessions' <<< "$refused"
+        export KEY_FINANCE KEY_FINANCE_LEGAL KEY_LEGAL KEY_CLOSED KEY_EXPIRED
+        kubectl -n lemonade get secret lemonade-gateway-tls -o jsonpath='{.data.ca\.crt}' | base64 -d > "$RUNNER_TEMP/lemon8s-ca.pem"
+        export GATEWAY_CA=$RUNNER_TEMP/lemon8s-ca.pem
+        if [ "$LOAD_BALANCER" = true ]; then
+          kubectl -n lemonade wait --for=jsonpath='{.status.loadBalancer.ingress}' svc/lemonade --timeout=2m
+          url=https://$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}'):13308
+        else
+          kubectl -n lemonade port-forward svc/lemonade 13308 >"$RUNNER_TEMP/port-forward-gateway.log" 2>&1 &
+          url=https://localhost:13308
+        fi
+        curl -sf --cacert "$GATEWAY_CA" --retry 60 --retry-delay 1 --retry-all-errors -o /dev/null "$url/readyz" ||
+          { echo "the gateway didn't become ready at $url"; exit 1; }
+        # Control deletes an expired session once it sees it, after every session made before it: then the tests' keys are all known.
+        kubectl -n lemonade wait --for=delete "session/$expired" --timeout=2m
+        kubectl -n lemonade get modeldeployments
+        python -m pytest tests/e2e/test_gateway.py --backend cpu --model Qwen3-0.6B --gateway "$url"
 
     - name: A wrong pin stops Lemonade from starting, with sha256sum's FAILED line, until a rollback
       shell: bash

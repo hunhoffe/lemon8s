@@ -1,0 +1,674 @@
+suite: the gateway, its engines, and its TLS
+templates:
+  - gateway.yaml
+  - service.yaml
+  - networkpolicy.yaml
+  - cluster.yaml
+  - operator.yaml
+  - tls.yaml
+  - engines.yaml
+  - configmap.yaml
+release:
+  name: lemonade
+  namespace: lemonade
+set:
+  devices: null
+  gateway.image: lemon8s-gateway:test
+  gateway.apiServer.cidrs: [192.0.2.1/32]
+  gateway.apiServer.ports: [6443]
+  node: node-a
+  models:
+    - name: Qwen3-0.6B
+      recipe: llamacpp
+      checkpoints:
+        main:
+          checkpoint: unsloth/Qwen3-0.6B-GGUF:Q4_0
+          files:
+            Qwen3-0.6B-Q4_0.gguf: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  engines:
+    - name: finance
+      model: Qwen3-0.6B
+      tags: [finance]
+      ctxSize: 8192
+    - name: finance-legal
+      model: Qwen3-0.6B
+      tags: [legal, finance]
+      ctxSize: 4096
+tests:
+  - it: makes nothing of the gateway without its image, and serves Lemonade as before
+    set:
+      gateway.image: ""
+      engines: []
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: gateway.yaml
+      - hasDocuments:
+          count: 0
+        template: tls.yaml
+      - hasDocuments:
+          count: 0
+        template: cluster.yaml
+      - equal:
+          path: spec.selector["app.kubernetes.io/component"]
+          value: lemonade
+        template: service.yaml
+        documentIndex: 0
+
+  - it: serves HTTPS from a LoadBalancer in front of the gateway
+    template: service.yaml
+    documentIndex: 0
+    asserts:
+      - equal:
+          path: spec.type
+          value: LoadBalancer
+      - equal:
+          path: spec.ports[0]
+          value: {name: https, port: 13308, targetPort: https}
+      - equal:
+          path: spec.selector["app.kubernetes.io/component"]
+          value: gateway
+
+  - it: labels Lemonade's own Service as an engine's, so control sees its readiness
+    template: service.yaml
+    documentIndex: 1
+    asserts:
+      - equal:
+          path: metadata.name
+          value: lemonade-lemonade
+      - equal:
+          path: metadata.labels["app.kubernetes.io/name"]
+          value: engine
+
+  - it: admits only the gateway to Lemonade
+    template: networkpolicy.yaml
+    documentIndex: 0
+    asserts:
+      - equal:
+          path: spec.ingress
+          value:
+            - from:
+                - podSelector:
+                    matchLabels:
+                      app.kubernetes.io/name: lemon8s
+                      app.kubernetes.io/instance: lemonade
+                      app.kubernetes.io/component: gateway
+              ports:
+                - port: http
+
+  - it: tells the gateway the install's longest key lifetime and its idle timeout
+    template: gateway.yaml
+    documentIndex: 3
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: LEMON8S_MAX_SESSION_DAYS, value: "30"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: LEMON8S_IDLE_TIMEOUT_SECONDS, value: "60"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: LEMON8S_CONNECTIONS_PER_SOURCE, value: "64"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: LEMON8S_ENGINE_PARALLEL, value: "4"}
+
+  - it: lets the gateway reach only DNS, Lemonade, and the API server
+    template: networkpolicy.yaml
+    documentIndex: 1
+    asserts:
+      - equal:
+          path: spec.policyTypes
+          value: [Ingress, Egress]
+      - equal:
+          path: spec.egress[2]
+          value:
+            to:
+              - ipBlock: {cidr: 192.0.2.1/32}
+            ports:
+              - {port: 6443, protocol: TCP}
+      - equal:
+          path: spec.egress[1].to[0].podSelector.matchLabels["app.kubernetes.io/component"]
+          value: lemonade
+      - equal:
+          path: spec.egress[0].to
+          value:
+            - namespaceSelector:
+                matchLabels: {kubernetes.io/metadata.name: kube-system}
+              podSelector:
+                matchLabels: {k8s-app: kube-dns}
+
+  - it: needs the API server's address where Helm can't read it
+    template: networkpolicy.yaml
+    set:
+      gateway.apiServer.cidrs: []
+    asserts:
+      - failedTemplate:
+          errorPattern: "set gateway.apiServer.cidrs and gateway.apiServer.ports"
+
+  - it: refuses a second gateway in a namespace
+    template: gateway.yaml
+    kubernetesProvider:
+      scheme:
+        "apps/v1/Deployment":
+          gvr: {group: apps, version: v1, resource: deployments}
+          namespaced: true
+      objects:
+        - apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: other-gateway
+            namespace: lemonade
+            labels:
+              app.kubernetes.io/name: lemon8s
+              app.kubernetes.io/component: gateway
+              app.kubernetes.io/instance: other
+    asserts:
+      - failedTemplate:
+          errorPattern: "lemonade already runs a lemon8s gateway, release other"
+
+
+  - it: gives each engine exactly its tags, on the declared Node
+    template: engines.yaml
+    documentIndex: 2
+    asserts:
+      - isKind:
+          of: ModelDeployment
+      - equal:
+          path: spec
+          value:
+            node: node-a
+            model: lemonade-qwen3-0.6b-6791c231
+            trustedFor: [legal, finance]
+            engineService: {name: lemonade-lemonade}
+
+  - it: makes a new Model and new ModelDeployments when a pin changes, since neither can change in place
+    template: engines.yaml
+    set:
+      models:
+        - name: Qwen3-0.6B
+          recipe: llamacpp
+          checkpoints:
+            main:
+              checkpoint: unsloth/Qwen3-0.6B-GGUF:Q4_0
+              files:
+                Qwen3-0.6B-Q4_0.gguf: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+    asserts:
+      - matchRegex:
+          path: metadata.name
+          pattern: ^lemonade-qwen3-0\.6b-[0-9a-f]{8}$
+        documentIndex: 0
+      - notEqual:
+          path: metadata.name
+          value: lemonade-qwen3-0.6b-6791c231
+        documentIndex: 0
+      - matchRegex:
+          path: metadata.name
+          pattern: ^lemonade-finance-[0-9a-f]{8}$
+        documentIndex: 1
+      - notEqual:
+          path: metadata.name
+          value: lemonade-finance-0110d17a
+        documentIndex: 1
+
+  - it: makes a new ModelDeployment when an engine's tags change, so it never serves two labels
+    template: engines.yaml
+    documentIndex: 1
+    set:
+      engines:
+        - name: finance
+          model: Qwen3-0.6B
+          tags: [finance, hr]
+          ctxSize: 8192
+    asserts:
+      - matchRegex:
+          path: metadata.name
+          pattern: ^lemonade-finance-[0-9a-f]{8}$
+      - notEqual:
+          path: metadata.name
+          value: lemonade-finance-0110d17a
+
+  - it: makes a new Model, and new ModelDeployments on it, when the model's approvals change, so no engine's label changes in place
+    template: engines.yaml
+    set:
+      models:
+        - name: Qwen3-0.6B
+          recipe: llamacpp
+          approvedFor: [finance]
+          checkpoints:
+            main:
+              checkpoint: unsloth/Qwen3-0.6B-GGUF:Q4_0
+              files:
+                Qwen3-0.6B-Q4_0.gguf: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    asserts:
+      - notEqual:
+          path: metadata.name
+          value: lemonade-qwen3-0.6b-6791c231
+        documentIndex: 0
+      - notEqual:
+          path: metadata.name
+          value: lemonade-finance-0110d17a
+        documentIndex: 1
+      - notEqual:
+          path: spec.model
+          value: lemonade-qwen3-0.6b-6791c231
+        documentIndex: 1
+
+  - it: keeps an engine's name when its tags or its model's approvals are only reordered or repeated
+    template: engines.yaml
+    set:
+      models:
+        - name: Qwen3-0.6B
+          recipe: llamacpp
+          approvedFor: [legal, finance, legal]
+          checkpoints:
+            main:
+              checkpoint: unsloth/Qwen3-0.6B-GGUF:Q4_0
+              files:
+                Qwen3-0.6B-Q4_0.gguf: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      engines:
+        - name: finance
+          model: Qwen3-0.6B
+          tags: [finance, finance]
+          ctxSize: 8192
+    asserts:
+      - equal:
+          path: spec.approvedFor
+          value: [finance, legal]
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: lemonade-finance-0110d17a
+        documentIndex: 1
+
+  - it: gives two models whose names differ only in case objects of their own
+    template: engines.yaml
+    set:
+      models:
+        - name: Qwen3-0.6B
+          recipe: llamacpp
+          checkpoints:
+            main:
+              checkpoint: unsloth/Qwen3-0.6B-GGUF:Q4_0
+              files:
+                Qwen3-0.6B-Q4_0.gguf: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        - name: qwen3-0.6b
+          recipe: llamacpp
+          checkpoints:
+            main:
+              checkpoint: unsloth/Qwen3-0.6B-GGUF:Q4_0
+              files:
+                Qwen3-0.6B-Q4_0.gguf: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      engines:
+        - {name: finance, model: Qwen3-0.6B, tags: [finance], ctxSize: 8192}
+        - {name: other, model: qwen3-0.6b, tags: [finance], ctxSize: 8192}
+    asserts:
+      - equal:
+          path: metadata.name
+          value: lemonade-qwen3-0.6b-8ec9dcc3
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: lemonade-qwen3-0.6b-05be2318
+        documentIndex: 1
+
+  - it: keeps a model's approvals empty when they're set empty
+    template: engines.yaml
+    documentIndex: 0
+    set:
+      models:
+        - name: Qwen3-0.6B
+          recipe: llamacpp
+          approvedFor: []
+          checkpoints:
+            main:
+              checkpoint: unsloth/Qwen3-0.6B-GGUF:Q4_0
+              files:
+                Qwen3-0.6B-Q4_0.gguf: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    asserts:
+      - equal:
+          path: spec.approvedFor
+          value: []
+
+  - it: makes new ModelDeployments when the Node changes
+    template: engines.yaml
+    documentIndex: 1
+    set:
+      node: node-b
+    asserts:
+      - notEqual:
+          path: metadata.name
+          value: lemonade-finance-0110d17a
+
+  - it: approves a model for its engines' tags unless told otherwise
+    template: engines.yaml
+    documentIndex: 0
+    asserts:
+      - isKind:
+          of: Model
+      - equal:
+          path: spec.approvedFor
+          value: [finance, legal]
+      - equal:
+          path: spec.name
+          value: Qwen3-0.6B
+
+  - it: registers each engine in Lemonade under its own name, with a slot of its context for each request the gateway sends at once
+    template: configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["engine-1.json"]
+          pattern: '"model_name": "user.lemonade-finance-legal-641bf7e8"'
+      - matchRegex:
+          path: data["engine-1.json"]
+          pattern: '"ctx_size": 16384'
+      - matchRegex:
+          path: data["engine-1.json"]
+          pattern: '"llamacpp_args": "--parallel 4"'
+      - matchRegex:
+          path: data["defaults.json"]
+          pattern: '"max_loaded_models": 2'
+
+  - it: refuses a model whose own arguments set the engines' slots
+    template: configmap.yaml
+    set:
+      models:
+        - name: Qwen3-0.6B
+          recipe: llamacpp
+          recipeOptions: {llamacpp_args: "-np 2"}
+          checkpoints:
+            main:
+              checkpoint: unsloth/Qwen3-0.6B-GGUF:Q4_0
+              files:
+                Qwen3-0.6B-Q4_0.gguf: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    asserts:
+      - failedTemplate:
+          errorPattern: "model Qwen3-0.6B sets llamacpp's slots; set engineParallel instead"
+
+  - it: refuses engines without the Node they run on
+    template: engines.yaml
+    set:
+      node: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: "engines need node"
+
+  - it: refuses an engine of a model that models doesn't list
+    template: configmap.yaml
+    set:
+      engines:
+        - name: other
+          model: Missing
+          tags: []
+          ctxSize: 4096
+    asserts:
+      - failedTemplate:
+          errorPattern: "engine other serves Missing, which models doesn't list"
+
+  - it: lets only lemon8s:operators create sessions, in this namespace
+    template: cluster.yaml
+    asserts:
+      - isKind:
+          of: ValidatingAdmissionPolicyBinding
+        documentIndex: 4
+      - equal:
+          path: spec.matchResources.namespaceSelector.matchLabels["kubernetes.io/metadata.name"]
+          value: lemonade
+        documentIndex: 4
+      - matchRegex:
+          path: spec.validations[0].expression
+          pattern: "'lemon8s:operators' in request.userInfo.groups"
+        documentIndex: 3
+
+  - it: lets namespace admins manage lemon8s's objects, as they do Kubernetes' own
+    template: cluster.yaml
+    documentIndex: 2
+    asserts:
+      - equal:
+          path: metadata.labels["rbac.authorization.k8s.io/aggregate-to-admin"]
+          value: "true"
+      - equal:
+          path: rules[0].apiGroups
+          value: [lemon8s.io]
+
+  - it: leaves the cluster-scoped objects to a cluster admin when told to
+    template: cluster.yaml
+    set:
+      clusterResources: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: grants lemon8s:operators what lemon8s session needs
+    template: operator.yaml
+    documentIndex: 0
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [lemon8s.io]
+              resources: [sessions]
+              verbs: [create, delete, get, list]
+            - apiGroups: [lemon8s.io]
+              resources: [users]
+              verbs: [get]
+            - apiGroups: [apps]
+              resources: [deployments]
+              verbs: [list]
+
+  - it: makes a self-signed certificate with the Service's names when no cert-manager is installed
+    template: tls.yaml
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: Secret
+      - equal:
+          path: metadata.name
+          value: lemonade-gateway-tls
+      - exists:
+          path: data["ca.crt"]
+      - equal:
+          path: metadata.annotations["helm.sh/resource-policy"]
+          value: keep
+      - equal:
+          path: metadata.annotations["lemon8s.io/names"]
+          value: b0aa735e8a616fda2a3ae480acf28935ac9f872bc110ce006aadcdbcf47190ad
+
+  - it: keeps its self-signed certificate across upgrades while its names stay the same
+    template: tls.yaml
+    kubernetesProvider:
+      scheme:
+        "v1/Secret":
+          gvr: {version: v1, resource: secrets}
+          namespaced: true
+        "apps/v1/Deployment":
+          gvr: {group: apps, version: v1, resource: deployments}
+          namespaced: true
+      objects:
+        - apiVersion: v1
+          kind: Secret
+          metadata:
+            name: lemonade-gateway-tls
+            namespace: lemonade
+            annotations:
+              lemon8s.io/names: b0aa735e8a616fda2a3ae480acf28935ac9f872bc110ce006aadcdbcf47190ad
+              lemon8s.io/renew-after: "4102444800"
+          data:
+            tls.crt: a2VwdA==
+            tls.key: a2VwdC1rZXk=
+        - apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: lemonade
+            namespace: lemonade
+            labels: {app.kubernetes.io/name: lemon8s, app.kubernetes.io/component: lemonade}
+    asserts:
+      - equal:
+          path: data["tls.crt"]
+          value: a2VwdA==
+      - equal:
+          path: data["ca.crt"]
+          value: a2VwdA==
+      - equal:
+          path: metadata.annotations["lemon8s.io/renew-after"]
+          value: "4102444800"
+
+  - it: makes a new self-signed certificate when its names change, or as it nears its end
+    template: tls.yaml
+    kubernetesProvider:
+      scheme:
+        "v1/Secret":
+          gvr: {version: v1, resource: secrets}
+          namespaced: true
+        "apps/v1/Deployment":
+          gvr: {group: apps, version: v1, resource: deployments}
+          namespaced: true
+      objects:
+        - apiVersion: v1
+          kind: Secret
+          metadata:
+            name: lemonade-gateway-tls
+            namespace: lemonade
+            annotations:
+              lemon8s.io/names: b0aa735e8a616fda2a3ae480acf28935ac9f872bc110ce006aadcdbcf47190ad
+              lemon8s.io/renew-after: "1"
+          data:
+            tls.crt: a2VwdA==
+            tls.key: a2VwdC1rZXk=
+        - apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: lemonade
+            namespace: lemonade
+            labels: {app.kubernetes.io/name: lemon8s, app.kubernetes.io/component: lemonade}
+    set:
+      tls.ipAddresses: [192.0.2.10]
+    asserts:
+      - notEqual:
+          path: data["tls.crt"]
+          value: a2VwdA==
+
+  - it: keeps the chart's own certificate when told to, even with cert-manager installed
+    template: tls.yaml
+    capabilities:
+      apiVersions:
+        - cert-manager.io/v1
+    set:
+      tls.source: chart
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: Secret
+
+  - it: refuses cert-manager as the source where it isn't installed
+    template: tls.yaml
+    set:
+      tls.source: cert-manager
+    asserts:
+      - failedTemplate:
+          errorPattern: "tls.source is cert-manager, but the cluster doesn't serve cert-manager.io/v1"
+
+  - it: asks cert-manager for the certificate when it's installed
+    template: tls.yaml
+    capabilities:
+      apiVersions:
+        - cert-manager.io/v1
+    set:
+      tls.dnsNames: [lemon8s.example.com]
+    asserts:
+      - hasDocuments:
+          count: 4
+      - equal:
+          path: spec.dnsNames
+          value: [lemonade, lemonade.lemonade, lemonade.lemonade.svc, localhost, lemon8s.example.com]
+        documentIndex: 3
+      - equal:
+          path: spec.secretName
+          value: lemonade-gateway-tls
+        documentIndex: 3
+      - equal:
+          path: spec.nameConstraints
+          value:
+            critical: true
+            permitted:
+              dnsDomains: [lemonade, lemonade.lemonade, lemonade.lemonade.svc, localhost, lemon8s.example.com]
+              ipRanges: [127.0.0.1/32]
+        documentIndex: 1
+
+  - it: uses a TLS Secret of your own, and makes none
+    set:
+      tls.existingSecret: gateway-cert
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: tls.yaml
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: tls
+            secret: {secretName: gateway-cert}
+        template: gateway.yaml
+        documentIndex: 3
+
+  - it: runs the gateway locked down, ready over HTTPS, Guaranteed, and with its priority
+    template: gateway.yaml
+    documentIndex: 3
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet
+          value: {path: /readyz, port: https, scheme: HTTPS}
+      - notExists:
+          path: spec.template.spec.containers[0].livenessProbe
+      - equal:
+          path: spec.template.spec.containers[0].resources.limits
+          value: {cpu: "1", memory: 1Gi}
+      - equal:
+          path: spec.template.spec.containers[0].resources.requests
+          value: {cpu: "1", memory: 1Gi}
+      - equal:
+          path: spec.template.spec.priorityClassName
+          value: lemon8s-lemonade-lemonade-100000
+
+  - it: makes the PriorityClass the gateway and Lemonade share, which never preempts
+    template: cluster.yaml
+    documentIndex: 5
+    asserts:
+      - isKind:
+          of: PriorityClass
+      - equal:
+          path: value
+          value: 100000
+      - equal:
+          path: preemptionPolicy
+          value: Never
+      - equal:
+          path: metadata.name
+          value: lemon8s-lemonade-lemonade-100000
+
+  - it: names a changed priority's PriorityClass anew, since a PriorityClass's value can't change
+    set:
+      priority: 5000
+    asserts:
+      - equal:
+          path: metadata.name
+          value: lemon8s-lemonade-lemonade-5000
+        template: cluster.yaml
+        documentIndex: 5
+      - equal:
+          path: value
+          value: 5000
+        template: cluster.yaml
+        documentIndex: 5
+      - equal:
+          path: spec.template.spec.priorityClassName
+          value: lemon8s-lemonade-lemonade-5000
+        template: gateway.yaml
+        documentIndex: 3

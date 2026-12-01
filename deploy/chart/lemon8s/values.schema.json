@@ -38,6 +38,12 @@
           "source": {
             "type": "string"
           },
+          "approvedFor": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "checkpoints": {
             "type": "object",
             "required": ["main"],
@@ -69,6 +75,129 @@
         }
       }
     },
+    "engines": {
+      "type": ["array", "null"],
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "model", "tags", "ctxSize"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+            "maxLength": 40
+          },
+          "model": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "ctxSize": {
+            "type": "integer",
+            "minimum": 512
+          }
+        }
+      }
+    },
+    "node": {
+      "type": "string"
+    },
+    "engineParallel": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 64
+    },
+    "engineMemoryMiB": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "priority": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000000000
+    },
+    "gateway": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "image": {
+          "type": "string"
+        },
+        "resources": {
+          "type": ["object", "null"]
+        },
+        "idleTimeoutSeconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "connectionsPerSource": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 512
+        },
+        "apiServer": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "cidrs": {
+              "type": ["array", "null"],
+              "items": {
+                "type": "string"
+              }
+            },
+            "ports": {
+              "type": ["array", "null"],
+              "items": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65535
+              }
+            }
+          }
+        }
+      }
+    },
+    "tls": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "enum": ["auto", "cert-manager", "chart", "existing"]
+        },
+        "existingSecret": {
+          "type": "string"
+        },
+        "dnsNames": {
+          "type": ["array", "null"],
+          "items": {
+            "type": "string"
+          }
+        },
+        "ipAddresses": {
+          "type": ["array", "null"],
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "sessions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "maxLifetimeDays": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "clusterResources": {
+      "type": "boolean"
+    },
     "devices": {
       "type": ["object", "null"],
       "additionalProperties": {
@@ -91,6 +220,9 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 65535
+        },
+        "type": {
+          "enum": ["LoadBalancer", "NodePort", "ClusterIP"]
         }
       }
     },

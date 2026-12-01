@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 use std::io;
 use std::sync::{Arc, Mutex};
 
-use aws_lc_rs::digest::{SHA256, digest};
 use control::crd::{
     Checkpoint, Model, ModelDeployment, ModelDeploymentSpec, ModelSpec, ServiceRef, Session,
     SessionSpec, User, UserSpec,
@@ -35,7 +34,7 @@ pub fn name(s: &str) -> Name {
 
 /// What a gateway sends for an API key: its SHA-256.
 pub fn key_hash(key: &str) -> KeyHash {
-    KeyHash(digest(&SHA256, key.as_bytes()).as_ref().try_into().unwrap())
+    KeyHash::of(key)
 }
 
 fn meta(name: &str, uid: &str) -> ObjectMeta {

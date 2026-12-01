@@ -9,8 +9,83 @@ backend: auto
 settings: {}
 
 # llama.cpp GGUF models to download before Lemonade starts, with every file each role loads
-# pinned by its SHA-256. The playbook's "Declare models" section shows how.
+# pinned by its SHA-256. The playbook's "Declare models" section shows how. A model's
+# approvedFor lists the tags it may receive data of; by default, the tags of its engines.
 models: []
+
+# The engines people reach through the gateway: each serves one of models, under its own name,
+# to keys of exactly one set of tags, so data of different tags never shares an engine. Each
+# is a full copy of its model in GPU memory, with a fixed context, so size them to fit; the
+# playbook has a budget table.
+#   - name: qwen-finance
+#     model: Qwen3-0.6B
+#     tags: [finance]
+#     ctxSize: 8192
+engines: []
+
+# Requests each engine works on at once: the gateway sends each engine this many, and its
+# llama-server gets as many slots, each with the engine's ctxSize of context, so the KV cache of
+# every engine is this many times its ctxSize.
+engineParallel: 4
+
+# Memory each engine's process takes on the host, beyond what the GPU holds, in MiB. With the
+# gateway, Lemonade requests 512 MiB plus this much per engine, unless resources sets a memory
+# request or limit, so a node short of memory evicts it after pods that request none.
+engineMemoryMiB: 1024
+
+# With the gateway, the priority of its pod and Lemonade's, in a PriorityClass the chart makes
+# with its cluster-scoped objects: a node short of memory evicts ordinary pods first. It never
+# preempts running pods. 0: none.
+priority: 100000
+
+# The Node Lemonade runs on, from `kubectl get nodes`, where each engine is placed. Required
+# with engines.
+node: ""
+
+gateway:
+  # The gateway's image, built from crates/Dockerfile.
+  image: ""
+  # Requests equal to limits make it Guaranteed, so the kernel kills other pods before it when
+  # memory runs out; the memory limit bounds what many large requests at once can take.
+  resources:
+    requests:
+      cpu: "1"
+      memory: 1Gi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+  # How long a streamed answer may be silent before it ends as cut off. Lemonade sends a comment
+  # every second while it works, prefill included.
+  idleTimeoutSeconds: 60
+  # Connections one address may hold at once, of the gateway's 512, before any key is checked.
+  # With a LoadBalancer that rewrites clients' addresses, every client shares one; set the Service's
+  # externalTrafficPolicy to Local where the distribution supports it.
+  connectionsPerSource: 64
+  # The API server's addresses and ports, which the gateway's NetworkPolicy lets it reach. Empty:
+  # read at install from the default namespace's kubernetes EndpointSlice; set both where Helm
+  # can't read it, as with helm template or a namespace admin.
+  apiServer:
+    cidrs: []
+    ports: []
+
+tls:
+  # Where the gateway's certificate comes from: auto picks existing when existingSecret is set,
+  # then cert-manager when it's installed, then a CA the chart makes and keeps. Name one to keep
+  # it from changing when cert-manager comes or goes.
+  source: auto
+  # A kubernetes.io/tls Secret of your own, with tls.crt, tls.key, and ca.crt.
+  existingSecret: ""
+  # Names and IP addresses apps reach the gateway at, such as the host's, for the certificate.
+  dnsNames: []
+  ipAddresses: []
+
+sessions:
+  # The longest a key works, in days, whatever its expiry says.
+  maxLifetimeDays: 30
+
+# The cluster-scoped objects: the gateway's read of Nodes, and the admission policy on
+# sessions. Set false when a cluster admin applies them, and a namespace admin installs.
+clusterResources: true
 
 # Devices from the host's device plugins, by resource name.
 # A count of 0 leaves a device out; set every count to 0, or devices=null at install, to run on the CPU only.
@@ -21,12 +96,16 @@ devices:
 # `getent group render | cut -d: -f3`. Use an empty list if they need none.
 deviceGroups: null
 
+# The gateway's Service: HTTPS on this port. LoadBalancer reaches it from other machines.
 service:
   port: 13308
+  type: LoadBalancer
 
 apiKey:
-  # A Secret of your own with two different, non-empty keys, api-key and admin-api-key,
-  # instead of a generated one.
+  # Lemonade's own keys, which only the gateway (api-key) and an operator in the pod
+  # (admin-api-key) use; people get keys of their own from `lemon8s session create`. A Secret of
+  # your own with two different, non-empty keys, api-key and admin-api-key, instead of a
+  # generated one.
   existingSecret: ""
 
 # CPU and memory requests or limits for the pod; devices are added to its limits. A memory

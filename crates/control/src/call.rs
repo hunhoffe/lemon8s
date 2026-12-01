@@ -1,3 +1,4 @@
+use k8s_openapi::jiff::Timestamp;
 use policy::{Denial, Label};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,7 +62,11 @@ impl From<Denial> for ErrorReply {
 pub struct Candidate {
     pub deployment: String,
     pub model: String,
+    /// When the `Model` it serves was created.
+    pub model_created: Option<Timestamp>,
     pub node: String,
+    /// The deployment's `engineService`, in control's namespace.
+    pub engine_service: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,8 +84,15 @@ pub struct RequestOpened {
 pub struct ModelList {
     pub session: String,
     pub label: Label,
-    /// Ascending, without duplicates.
-    pub models: Vec<String>,
+    /// Ascending by name, without duplicates.
+    pub models: Vec<ListedModel>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ListedModel {
+    pub name: String,
+    /// When its `Model` was created.
+    pub created: Option<Timestamp>,
 }
 
 /// An open request that no longer passes its checks, ended by control: the gateway cuts its

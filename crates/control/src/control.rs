@@ -13,7 +13,7 @@ use policy::{Denial, Label};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-use crate::call::{Candidate, Cut, ErrorCode, ErrorReply, ModelList, RequestOpened};
+use crate::call::{Candidate, Cut, ErrorCode, ErrorReply, ListedModel, ModelList, RequestOpened};
 use crate::crd::{Model, ModelDeployment, Session, User};
 use crate::sync::Mutex;
 use crate::watch::api_failure;
@@ -112,6 +112,7 @@ struct Engine {
     name: String,
     uid: Option<String>,
     model_uid: Option<String>,
+    model_created: Option<Timestamp>,
     served: String,
     /// The one label it serves: its `trustedFor` within its `Model`'s `approvedFor`.
     label: Label,
@@ -119,6 +120,20 @@ struct Engine {
     node_uid: Option<String>,
     /// The Node as one read of the cache had it, which both `node_uid` and readiness come from.
     node_seen: Option<Arc<Node>>,
+    service: Option<String>,
+}
+
+impl From<Engine> for Candidate {
+    fn from(engine: Engine) -> Self {
+        Self {
+            deployment: engine.name,
+            model: engine.served,
+            model_created: engine.model_created,
+            node: engine.node,
+            // Ready engines have one: readiness reads its EndpointSlices.
+            engine_service: engine.service.unwrap_or_default(),
+        }
+    }
 }
 
 /// Why control doesn't place work on a `ModelDeployment` at all.
@@ -237,8 +252,8 @@ impl Control {
     }
 
     /// Whether the caches can be decided from: all listed, and no watch failing past
-    /// `STALE_AFTER`.
-    fn current(&self) -> Result<(), ErrorCode> {
+    /// `STALE_AFTER`. The gateway's readiness.
+    pub fn current(&self) -> Result<(), ErrorCode> {
         let listed = self.inner.listed.borrow().len() == WATCHED;
         let stale = self
             .inner
@@ -340,11 +355,13 @@ impl Control {
             name: deployment.name_any(),
             uid: deployment.uid(),
             model_uid: model.uid(),
+            model_created: model.creation_timestamp().map(|t| t.0),
             served: model.spec.name.clone(),
             label: Label::new(&spec.trusted_for).meet(&Label::new(&model.spec.approved_for)),
             node: spec.node.clone(),
             node_uid: node_seen.as_ref().and_then(|n| n.uid()),
             node_seen,
+            service: spec.engine_service.as_ref().map(|s| s.name.clone()),
         })
     }
 
@@ -482,9 +499,10 @@ impl Control {
         ]
     }
 
-    /// Whether `key` holds a live session whose `User` still exists; decides nothing else.
-    pub fn check_key(&self, key: &KeyHash) -> Result<(), ErrorReply> {
-        self.holder(key).map(drop)
+    /// Whether `key` holds a live session whose `User` still exists, and the session's label;
+    /// decides nothing else.
+    pub fn check_key(&self, key: &KeyHash) -> Result<Label, ErrorReply> {
+        self.holder(key).map(|holder| holder.label)
     }
 
     /// Arrival-time authorization, before any prompt leaves the gateway: the request starts
@@ -569,25 +587,21 @@ impl Control {
                 unready,
             });
         }
-        let ready = ready
-            .into_iter()
-            .map(|(e, _)| Candidate {
-                deployment: e.name,
-                model: e.served,
-                node: e.node,
-            })
-            .collect();
+        let ready = ready.into_iter().map(|(e, _)| Candidate::from(e)).collect();
         Ok((ready, unready))
     }
 
     /// The models the key's session may use now, without opening a request.
     pub fn list_models(&self, key: &KeyHash) -> Result<ModelList, ErrorReply> {
         let holder = self.holder(key)?;
-        let models: BTreeSet<String> = self
+        let models: BTreeSet<ListedModel> = self
             .candidates(&holder, None)?
             .0
             .into_iter()
-            .map(|c| c.model)
+            .map(|c| ListedModel {
+                name: c.model,
+                created: c.model_created,
+            })
             .collect();
         Ok(ModelList {
             session: holder.session.uid().unwrap_or_default(),
@@ -596,15 +610,16 @@ impl Control {
         })
     }
 
-    /// Re-authorizes the request, binds it to `deployment` and starts it. Returns the node it
-    /// runs on. Register the request's stream before calling this: a cut can arrive before it
+    /// Re-authorizes the request, binds it to `deployment` and starts it. Returns the deployment
+    /// as it authorized it, engine Service included, which may have changed since the request
+    /// opened. Register the request's stream before calling this: a cut can arrive before it
     /// returns.
     pub fn dispatch(
         &self,
         key: &KeyHash,
         request: u64,
         deployment: &Name,
-    ) -> Result<String, ErrorReply> {
+    ) -> Result<Candidate, ErrorReply> {
         // Under the lock from the first read of the caches, a recheck sees the request either
         // unstarted, before this reads them, or started, and can't audit its cut before this
         // audits the grant.
@@ -647,7 +662,7 @@ impl Control {
                     ..audit
                 }
                 .write(Ok(()));
-                Ok(engine.node)
+                Ok(Candidate::from(engine))
             }
             Err(denial) => {
                 audit.write(Err(&denial));

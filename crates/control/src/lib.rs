@@ -20,7 +20,7 @@ pub mod crd;
 mod watch;
 mod wire;
 
-pub use call::{Candidate, Cut, ErrorCode, ErrorReply, ModelList, RequestOpened};
+pub use call::{Candidate, Cut, ErrorCode, ErrorReply, ListedModel, ModelList, RequestOpened};
 pub use control::{Control, DEFAULT_MAX_SESSION_LIFETIME, STALE_AFTER, Stores};
 pub use wire::{KeyHash, Name, WireError};
 

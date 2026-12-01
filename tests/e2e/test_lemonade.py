@@ -6,12 +6,12 @@ MIN_GPU_GB = 0.25
 
 
 def test_a_request_without_the_api_key_is_refused(lemonade):
-    status, body = lemonade.call("models", authorized=False)
+    status, body, _ = lemonade.call("models", authorized=False)
     assert status == 401, body
 
 
 def test_the_api_key_cannot_reach_lemonade_settings(lemonade):
-    status, body = lemonade.call("/internal/config")
+    status, body, _ = lemonade.call("/internal/config")
     assert status == 401, body
 
 
@@ -30,7 +30,7 @@ def test_a_model_on_the_gpu_takes_gpu_memory(loaded_model):
 
 
 def test_the_model_answers_a_simple_question(lemonade, loaded_model):
-    status, chat = lemonade.call(
+    status, chat, _ = lemonade.call(
         "chat/completions",
         {
             "model": loaded_model.entry["model_name"],

@@ -1,0 +1,1054 @@
+//! The routes the gateway serves, and how a request reaches its engine: the key decides, control
+//! places the request, and the answer comes back carrying its label.
+
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use bytes::Bytes;
+use control::{Control, KeyHash, Name};
+use http::header::{
+    ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, RETRY_AFTER,
+};
+use http::{HeaderValue, Method, Request, Response, StatusCode};
+use http_body::{Frame, SizeHint};
+use http_body_util::combinators::BoxBody;
+use http_body_util::{BodyExt, Full, Limited};
+use hyper_util::client::legacy::Client;
+use hyper_util::client::legacy::connect::HttpConnector;
+use hyper_util::rt::TokioExecutor;
+use parking_lot::Mutex;
+use serde_json::{Value, json};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::time::{Instant, Sleep};
+
+use crate::fields::{self, Route};
+use crate::label;
+use crate::refusal::Refusal;
+
+pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
+pub type Body = BoxBody<Bytes, BoxError>;
+
+/// The largest request body accepted: prompts are text, and long ones are still well below this.
+const MAX_BODY: usize = 16 << 20;
+/// The largest answer read whole, to give back its `model` as the client named it.
+const MAX_ANSWER: usize = 8 << 20;
+const BODY_TIMEOUT: Duration = Duration::from_secs(30);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Lemonade sends the headers of an answer that isn't streamed only once it's done.
+const HEADERS_TIMEOUT: Duration = Duration::from_secs(600);
+/// Requests that may wait for an engine, beyond those it works on, until P5c's queue.
+const ENGINE_WAITING: usize = 32;
+
+/// Told once whether an engine's answer was whole.
+type End = Box<dyn FnOnce(bool) + Send + Sync>;
+
+pub struct Gateway {
+    control: Control,
+    lemonade_key: String,
+    /// The URL of an engine Service's Lemonade.
+    engine_url: Box<dyn Fn(&str) -> String + Send + Sync>,
+    /// Bytes of request bodies held at once, from before one is read until it's sent on: each
+    /// takes twice its `Content-Length`, or `MAX_BODY`, for the body as read and as sent.
+    body_budget: Arc<Semaphore>,
+    body_budget_size: u32,
+    /// How long a streamed answer may be silent before it ends as not whole.
+    idle_timeout: Duration,
+    /// Requests each engine works on at once: its llama-server's slots, which the chart sets.
+    engine_parallel: usize,
+    client: Client<HttpConnector, BoxBody<Bytes, Infallible>>,
+    engines: Mutex<HashMap<String, Admission>>,
+}
+
+/// Admission to one engine: the first answers at once, the second those and the ones waiting.
+type Admission = (Arc<Semaphore>, Arc<Semaphore>);
+
+/// A request body as read, with the share of the byte budget it holds until it's sent.
+struct Received {
+    path: String,
+    accept: Option<HeaderValue>,
+    budget: OwnedSemaphorePermit,
+    body: Bytes,
+}
+
+/// A request control has opened. Dropped before `complete`, it fails: a request whose client
+/// went away, or that the gateway gave up on, still ends once.
+struct Opened {
+    control: Control,
+    key: KeyHash,
+    request: u64,
+    open: bool,
+}
+
+impl Opened {
+    /// Ends the request, and refuses if its session may no longer use what it ran on.
+    fn complete(mut self) -> Result<(), Refusal> {
+        self.open = false;
+        self.control
+            .complete_request(&self.key, self.request)
+            .map_err(Refusal::from)
+    }
+}
+
+impl Drop for Opened {
+    fn drop(&mut self) {
+        if self.open
+            && let Err(reply) = self.control.fail_request(&self.key, self.request)
+        {
+            tracing::debug!(code = ?reply.code, "a failed request was already ended");
+        }
+    }
+}
+
+fn full(status: StatusCode, content_type: &'static str, body: impl Into<Bytes>) -> Response<Body> {
+    let mut response = Response::new(
+        Full::new(body.into())
+            .map_err(|never| match never {})
+            .boxed(),
+    );
+    *response.status_mut() = status;
+    response
+        .headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+    response
+}
+
+/// A refusal in the shape `OpenAI` clients parse.
+fn refused(refusal: &Refusal) -> Response<Body> {
+    let body =
+        json!({"error": {"message": refusal.message, "type": "lemon8s", "code": refusal.code}});
+    full(refusal.status, "application/json", body.to_string())
+}
+
+fn labeled(mut response: Response<Body>, label: &policy::Label) -> Response<Body> {
+    if let Ok(value) = HeaderValue::from_str(&label::header_value(label)) {
+        response.headers_mut().insert(label::HEADER, value);
+    }
+    response
+}
+
+impl Gateway {
+    pub fn new(
+        control: Control,
+        lemonade_key: String,
+        engine_url: Box<dyn Fn(&str) -> String + Send + Sync>,
+        body_budget: u32,
+        idle_timeout: Duration,
+        engine_parallel: usize,
+    ) -> Self {
+        let mut connector = HttpConnector::new();
+        connector.set_connect_timeout(Some(CONNECT_TIMEOUT));
+        connector.set_nodelay(true);
+        Self {
+            control,
+            lemonade_key,
+            engine_url,
+            body_budget: Arc::new(Semaphore::new(body_budget as usize)),
+            body_budget_size: body_budget,
+            idle_timeout,
+            engine_parallel,
+            client: Client::builder(TokioExecutor::new()).build(connector),
+            engines: Mutex::default(),
+        }
+    }
+
+    pub async fn handle<B>(
+        self: Arc<Self>,
+        request: Request<B>,
+    ) -> Result<Response<Body>, Infallible>
+    where
+        B: http_body::Body<Data = Bytes>,
+        B::Error: Into<BoxError>,
+    {
+        let route = match (request.method(), request.uri().path()) {
+            (&Method::GET, "/readyz") => {
+                return Ok(match self.control.current() {
+                    Ok(()) => full(StatusCode::OK, "text/plain", "ok"),
+                    Err(_) => full(StatusCode::SERVICE_UNAVAILABLE, "text/plain", "not ready"),
+                });
+            }
+            (&Method::GET, "/v1/models") => None,
+            (&Method::POST, "/v1/chat/completions") => Some(Route::ChatCompletions),
+            (&Method::POST, "/v1/responses") => Some(Route::Responses),
+            (_, "/v1/models" | "/v1/chat/completions" | "/v1/responses") => {
+                return Ok(refused(&Refusal::new(
+                    StatusCode::METHOD_NOT_ALLOWED,
+                    "method_not_allowed",
+                    "this route doesn't take that method",
+                )));
+            }
+            _ => {
+                return Ok(refused(&Refusal::new(
+                    StatusCode::NOT_FOUND,
+                    "route_not_served",
+                    "the gateway serves /v1/chat/completions, /v1/responses, and /v1/models",
+                )));
+            }
+        };
+        let key = request
+            .headers()
+            .get(AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+            .map(KeyHash::of);
+        // A caller without a valid key gets its refusal and loses the connection.
+        let unauthenticated = |refusal: &Refusal| {
+            let mut response = refused(refusal);
+            response
+                .headers_mut()
+                .insert(CONNECTION, HeaderValue::from_static("close"));
+            response
+        };
+        let Some(key) = key else {
+            return Ok(unauthenticated(&Refusal::invalid_key()));
+        };
+        let label = match self.control.check_key(&key) {
+            Ok(label) => label,
+            Err(reply) => return Ok(unauthenticated(&reply.into())),
+        };
+        let response = match route {
+            None => self.models(&key),
+            Some(route) => self
+                .forward(route, key, request)
+                .await
+                .unwrap_or_else(|refusal| refused(&refusal)),
+        };
+        // Once the session is known, every answer carries its label, refusals included.
+        Ok(labeled(response, &label))
+    }
+
+    fn models(&self, key: &KeyHash) -> Response<Body> {
+        match self.control.list_models(key) {
+            Ok(list) => {
+                let data: Vec<Value> = list
+                    .models
+                    .iter()
+                    .map(|m| {
+                        let created = m.created.map_or(0, jiff::Timestamp::as_second);
+                        json!({"id": m.name, "object": "model", "created": created, "owned_by": "lemon8s"})
+                    })
+                    .collect();
+                let body = json!({"object": "list", "data": data});
+                full(StatusCode::OK, "application/json", body.to_string())
+            }
+            Err(reply) => refused(&reply.into()),
+        }
+    }
+
+    /// Reads the body once the byte budget has room for it.
+    async fn read<B>(&self, request: Request<B>) -> Result<Received, Refusal>
+    where
+        B: http_body::Body<Data = Bytes>,
+        B::Error: Into<BoxError>,
+    {
+        let too_large = || {
+            Refusal::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "body_too_large",
+                "the request body is too large or was cut off",
+            )
+        };
+        let length = match request.headers().get(CONTENT_LENGTH) {
+            Some(value) => value
+                .to_str()
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+                .filter(|n| *n <= MAX_BODY)
+                .ok_or_else(too_large)?,
+            None => MAX_BODY,
+        };
+        let budget = tokio::time::timeout(
+            BODY_TIMEOUT,
+            self.body_budget.clone().acquire_many_owned(
+                u32::try_from(length.saturating_mul(2))
+                    .unwrap_or(u32::MAX)
+                    .min(self.body_budget_size),
+            ),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .ok_or_else(|| {
+            Refusal::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "gateway_busy",
+                "the gateway is reading too many requests; try again shortly",
+            )
+        })?;
+        let path = request.uri().path().to_owned();
+        let accept = request.headers().get(ACCEPT).cloned();
+        let collected = tokio::time::timeout(
+            BODY_TIMEOUT,
+            Limited::new(request.into_body(), MAX_BODY).collect(),
+        )
+        .await
+        .map_err(|_| {
+            Refusal::new(
+                StatusCode::REQUEST_TIMEOUT,
+                "body_timeout",
+                "the request body didn't arrive in time",
+            )
+        })?
+        .map_err(|_| too_large())?;
+        Ok(Received {
+            path,
+            accept,
+            budget,
+            body: collected.to_bytes(),
+        })
+    }
+
+    async fn forward<B>(
+        &self,
+        route: Route,
+        key: KeyHash,
+        request: Request<B>,
+    ) -> Result<Response<Body>, Refusal>
+    where
+        B: http_body::Body<Data = Bytes>,
+        B::Error: Into<BoxError>,
+    {
+        let Received {
+            path,
+            accept,
+            budget,
+            body,
+        } = self.read(request).await?;
+        let checked = fields::check(route, &body)?;
+        let requested = checked.model.clone();
+        let model = Name::new(requested.as_str()).map_err(|_| {
+            Refusal::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_model",
+                "the model name isn't valid",
+            )
+        })?;
+        let opened = self.control.open_request(&key, Some(&model))?;
+        let guard = Opened {
+            control: self.control.clone(),
+            key,
+            request: opened.request,
+            open: true,
+        };
+        let not_ready = || {
+            Refusal::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "not_ready",
+                "the model's engine for this key isn't ready; try again shortly",
+            )
+        };
+        let candidate = opened.candidates.into_iter().next().ok_or_else(not_ready)?;
+        let (admitted, running) = self
+            .engines
+            .lock()
+            .entry(candidate.deployment.clone())
+            .or_insert_with(|| {
+                (
+                    Arc::new(Semaphore::new(self.engine_parallel + ENGINE_WAITING)),
+                    Arc::new(Semaphore::new(self.engine_parallel)),
+                )
+            })
+            .clone();
+        let busy = || {
+            let mut busy = refused(&Refusal::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "engine_busy",
+                "the model's engine for this key is busy; try again shortly",
+            ));
+            busy.headers_mut()
+                .insert(RETRY_AFTER, HeaderValue::from_static("1"));
+            busy
+        };
+        let Ok(admitted) = admitted.try_acquire_owned() else {
+            return Ok(busy());
+        };
+        let Ok(Ok(running)) = tokio::time::timeout(BODY_TIMEOUT, running.acquire_owned()).await
+        else {
+            return Ok(busy());
+        };
+        let deployment = Name::new(candidate.deployment.as_str()).map_err(|_| not_ready())?;
+        // The engine as dispatch authorized it, which may have changed since the request opened.
+        let engine = self.control.dispatch(&key, guard.request, &deployment)?;
+        let sent = Bytes::from(checked.body_for(&format!("user.{}", engine.deployment)));
+        drop(checked);
+        drop(body);
+        let upstream = Request::post(format!(
+            "{}{path}",
+            (self.engine_url)(&engine.engine_service)
+        ))
+        .header(AUTHORIZATION, format!("Bearer {}", self.lemonade_key))
+        .header(CONTENT_TYPE, "application/json")
+        .header(ACCEPT, accept.unwrap_or(HeaderValue::from_static("*/*")))
+        .body(
+            Full::new(sent)
+                .map_frame(move |frame| {
+                    // The budget comes back once the body is sent and dropped.
+                    let _ = &budget;
+                    frame
+                })
+                .boxed(),
+        )
+        .map_err(|_| not_ready())?;
+        let unreachable = |code, message: &str| {
+            tracing::warn!(
+                deployment = engine.deployment,
+                code,
+                "an engine didn't answer"
+            );
+            Refusal::new(StatusCode::BAD_GATEWAY, code, message)
+        };
+        let response =
+            match tokio::time::timeout(HEADERS_TIMEOUT, self.client.request(upstream)).await {
+                Ok(Ok(response)) => response,
+                Ok(Err(_)) => {
+                    return Err(unreachable(
+                        "engine_unreachable",
+                        "the model's engine didn't answer",
+                    ));
+                }
+                Err(_) => {
+                    return Err(unreachable(
+                        "engine_timeout",
+                        "the model's engine didn't answer in time",
+                    ));
+                }
+            };
+        let (parts, incoming) = response.into_parts();
+        if matches!(
+            parts.status,
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+        ) {
+            tracing::warn!(deployment = engine.deployment, status = %parts.status, "Lemonade refused the gateway's request");
+            return Err(Refusal::new(
+                StatusCode::BAD_GATEWAY,
+                "engine_misconfigured",
+                "the model's engine refused the gateway; an operator needs to check it",
+            ));
+        }
+        let succeeded = parts.status.is_success();
+        let streamed = parts
+            .headers
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.starts_with("text/event-stream"));
+        let mut out = if streamed {
+            let end: End = Box::new(move |whole| {
+                let _held = (admitted, running);
+                if whole
+                    && succeeded
+                    && let Err(refusal) = guard.complete()
+                {
+                    tracing::debug!(
+                        code = refusal.code,
+                        "a streamed answer ended after its request no longer passed"
+                    );
+                }
+            });
+            Response::new(Tracked::new(incoming, end, self.idle_timeout).boxed())
+        } else {
+            let answer = tokio::time::timeout(
+                self.idle_timeout,
+                Limited::new(incoming, MAX_ANSWER).collect(),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .ok_or_else(|| {
+                unreachable(
+                    "engine_answer_truncated",
+                    "the model's engine stopped before its answer was whole",
+                )
+            })?
+            .to_bytes();
+            let answer = fields::with_model(&answer, &requested).map_or(answer, Bytes::from);
+            drop((admitted, running));
+            // Nothing is sent yet, so an answer whose request no longer passes is withheld.
+            if succeeded {
+                guard.complete()?;
+            }
+            Response::new(Full::new(answer).map_err(|never| match never {}).boxed())
+        };
+        *out.status_mut() = parts.status;
+        for name in [CONTENT_TYPE, CACHE_CONTROL] {
+            if let Some(value) = parts.headers.get(&name) {
+                out.headers_mut().insert(name, value.clone());
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// An engine's streamed answer, passed through frame by frame. `end` learns, once, whether it
+/// was whole: yes at its end; no on an error, after `idle_timeout` of silence, or if the client
+/// went away first.
+struct Tracked<B> {
+    inner: B,
+    end: Option<End>,
+    idle_timeout: Duration,
+    idle: Pin<Box<Sleep>>,
+}
+
+impl<B> Tracked<B> {
+    fn new(inner: B, end: End, idle_timeout: Duration) -> Self {
+        Self {
+            inner,
+            end: Some(end),
+            idle_timeout,
+            idle: Box::pin(tokio::time::sleep(idle_timeout)),
+        }
+    }
+
+    fn finish(&mut self, whole: bool) {
+        if let Some(end) = self.end.take() {
+            end(whole);
+        }
+    }
+}
+
+impl<B> http_body::Body for Tracked<B>
+where
+    B: http_body::Body<Data = Bytes> + Unpin,
+    B::Error: Into<BoxError>,
+{
+    type Data = Bytes;
+    type Error = BoxError;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+        match Pin::new(&mut self.inner).poll_frame(cx) {
+            Poll::Ready(None) => {
+                self.finish(true);
+                Poll::Ready(None)
+            }
+            Poll::Ready(Some(Ok(frame))) => {
+                // hyper may stop polling once the body says it's at its end, so the last frame counts too.
+                if self.inner.is_end_stream() {
+                    self.finish(true);
+                } else {
+                    let deadline = Instant::now() + self.idle_timeout;
+                    self.idle.as_mut().reset(deadline);
+                }
+                Poll::Ready(Some(Ok(frame)))
+            }
+            Poll::Ready(Some(Err(error))) => {
+                self.finish(false);
+                Poll::Ready(Some(Err(error.into())))
+            }
+            Poll::Pending => {
+                if self.end.is_some() && self.idle.as_mut().poll(cx).is_ready() {
+                    self.finish(false);
+                    return Poll::Ready(Some(Err("the engine went silent".into())));
+                }
+                Poll::Pending
+            }
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.end.is_none() && self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.inner.size_hint()
+    }
+}
+
+impl<B> Drop for Tracked<B> {
+    fn drop(&mut self) {
+        self.finish(false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::io;
+    use std::sync::Mutex as StdMutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use control::crd::{
+        Checkpoint, Model, ModelDeployment, ModelDeploymentSpec, ModelSpec, ServiceRef, Session,
+        SessionSpec, User, UserSpec,
+    };
+    use control::{DEFAULT_MAX_SESSION_LIFETIME, Stores};
+    use futures::stream::{self, StreamExt};
+    use http_body_util::{Empty, StreamBody};
+    use k8s_openapi::api::core::v1::{Node, NodeCondition, NodeStatus};
+    use k8s_openapi::api::discovery::v1::{Endpoint, EndpointConditions, EndpointSlice};
+    use k8s_openapi::apimachinery::pkg::apis::meta::v1::{ObjectMeta, Time};
+    use k8s_openapi::jiff::{SignedDuration, Timestamp};
+    use kube::Resource;
+    use kube::runtime::reflector::{self, store::Writer};
+    use kube::runtime::watcher;
+    use policy::Denial;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::*;
+
+    const NAMESPACE: &str = "lemonade";
+    const KEY: &str = "l8s-test";
+    const IDLE: Duration = Duration::from_secs(60);
+    const ROOMY: u32 = 1 << 30;
+    const PARALLEL: usize = 4;
+
+    fn tracked<B>(inner: B) -> (Tracked<B>, Arc<StdMutex<Vec<bool>>>) {
+        let ends = Arc::new(StdMutex::new(Vec::new()));
+        let seen = Arc::clone(&ends);
+        let body = Tracked::new(
+            inner,
+            Box::new(move |whole| seen.lock().unwrap().push(whole)),
+            IDLE,
+        );
+        (body, ends)
+    }
+
+    /// What a log writer has written so far.
+    #[derive(Clone, Default)]
+    struct Captured(Arc<StdMutex<Vec<u8>>>);
+
+    impl io::Write for Captured {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn meta(name: &str) -> ObjectMeta {
+        ObjectMeta {
+            name: Some(name.to_owned()),
+            namespace: Some(NAMESPACE.to_owned()),
+            uid: Some(format!("uid-{name}")),
+            creation_timestamp: Some(Time(Timestamp::now())),
+            ..ObjectMeta::default()
+        }
+    }
+
+    fn put<K: Resource<DynamicType = ()> + Clone>(writer: &mut Writer<K>, object: K) {
+        writer.apply_watcher_event(&watcher::Event::Apply(object));
+    }
+
+    /// Control with caches as its watches fill them: ana, cleared for finance, holds a finance
+    /// session under `KEY`, and engine-finance serves model Qwen3-0.6B to finance, ready behind
+    /// Service lemonade-lemonade on node-a.
+    fn control() -> (Control, Writer<Session>) {
+        let (users, mut users_writer) = reflector::store();
+        let (sessions, mut sessions_writer) = reflector::store();
+        let (models, mut models_writer) = reflector::store();
+        let (deployments, mut deployments_writer) = reflector::store();
+        let (nodes, mut nodes_writer) = reflector::store();
+        let (endpoint_slices, mut endpoint_slices_writer) = reflector::store();
+        let client =
+            kube::Client::try_from(kube::Config::new("http://127.0.0.1:1".parse().unwrap()))
+                .unwrap();
+        let control = Control::new(
+            Stores {
+                users,
+                sessions,
+                models,
+                deployments,
+                nodes,
+                endpoint_slices,
+            },
+            kube::Api::namespaced(client, NAMESPACE),
+            NAMESPACE,
+            DEFAULT_MAX_SESSION_LIFETIME,
+        );
+        let (user, session, model, deployment, node, slice) = objects();
+        put(&mut sessions_writer, session);
+        put(&mut users_writer, user);
+        put(&mut models_writer, model);
+        put(&mut deployments_writer, deployment);
+        put(&mut nodes_writer, node);
+        put(&mut endpoint_slices_writer, slice);
+        control.observe::<User>(&Ok(watcher::Event::InitDone));
+        control.observe::<Session>(&Ok(watcher::Event::InitDone));
+        control.observe::<Model>(&Ok(watcher::Event::InitDone));
+        control.observe::<ModelDeployment>(&Ok(watcher::Event::InitDone));
+        control.observe::<Node>(&Ok(watcher::Event::InitDone));
+        control.observe::<EndpointSlice>(&Ok(watcher::Event::InitDone));
+        (control, sessions_writer)
+    }
+
+    fn objects() -> (User, Session, Model, ModelDeployment, Node, EndpointSlice) {
+        let ana = User {
+            metadata: meta("ana"),
+            spec: UserSpec {
+                clearance: vec!["finance".to_owned()],
+            },
+        };
+        let session = Session {
+            metadata: ObjectMeta {
+                owner_references: ana.owner_ref(&()).map(|owner| vec![owner]),
+                ..meta(&String::from(KeyHash::of(KEY)))
+            },
+            spec: SessionSpec {
+                label: vec!["finance".to_owned()],
+                expires_at: Time(Timestamp::now() + SignedDuration::from_hours(1)),
+            },
+        };
+        let model = Model {
+            metadata: meta("qwen3"),
+            spec: ModelSpec {
+                name: "Qwen3-0.6B".to_owned(),
+                recipe: "llamacpp".to_owned(),
+                recipe_options: None,
+                labels: Vec::new(),
+                source: "huggingface".to_owned(),
+                checkpoints: BTreeMap::from([(
+                    "main".to_owned(),
+                    Checkpoint {
+                        checkpoint: "unsloth/Qwen3-0.6B-GGUF:Q4_0".to_owned(),
+                        files: BTreeMap::from([(
+                            "Qwen3-0.6B-Q4_0.gguf".to_owned(),
+                            "ab".repeat(32),
+                        )]),
+                    },
+                )]),
+                approved_for: vec!["finance".to_owned()],
+            },
+        };
+        let deployment = ModelDeployment {
+            metadata: meta("engine-finance"),
+            spec: ModelDeploymentSpec {
+                node: "node-a".to_owned(),
+                model: "qwen3".to_owned(),
+                trusted_for: vec!["finance".to_owned()],
+                engine_service: Some(ServiceRef {
+                    name: "lemonade-lemonade".to_owned(),
+                }),
+            },
+            status: None,
+        };
+        let node = Node {
+            metadata: ObjectMeta {
+                name: Some("node-a".to_owned()),
+                uid: Some("uid-node-a".to_owned()),
+                ..ObjectMeta::default()
+            },
+            status: Some(NodeStatus {
+                conditions: Some(vec![NodeCondition {
+                    type_: "Ready".to_owned(),
+                    status: "True".to_owned(),
+                    ..NodeCondition::default()
+                }]),
+                ..NodeStatus::default()
+            }),
+            ..Node::default()
+        };
+        let slice = EndpointSlice {
+            metadata: ObjectMeta {
+                labels: Some(BTreeMap::from([(
+                    "kubernetes.io/service-name".to_owned(),
+                    "lemonade-lemonade".to_owned(),
+                )])),
+                ..meta("lemonade-lemonade-abcde")
+            },
+            address_type: "IPv4".to_owned(),
+            endpoints: Some(vec![Endpoint {
+                addresses: vec!["10.42.0.17".to_owned()],
+                conditions: Some(EndpointConditions {
+                    ready: Some(true),
+                    ..EndpointConditions::default()
+                }),
+                node_name: Some("node-a".to_owned()),
+                ..Endpoint::default()
+            }]),
+            ports: None,
+        };
+        (ana, session, model, deployment, node, slice)
+    }
+
+    #[tokio::test]
+    async fn a_request_whose_client_leaves_before_the_engine_answers_is_ended() {
+        let (control, _sessions) = control();
+        let engine = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = engine.local_addr().unwrap();
+        let gateway = Arc::new(Gateway::new(
+            control.clone(),
+            "lemonade-key".to_owned(),
+            Box::new(move |_| format!("http://{address}")),
+            ROOMY,
+            IDLE,
+            PARALLEL,
+        ));
+        let request = Request::post("/v1/chat/completions")
+            .header(AUTHORIZATION, format!("Bearer {KEY}"))
+            .body(Full::new(Bytes::from_static(
+                br#"{"model": "Qwen3-0.6B", "messages": []}"#,
+            )))
+            .unwrap();
+        let call = tokio::spawn(gateway.handle(request));
+        let (_silent, _) = engine.accept().await.unwrap();
+        call.abort();
+        assert!(call.await.unwrap_err().is_cancelled());
+        assert_eq!(
+            control
+                .fail_request(&KeyHash::of(KEY), 0)
+                .unwrap_err()
+                .denial,
+            Some(Denial::UnknownRequest)
+        );
+    }
+
+    #[tokio::test]
+    async fn an_answer_whose_request_no_longer_passes_at_its_end_is_withheld() {
+        let (control, mut sessions) = control();
+        let engine = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = engine.local_addr().unwrap();
+        let gateway = Arc::new(Gateway::new(
+            control,
+            "lemonade-key".to_owned(),
+            Box::new(move |_| format!("http://{address}")),
+            ROOMY,
+            IDLE,
+            PARALLEL,
+        ));
+        let request = Request::post("/v1/chat/completions")
+            .header(AUTHORIZATION, format!("Bearer {KEY}"))
+            .body(Full::new(Bytes::from_static(
+                br#"{"model": "Qwen3-0.6B", "messages": []}"#,
+            )))
+            .unwrap();
+        let call = tokio::spawn(gateway.handle(request));
+        let (mut socket, _) = engine.accept().await.unwrap();
+        let mut received = [0u8; 4096];
+        assert!(socket.read(&mut received).await.unwrap() > 0);
+        sessions.apply_watcher_event(&watcher::Event::Delete(objects().1));
+        let answer =
+            r#"{"model": "user.engine-finance", "choices": [{"message": {"content": "42"}}]}"#;
+        socket
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{answer}",
+                    answer.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let response = call.await.unwrap().unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert!(!String::from_utf8_lossy(&body).contains("42"), "{body:?}");
+    }
+
+    #[tokio::test]
+    async fn every_answer_carries_the_label_once_the_session_is_known_and_none_before() {
+        let gateway = Arc::new(Gateway::new(
+            control().0,
+            "lemonade-key".to_owned(),
+            Box::new(|_| String::new()),
+            ROOMY,
+            IDLE,
+            PARALLEL,
+        ));
+        let call = |path: &str, key: &str, body: &'static str| {
+            Request::post(path)
+                .header(AUTHORIZATION, format!("Bearer {key}"))
+                .body(Full::new(Bytes::from_static(body.as_bytes())))
+                .unwrap()
+        };
+        let refused = gateway
+            .clone()
+            .handle(call("/v1/chat/completions", KEY, "not json"))
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+        let value: Value =
+            serde_json::from_str(refused.headers()[label::HEADER].to_str().unwrap()).unwrap();
+        assert_eq!(
+            value,
+            json!({"version": 1, "confidentiality": ["finance"], "integrity": "untrusted"})
+        );
+        for (path, key) in [
+            ("/v1/chat/completions", "l8s-unknown"),
+            ("/api/v1/pull", KEY),
+        ] {
+            let response = gateway.clone().handle(call(path, key, "{}")).await.unwrap();
+            assert!(!response.status().is_success(), "{path}");
+            assert!(response.headers().get(label::HEADER).is_none(), "{path}");
+        }
+        let unknown = gateway
+            .clone()
+            .handle(call("/v1/chat/completions", "l8s-unknown", "{}"))
+            .await
+            .unwrap();
+        assert_eq!(unknown.headers()[CONNECTION], "close");
+    }
+
+    #[tokio::test]
+    async fn an_unknown_key_is_refused_before_its_body_is_read() {
+        let gateway = Arc::new(Gateway::new(
+            control().0,
+            "lemonade-key".to_owned(),
+            Box::new(|_| String::new()),
+            ROOMY,
+            IDLE,
+            PARALLEL,
+        ));
+        let never_ends = StreamBody::new(stream::pending::<Result<Frame<Bytes>, Infallible>>());
+        let request = Request::post("/v1/chat/completions")
+            .header(AUTHORIZATION, "Bearer l8s-unknown")
+            .body(never_ends)
+            .unwrap();
+        let response = tokio::time::timeout(Duration::from_secs(5), gateway.handle(request))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap()["error"]["code"],
+            "invalid_api_key"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_body_waits_for_room_in_the_byte_budget_before_it_is_read() {
+        // A body takes twice its length, as read and as sent: 64 bytes fill 128.
+        let gateway = Arc::new(Gateway::new(
+            control().0,
+            "lemonade-key".to_owned(),
+            Box::new(|_| String::new()),
+            128,
+            IDLE,
+            PARALLEL,
+        ));
+        let request = |length: usize, polled: Arc<AtomicBool>| {
+            let body = StreamBody::new(stream::poll_fn(move |_| {
+                polled.store(true, Ordering::SeqCst);
+                Poll::<Option<Result<Frame<Bytes>, Infallible>>>::Pending
+            }));
+            Request::post("/v1/chat/completions")
+                .header(AUTHORIZATION, format!("Bearer {KEY}"))
+                .header(CONTENT_LENGTH, length)
+                .body(body)
+                .unwrap()
+        };
+        let (first, second) = (Arc::default(), Arc::<AtomicBool>::default());
+        let filling = tokio::spawn(gateway.clone().handle(request(64, Arc::clone(&first))));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert!(first.load(Ordering::SeqCst));
+        let waiting = tokio::spawn(gateway.clone().handle(request(10, Arc::clone(&second))));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(!second.load(Ordering::SeqCst));
+        filling.abort();
+        assert!(filling.await.unwrap_err().is_cancelled());
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert!(second.load(Ordering::SeqCst));
+        waiting.abort();
+    }
+
+    #[test]
+    fn a_request_still_open_when_the_runtime_stops_is_audited_before_the_log_closes() {
+        let captured = Captured::default();
+        let (writer, flush) = tracing_appender::non_blocking::NonBlockingBuilder::default()
+            .lossy(false)
+            .finish(captured.clone());
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_writer(writer)
+            .finish();
+        // With one dispatcher alive, tracing caches each callsite's interest from whichever thread
+        // hits it first, as other tests' threads do with none; a second keeps interest per event.
+        let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+        let _logging = tracing::subscriber::set_default(subscriber);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (control, _sessions) = runtime.block_on(async { control() });
+        let opened = control
+            .open_request(&KeyHash::of(KEY), Some(&Name::new("Qwen3-0.6B").unwrap()))
+            .unwrap();
+        let guard = Opened {
+            control: control.clone(),
+            key: KeyHash::of(KEY),
+            request: opened.request,
+            open: true,
+        };
+        crate::run_to_end(runtime, flush, async move {
+            tokio::spawn(async move {
+                let _held = guard;
+                std::future::pending::<()>().await;
+            });
+        });
+        let logged = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+        assert!(logged.contains("request_failed"), "{logged}");
+    }
+
+    #[tokio::test]
+    async fn an_answer_is_whole_at_its_last_frame_though_nothing_polls_past_it() {
+        let (mut body, ends) = tracked(Full::new(Bytes::from_static(b"data: {}\n\n")));
+        assert!(matches!(body.frame().await, Some(Ok(_))));
+        assert_eq!(*ends.lock().unwrap(), [true]);
+        assert!(body.frame().await.is_none());
+        drop(body);
+        assert_eq!(*ends.lock().unwrap(), [true]);
+    }
+
+    #[tokio::test]
+    async fn an_empty_answer_is_whole() {
+        let (mut body, ends) = tracked(Empty::<Bytes>::new());
+        assert!(!http_body::Body::is_end_stream(&body));
+        assert!(body.frame().await.is_none());
+        assert_eq!(*ends.lock().unwrap(), [true]);
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_ends_without_saying_so_ahead_is_whole_at_its_end() {
+        let frames = stream::iter(
+            [b"data: 1\n\n", b"data: 2\n\n"]
+                .map(|text| Ok::<_, Infallible>(Frame::data(Bytes::from_static(text)))),
+        );
+        let (mut body, ends) = tracked(StreamBody::new(frames));
+        assert!(matches!(body.frame().await, Some(Ok(_))));
+        assert!(matches!(body.frame().await, Some(Ok(_))));
+        assert!(ends.lock().unwrap().is_empty());
+        assert!(body.frame().await.is_none());
+        assert_eq!(*ends.lock().unwrap(), [true]);
+    }
+
+    #[tokio::test]
+    async fn an_answer_the_client_leaves_before_its_end_is_not_whole() {
+        let first = Ok::<_, Infallible>(Frame::data(Bytes::from_static(b"data: 1\n\n")));
+        let frames = stream::iter([first]).chain(stream::pending());
+        let (mut body, ends) = tracked(StreamBody::new(frames));
+        assert!(matches!(body.frame().await, Some(Ok(_))));
+        assert!(ends.lock().unwrap().is_empty());
+        drop(body);
+        assert_eq!(*ends.lock().unwrap(), [false]);
+    }
+
+    #[tokio::test]
+    async fn an_answer_cut_by_an_error_is_not_whole() {
+        let frames = stream::iter([Err::<Frame<Bytes>, BoxError>("connection reset".into())]);
+        let (mut body, ends) = tracked(StreamBody::new(frames));
+        assert!(matches!(body.frame().await, Some(Err(_))));
+        drop(body);
+        assert_eq!(*ends.lock().unwrap(), [false]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_engine_silent_for_the_idle_timeout_ends_its_answer_as_not_whole() {
+        let first = Ok::<_, Infallible>(Frame::data(Bytes::from_static(b": ping\n\n")));
+        let frames = stream::iter([first]).chain(stream::pending());
+        let (mut body, ends) = tracked(StreamBody::new(frames));
+        assert!(matches!(body.frame().await, Some(Ok(_))));
+        let started = Instant::now();
+        assert!(matches!(body.frame().await, Some(Err(_))));
+        assert_eq!(started.elapsed(), IDLE);
+        assert_eq!(*ends.lock().unwrap(), [false]);
+    }
+}

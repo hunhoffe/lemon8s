@@ -3,6 +3,7 @@
 import dataclasses
 import json
 import os
+import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -11,45 +12,78 @@ import pytest
 
 
 class Lemonade:
-    """Lemonade's API, as a client of the install reaches it."""
+    """Lemonade's API as a client of the install reaches it: straight, or through the gateway."""
 
-    def __init__(self, base_url: str, key: str) -> None:
+    def __init__(self, base_url: str, key: str, ca: str | None = None) -> None:
         self.base_url = base_url.rstrip("/") + "/"
         self.key = key
+        self.context = ssl.create_default_context(cafile=ca) if ca else None
+
+    def request(
+        self,
+        path: str,
+        body: dict | None = None,
+        *,
+        key: str | None = None,
+        authorized: bool = True,
+        method: str | None = None,
+    ) -> urllib.request.Request:
+        """Builds one request.
+
+        Args:
+            path: Relative to the base URL, such as `health`, or from the server's
+                root, such as `/internal/config`.
+            body: The JSON body of a POST, or `None` for a GET.
+            key: The API key to send instead of the install's.
+            authorized: Whether to send a key.
+            method: The method, if not GET or POST.
+
+        Returns:
+            The request, for `urlopen` with this client's TLS context.
+        """
+        headers = {"Content-Type": "application/json"}
+        if authorized:
+            headers["Authorization"] = f"Bearer {key or self.key}"
+        return urllib.request.Request(
+            urllib.parse.urljoin(self.base_url, path),
+            data=None if body is None else json.dumps(body).encode(),
+            headers=headers,
+            method=method,
+        )
 
     def call(
         self,
         path: str,
         body: dict | None = None,
         *,
+        key: str | None = None,
         authorized: bool = True,
+        method: str | None = None,
         timeout: float = 60,
-    ) -> tuple[int, dict]:
+    ) -> tuple[int, dict, dict]:
         """Sends one request and decodes its JSON answer.
 
         Args:
-            path: Relative to the base URL, such as `health`, or from the server's
-                root, such as `/internal/config`.
-            body: The JSON body of a POST, or `None` for a GET.
-            authorized: Whether to send the API key.
+            path: As `request` takes it.
+            body: As `request` takes it.
+            key: As `request` takes it.
+            authorized: As `request` takes it.
+            method: As `request` takes it.
             timeout: Seconds to wait for the answer.
 
         Returns:
-            The HTTP status and the decoded body.
+            The HTTP status, the decoded body, and the response headers.
         """
-        headers = {"Content-Type": "application/json"}
-        if authorized:
-            headers["Authorization"] = f"Bearer {self.key}"
-        request = urllib.request.Request(
-            urllib.parse.urljoin(self.base_url, path),
-            data=None if body is None else json.dumps(body).encode(),
-            headers=headers,
+        request = self.request(
+            path, body, key=key, authorized=authorized, method=method
         )
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                return response.status, json.load(response)
+            with urllib.request.urlopen(
+                request, timeout=timeout, context=self.context
+            ) as response:
+                return response.status, json.load(response), dict(response.headers)
         except urllib.error.HTTPError as error:
-            return error.code, json.loads(error.read() or b"{}")
+            return error.code, json.loads(error.read() or b"{}"), dict(error.headers)
 
     def gpu_gb_used(self) -> float | None:
         """Sums the memory in use on every GPU Lemonade sees.
@@ -60,7 +94,7 @@ class Lemonade:
         Raises:
             AssertionError: Lemonade sees a GPU but doesn't report its memory.
         """
-        status, stats = self.call("system-stats")
+        status, stats, _ = self.call("system-stats")
         assert status == 200, stats
         used = [gpu["memory_used_gb"] for gpu in stats["gpus"]]
         assert None not in used, f"GPU memory not reported: {stats}"
@@ -81,6 +115,10 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     )
     parser.addoption(
         "--model", default="Qwen3-0.6B-GGUF", help="a model in Lemonade's registry"
+    )
+    parser.addoption(
+        "--gateway",
+        help="the gateway's URL, such as https://localhost:13308, to test it too",
     )
 
 
@@ -106,18 +144,18 @@ def lemonade() -> Lemonade:
 @pytest.fixture(scope="session")
 def loaded_model(pytestconfig: pytest.Config, lemonade: Lemonade) -> LoadedModel:
     name = pytestconfig.getoption("--model")
-    status, body = lemonade.call("unload", {})
+    status, body, _ = lemonade.call("unload", {})
     assert status == 200, body
     before = lemonade.gpu_gb_used()
     # Without do_not_upgrade, a pull can move a declared model past its pins.
-    status, body = lemonade.call(
+    status, body, _ = lemonade.call(
         "pull", {"model_name": name, "do_not_upgrade": True}, timeout=1800
     )
     assert status == 200 and body.get("status") == "success", body
-    status, body = lemonade.call("load", {"model_name": name}, timeout=1800)
+    status, body, _ = lemonade.call("load", {"model_name": name}, timeout=1800)
     assert status == 200, body
     after = lemonade.gpu_gb_used()
-    status, health = lemonade.call("health")
+    status, health, _ = lemonade.call("health")
     assert status == 200, health
     entries = [m for m in health["all_models_loaded"] if m["model_name"] == name]
     assert entries, f"health doesn't list {name} as loaded: {health}"

@@ -10,7 +10,7 @@ use common::{
     deployment, endpoint_slice, key_hash, model, name, node, put, remove, session, user,
     user_with_uid,
 };
-use control::crd::{Session, User};
+use control::crd::{ServiceRef, Session, User};
 use control::{Control, DEFAULT_MAX_SESSION_LIFETIME, ErrorCode, STALE_AFTER};
 use k8s_openapi::api::discovery::v1::EndpointSlice;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
@@ -479,15 +479,46 @@ async fn an_engine_takes_work_only_with_a_ready_endpoint_on_its_own_node() {
         &mut world.endpoint_slices,
         endpoint_slice(DEPLOYMENT, NODE, true),
     );
-    let candidates: Vec<String> = world
+    let candidates: Vec<(String, String)> = world
         .control
         .open_request(&key_hash("key-a"), None)
         .unwrap()
         .candidates
         .into_iter()
-        .map(|c| c.deployment)
+        .map(|c| (c.deployment, c.engine_service))
         .collect();
-    assert_eq!(candidates, [DEPLOYMENT]);
+    assert_eq!(candidates, [(DEPLOYMENT.to_owned(), DEPLOYMENT.to_owned())]);
+}
+
+#[tokio::test]
+async fn dispatch_returns_the_engine_service_it_authorized_not_the_one_seen_at_opening() {
+    let mut world = World::new();
+    let opened = world
+        .control
+        .open_request(&key_hash("key-a"), Some(&name(MODEL)))
+        .unwrap();
+    let seen = opened
+        .candidates
+        .iter()
+        .find(|c| c.deployment == DEPLOYMENT);
+    assert_eq!(seen.unwrap().engine_service, DEPLOYMENT);
+
+    let mut moved = deployment(DEPLOYMENT, NODE, &["finance"]);
+    moved.metadata.uid = Some("uid-engine-test-again".to_owned());
+    moved.spec.engine_service = Some(ServiceRef {
+        name: "engine-moved".to_owned(),
+    });
+    put(&mut world.deployments, moved);
+    put(
+        &mut world.endpoint_slices,
+        endpoint_slice("engine-moved", NODE, true),
+    );
+
+    let authorized = world
+        .control
+        .dispatch(&key_hash("key-a"), opened.request, &name(DEPLOYMENT))
+        .unwrap();
+    assert_eq!(authorized.engine_service, "engine-moved");
 }
 
 #[tokio::test]
@@ -694,8 +725,22 @@ async fn listing_models_reads_eligibility() {
     let finance = world.control.list_models(&key_hash("key-a")).unwrap();
     let legal = world.control.list_models(&key_hash("key-l")).unwrap();
 
-    assert_eq!(finance.models, [MODEL]);
-    assert_eq!(legal.models, ["Other-GGUF"]);
+    assert_eq!(
+        finance
+            .models
+            .iter()
+            .map(|m| m.name.as_str())
+            .collect::<Vec<_>>(),
+        [MODEL]
+    );
+    assert_eq!(
+        legal
+            .models
+            .iter()
+            .map(|m| m.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Other-GGUF"]
+    );
     assert_eq!(legal.session, "session-key-l");
     assert_eq!(
         (world.control.users(), world.control.sessions()),
