@@ -5,6 +5,9 @@ inputs:
   upgrade-from:
     description: Install this chart first, download a model, then upgrade to this commit's chart as the playbook does.
     default: ""
+  image:
+    description: Lemonade's image, in place of the chart's.
+    default: ""
 
 runs:
   using: composite
@@ -21,14 +24,17 @@ runs:
       shell: bash
       env:
         CHART: ${{ inputs.upgrade-from || 'deploy/chart/lemon8s' }}
+        IMAGE: ${{ inputs.image }}
         UPGRADE_FROM: ${{ inputs.upgrade-from }}
       run: |
         kubectl create namespace lemonade
         kubectl label namespace lemonade pod-security.kubernetes.io/enforce=restricted
         models=(-f tests/e2e/models.yaml)
         [ -z "$UPGRADE_FROM" ] || models=()
+        image=()
+        [ -z "$IMAGE" ] || image=(--set "image=$IMAGE")
         # A fixed context keeps memory use the same everywhere: Lemonade's auto-tune reads /proc/meminfo, which ignores a container's memory limit.
-        helm install lemonade "$CHART" --namespace lemonade --set devices=null --set backend=cpu --set settings.ctx_size=8192 "${models[@]}"
+        helm install lemonade "$CHART" --namespace lemonade --set devices=null --set backend=cpu --set settings.ctx_size=8192 "${models[@]}" "${image[@]}"
         kubectl -n lemonade rollout status deploy/lemonade --timeout=15m
 
     - name: Download a model, then upgrade to this commit's chart with the playbook's CPU-only command and the test model declared, which keeps the model and the keys

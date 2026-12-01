@@ -1,0 +1,19 @@
+# Mesa's Vulkan drivers and layers for GPUs other than AMD's, which Lemonade never loads.
+path-exclude=/usr/lib/*/libvulkan_asahi.so
+path-exclude=/usr/lib/*/libvulkan_gfxstream.so
+path-exclude=/usr/lib/*/libvulkan_intel.so
+path-exclude=/usr/lib/*/libvulkan_intel_hasvk.so
+path-exclude=/usr/lib/*/libvulkan_lvp.so
+path-exclude=/usr/lib/*/libvulkan_nouveau.so
+path-exclude=/usr/lib/*/libvulkan_virtio.so
+path-exclude=/usr/lib/*/libVkLayer_INTEL_nullhw.so
+path-exclude=/usr/lib/*/libVkLayer_MESA_overlay.so
+path-exclude=/usr/bin/mesa-overlay-control.py
+path-exclude=/usr/share/vulkan/icd.d/*
+path-include=/usr/share/vulkan/icd.d/radeon_icd.json
+path-exclude=/usr/share/vulkan/explicit_layer.d/*
+
+path-exclude=/usr/share/bug/*
+path-exclude=/usr/share/info/*
+path-exclude=/usr/share/lintian/*
+path-exclude=/usr/share/locale/*
