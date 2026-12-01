@@ -157,10 +157,14 @@ jobs:
         run: cargo fmt --all --check
 
       - name: Lints
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: |
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo clippy -p control --all-targets --features shuttle --locked -- -D warnings
 
       - name: Tests
-        run: cargo test --workspace --locked
+        run: |
+          cargo test --workspace --locked
+          cargo test -p control --features shuttle --lib --locked
 
       - name: Kind
         timeout-minutes: 10

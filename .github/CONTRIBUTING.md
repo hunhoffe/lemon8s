@@ -47,7 +47,7 @@ python3 -m venv .venv
 .venv/bin/pytest tests --backend vulkan
 ```
 
-The Rust crates in [`crates`](../crates) build with the toolchain that [rust-toolchain.toml](../crates/rust-toolchain.toml) pins. To check them with nothing installed and nothing written to your home directory, run them in Rust's image, with its caches in `/tmp/lemon8s-cargo`, and run control's API-server tests against a throwaway [kind](https://kind.sigs.k8s.io) cluster on the Kubernetes CI uses. Those tests apply the custom resource definitions, the RBAC in [rbac.json](../crates/control/tests/rbac.json), and the admission policy in [admission.json](../crates/control/tests/admission.json) themselves:
+The Rust crates in [`crates`](../crates) build with the toolchain that [rust-toolchain.toml](../crates/rust-toolchain.toml) pins. With its `shuttle` feature, control's requests also run under thousands of thread schedules from [shuttle](https://github.com/awslabs/shuttle); when one fails, shuttle prints it for `shuttle::replay` to run again. To check them with nothing installed and nothing written to your home directory, run them in Rust's image, with its caches in `/tmp/lemon8s-cargo`, and run control's API-server tests against a throwaway [kind](https://kind.sigs.k8s.io) cluster on the Kubernetes CI uses. Those tests apply the custom resource definitions, the RBAC in [rbac.json](../crates/control/tests/rbac.json), and the admission policy in [admission.json](../crates/control/tests/admission.json) themselves:
 
 ```bash
 mkdir -p /tmp/lemon8s-cargo
@@ -57,6 +57,7 @@ rust() {
     docker.io/library/rust:1.100.0-slim-trixie@sha256:6f14b2b4b278ec0d50aa1d69541c304ce0f95e0f6268487aa9924af1c2e9aebe "$@"
 }
 rust sh -c 'cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked'
+rust sh -c 'cargo clippy -p control --all-targets --features shuttle --locked -- -D warnings && cargo test -p control --features shuttle --lib --locked'
 kind create cluster --name lemon8s-test --kubeconfig /tmp/lemon8s-cargo/kubeconfig \
   --image kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0
 rust cargo test --locked --test kube -- --ignored

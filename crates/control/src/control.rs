@@ -9,13 +9,13 @@ use kube::api::{Api, DeleteParams, Preconditions};
 use kube::runtime::reflector::{ObjectRef, Store};
 use kube::runtime::watcher;
 use kube::{Resource, ResourceExt};
-use parking_lot::Mutex;
 use policy::{Denial, Label};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::call::{Candidate, Cut, ErrorCode, ErrorReply, ModelList, RequestOpened};
 use crate::crd::{Model, ModelDeployment, Session, User};
+use crate::sync::Mutex;
 use crate::watch::api_failure;
 use crate::wire::{KeyHash, Name};
 
@@ -164,7 +164,9 @@ impl Control {
     }
 
     /// Changes whenever something might end an open request: a change in Kubernetes, a session's
-    /// expiry, or a watch failing for `STALE_AFTER`. On each change, the gateway calls `recheck`.
+    /// expiry, or a watch failing for `STALE_AFTER`. On each change, the gateway marks it seen, as
+    /// `changed()` does, and then calls `recheck`. Marking it after would lose a change made
+    /// during the recheck, and its cut.
     pub fn changes(&self) -> watch::Receiver<u64> {
         self.inner.cuts.subscribe()
     }
@@ -967,7 +969,7 @@ impl<'a> Audit<'a> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "shuttle")))]
 mod tests {
     use std::sync::Arc;
     use std::time::Duration;
@@ -1255,3 +1257,6 @@ mod tests {
         ));
     }
 }
+
+#[cfg(all(test, feature = "shuttle"))]
+mod schedules;

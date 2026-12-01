@@ -19,7 +19,6 @@ use kube::runtime::controller::{self, Action, Controller};
 use kube::runtime::reflector::{self, store::Writer};
 use kube::runtime::{WatchStreamExt, watcher};
 use kube::{Api, Client, Config, Resource, ResourceExt};
-use parking_lot::Mutex;
 use serde::de::DeserializeOwned;
 use serde_json::json;
 use tokio::sync::watch;
@@ -28,6 +27,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::control::{CONDITION_TYPES, Control, Stores};
 use crate::crd::{Model, ModelDeployment, Session, User};
+use crate::sync::Mutex;
 
 const FIELD_MANAGER: &str = "lemon8s-control";
 /// The `EndpointSlices` the `EndpointSlice` controller keeps for engine Services.
@@ -405,7 +405,7 @@ fn error_policy(
     Action::requeue(retry.min(MAX_RETRY))
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "shuttle")))]
 mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};

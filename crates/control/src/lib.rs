@@ -23,3 +23,10 @@ mod wire;
 pub use call::{Candidate, Cut, ErrorCode, ErrorReply, ModelList, RequestOpened};
 pub use control::{Control, DEFAULT_MAX_SESSION_LIFETIME, STALE_AFTER, Stores};
 pub use wire::{KeyHash, Name, WireError};
+
+mod sync {
+    #[cfg(not(all(test, feature = "shuttle")))]
+    pub use parking_lot::Mutex;
+    #[cfg(all(test, feature = "shuttle"))]
+    pub use shuttle_parking_lot::Mutex;
+}
