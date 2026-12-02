@@ -1,6 +1,6 @@
 # Proposal: shared tools, through the gateway's `/mcp`
 
-Status: discussed in [issue 53](https://github.com/lemonade-sdk/lemonnetes/issues/53). The first of four parts is built, and [design.md](../design.md#tools) describes it; the other three are planned, on the [roadmap](../../ROADMAP.md#tools-beyond-the-code-runner).
+Status: discussed in [issue 53](https://github.com/lemonade-sdk/lemonnetes/issues/53). The first and third of four parts are built, and [design.md](../design.md#tools) describes them; the other two are planned, on the [roadmap](../../ROADMAP.md#tools-beyond-the-code-runner).
 
 ## The problem
 
@@ -14,7 +14,7 @@ flowchart LR
   gateway -->|"l8s-tags"| agw["agentgateway: allows each tool by the tags"]
   agw --> runner["Code runner"] --> sandbox["A sandbox per call"]
   agw --> perlabel["A tool server per label (part 2)"]
-  agw --> search["Web search (part 3)"]
+  agw --> fetch["Docs fetcher (part 3)"]
   control["Control"] -->|"writes its configuration from the Tools"| agw
 ```
 
@@ -55,7 +55,7 @@ A Session gains an optional agent name and tool list, never wider than the perso
 
 1. **The core (built):** the Tool resource, control's rule and configuration, the gateway's `/mcp`, agentgateway, and the code runner, per call, with CI on the CPU.
 2. **Per-label instances,** with team documents search.
-3. **Web search** through a self-hosted SearXNG, public only, with untrusted results and approval when an agent calls it.
+3. **An internet tool (built):** a docs fetcher for the sites an operator lists, public only, with untrusted results, behind an egress proxy that connects only to those sites; its approval rule becomes `agent` with part 4. Web search, through a self-hosted SearXNG or a search API, stays an option.
 4. **Approvals and agents' keys:** the gateway's hold, `l8s approvals`, MCP elicitation, and the caller's kind.
 
 ## Open

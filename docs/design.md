@@ -21,7 +21,7 @@ With the first release, a team can:
 - give each person a key of their own at one label, which an operator can revoke;
 - reach it over HTTPS from any client that speaks OpenAI's chat completions or Responses API, or Anthropic's Messages API, such as curl, the OpenAI SDKs, Open WebUI, Goose, Continue's chat, and Claude Code;
 - host any agent that runs from a container image, in a browser workspace per person, with the gateway as the agent's only path to a model;
-- give keys shared tools over MCP, starting with a code runner that runs each call in a sandbox of its own.
+- give keys shared tools over MCP: a code runner that runs each call in a sandbox of its own, and, for public work, a docs fetcher that reaches only the sites an operator lists.
 
 Four rules shape the design:
 
@@ -286,7 +286,7 @@ The gateway writes one content-free JSON line per decision to stdout, with OpenT
 
 ## Tools
 
-Keys reach shared tools through the gateway's `/mcp`, in MCP's streamable HTTP, from chat apps such as Open WebUI and from agents such as Claude Code. The gateway checks the key and sets the session's tags; agentgateway, an existing MCP proxy, sends each call to its tool's server only if the tool is approved for every one of those tags. The code runner is the first tool. This is the first of four parts that the [tools proposal](proposals/tools.md) describes; per-label tool servers, web search, and approvals follow.
+Keys reach shared tools through the gateway's `/mcp`, in MCP's streamable HTTP, from chat apps such as Open WebUI and from agents such as Claude Code. The gateway checks the key and sets the session's tags; agentgateway, an existing MCP proxy, sends each call to its tool's server only if the tool is approved for every one of those tags. The code runner and the docs fetcher are the first tools. They're the first and third of four parts that the [tools proposal](proposals/tools.md) describes; per-label tool servers and approvals follow.
 
 ```mermaid
 flowchart LR
@@ -294,6 +294,9 @@ flowchart LR
   gateway -->|"l8s-tags, from the key's Session"| agw["agentgateway"]
   agw --> runner["Code runner"]
   runner -->|"claims, runs in, deletes"| sandbox["A sandbox per call: no network, no token"]
+  agw --> fetch["Docs fetcher, public sessions only"]
+  fetch -->|"CONNECT"| proxy["Egress proxy: listed hosts, port 443"]
+  proxy --> internet["The internet"]
   control["Control, in the gateway"] -->|"its configuration, from the Tools"| agw
 ```
 
@@ -340,6 +343,22 @@ The pool keeps `tools.codeRunner.warmSandboxes` sandboxes waiting, 1 by default,
 Sandboxes run in a namespace of their own, `<namespace>-sandboxes`, under restricted Pod Security, denying all traffic, with a pod quota, so the runner's right to exec reaches only them. Each is a pod with no service-account token, no service links, a read-only root, a 64 MiB `/tmp`, CPU and memory limits, and no grace period, labeled `l8s.io/caller-kind` with the caller's kind from the gateway; agent-sandbox takes that label once its controller allows the `l8s.io` domain. agent-sandbox's own NetworkPolicy lets sandboxes reach the internet, so the template sets it to deny everything. A network plugin may apply NetworkPolicy to a new pod only after its network is up: in kind, a new sandbox's first connections reached the internet and the API server before its policy applied, while an older pod in the same namespace was blocked. So a sandbox's readiness check, run once a second, passes only once the sandbox reaches neither cluster DNS, a pod, nor the internet, and the runner runs a program only in a ready sandbox. The API server is no canary: some network plugins always admit a pod's traffic to its node, where the API server may run, and in kind it was refused about a second before the others. A cluster admin installs agent-sandbox first, from its release's manifest; the chart doesn't bundle it, since Helm never upgrades a dependency's CRDs.
 
 The sandbox is a container, not a VM, so it shares the host's kernel, a risk [security.md](security.md) states. `tools.codeRunner.sandbox.runtimeClassName` runs it under a VM runtime class once one is installed, as the [Firecracker proposal](proposals/firecracker-agents.md) describes.
+
+### The docs fetcher (on main)
+
+The docs fetcher fetches pages, as Markdown, from the hosts an operator lists in `tools.docsFetch.hosts`: a name, such as `kubernetes.io`, or `*.` and a domain for every name under it. With no hosts, the chart makes none. It reaches the internet, so it serves public sessions only, as one `perLabel` instance, and its answers carry the label header with `integrity` `untrusted`, as every answer does. Its tool is `docs-fetch_fetch`, and its approval rule is `never` until approvals are built, when it becomes `agent`.
+
+It's the MCP project's own fetch server, mcp-server-fetch 2026.11.27, unchanged, in an image Lemonnetes builds from its wheels, each pinned by hash, on distroless Python. The server checks every request against the list, redirects and robots.txt fetches included; honors robots.txt; refuses private addresses; reads at most 5 MiB of a body; and returns 5,000 characters at a time by default, from an offset the model gives. It runs without Node.js, so it simplifies HTML with readabilipy's Python extractor, which keeps headings, text, and tables but drops link targets: of the links in a kubernetes.io API reference page and a helm.sh guide, it kept none of 51 and none of 18. docs.github.com answered in Markdown, which the server asks for first, and kept 235. A model still fetches URLs it knows, and the tool's `raw` argument returns a page's HTML, links included. The tool's description is the server's own and doesn't name the listed hosts, and a refusal names only the host it refused, so people tell the model which sites it may read.
+
+The MCP project calls its servers reference implementations, not production-ready, so the network enforces the list too. The fetcher reaches only cluster DNS and an egress proxy, Envoy 1.40.2, whose configuration the chart writes from the same list. The proxy tunnels with CONNECT only to port 443 of a listed host, answers 403 to anything else, plain HTTP included, and ends a tunnel after 60 seconds. It reaches only cluster DNS and port 443 outside `tools.docsFetch.proxy.excludedCIDRs`, by default the private, shared, loopback, and link-local ranges, so a listed host that resolves to the cluster or the LAN is refused too. Only agentgateway reaches the fetcher, and only the fetcher reaches the proxy. CI checks each path from a pod with the fetcher's labels: a listed host through the proxy, an unlisted one, another port, plain HTTP, a listed name that resolves to the API server, and the internet without the proxy. Envoy keeps a failed DNS lookup for 60 seconds by default, so one slow answer would refuse a listed host for a minute; the proxy tries again after 1 second, backing off to 10.
+
+Checked instead:
+
+- **Squid and tinyproxy** as the proxy: a 2023 audit reported 55 vulnerabilities in Squid, 35 of them unfixed when it was published, and tinyproxy 1.11.1 had a use-after-free that ran an attacker's code, CVE-2023-49606.
+- **The [DNS allowlist](proposals/dns-allowlist.md) alone:** a compromised fetcher could still connect to any address it knew.
+- **A fetcher of Lemonnetes's own,** in the gateway's image: about 300 lines of Rust that would repeat the MCP project's allowlist, address guard, size cap, and robots.txt handling.
+- **Web search,** through SearXNG or a search API: SearXNG scrapes search engines, which makes it unreliable, and an API needs a key and a bill. Both stay options.
+- **A site's own search:** kubernetes.io's runs in the browser, with Pagefind and Google's search, and helm.sh's is Algolia's, on another host. docs.github.com's JSON search answers a fetch once its host is listed.
 
 ## Hosted agents
 

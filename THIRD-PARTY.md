@@ -1,11 +1,12 @@
 # Third-party software
 
-Lemonnetes is under the [Apache License 2.0](LICENSE). Its gateway and its `l8s` CLI hold third-party code, and its docs use third-party models; this page lists both.
+Lemonnetes is under the [Apache License 2.0](LICENSE). Its gateway, its docs fetcher, and its `l8s` CLI hold third-party code, and its docs use third-party models; this page lists both.
 
 ## What a release publishes
 
-- **The chart**, `lemonnetes-<version>.tgz`, also on ghcr.io: Lemonnetes's own templates. It runs Lemonade's image, which Lemonnetes doesn't publish, under Lemonade's licenses. With tools on, it also runs agentgateway's image, under Apache-2.0, and the official Python image for the code runner's sandboxes, under Python's and Debian's licenses; neither is published by Lemonnetes. agent-sandbox, which a cluster admin installs from its own release, is under Apache-2.0.
+- **The chart**, `lemonnetes-<version>.tgz`, also on ghcr.io: Lemonnetes's own templates. It runs Lemonade's image, which Lemonnetes doesn't publish, under Lemonade's licenses. With tools on, it also runs agentgateway's image, under Apache-2.0, and the official Python image for the code runner's sandboxes, under Python's and Debian's licenses, and with the docs fetcher's hosts listed, Envoy's distroless image, under Apache-2.0; none of them is published by Lemonnetes. agent-sandbox, which a cluster admin installs from its own release, is under Apache-2.0.
 - **The gateway's image**, `ghcr.io/lemonade-sdk/l8s-gateway`, for amd64 and arm64: on an empty base, only the gateway's and the code runner's statically linked binaries and the notices, at `/licenses/NOTICES.html`.
+- **The docs fetcher's image**, `ghcr.io/lemonade-sdk/l8s-docs-fetch`, for amd64 and arm64: distroless Python's Debian 13 image, with Python 3.13 and the Debian packages it needs, each with its copyright file, glibc's LGPL among them; and the MCP project's fetch server, mcp-server-fetch, under MIT, with the 45 Python packages it needs, each with its license file beside its code. They're under MIT, MIT-0, BSD-3-Clause, Apache-2.0, PSF-2.0, CNRI-Python, and, for certifi, whose source the image carries, MPL-2.0; lxml carries libxml2 and libxslt, under MIT, and cryptography carries OpenSSL, under Apache-2.0. The image's SBOM lists each package.
 - **The `l8s` CLI**, for Linux, macOS, and Windows, each on amd64 and arm64.
 - **`NOTICES.html`**, the same notices the image carries: the license texts of all the third-party code below.
 - **`SHA256SUMS`**, each file's SHA-256.

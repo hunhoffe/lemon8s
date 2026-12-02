@@ -198,9 +198,9 @@ Lemonnetes aims to run on any host Lemonade serves from, with a GPU, an NPU, or 
 
 ### Tools beyond the code runner
 
-- **What it is:** a tool server per label in use, with team documents search, each label's documents mounted read-only into its own instance; web search through a self-hosted SearXNG, for public sessions only, with untrusted results; the gateway holding a call until the person approves it, through `l8s approvals` or MCP elicitation; agents' keys, which name the agent and the tools it may call; tools holding a credential of their own, with a short-lived token from the gateway for each call that names the person and the Session; pinned tool definitions, with a changed tool hidden until it's approved again, and idempotency keys with the first tool that has side effects; and labels carried on tool results.
-- **Why:** the code runner keeps nothing between calls, but a tool with data, egress, a credential, or side effects needs per-label instances, the internet rule, and a person's approval.
-- **Evidence:** design analysis, and agentgateway v1.8.1 and agent-sandbox v1.0.12, measured with the code runner.
+- **What it is:** a tool server per label in use, with team documents search, each label's documents mounted read-only into its own instance; web search, through a self-hosted SearXNG or a search API, for public sessions only, with untrusted results; the gateway holding a call until the person approves it, through `l8s approvals` or MCP elicitation; agents' keys, which name the agent and the tools it may call; tools holding a credential of their own, with a short-lived token from the gateway for each call that names the person and the Session; pinned tool definitions, with a changed tool hidden until it's approved again, and idempotency keys with the first tool that has side effects; and labels carried on tool results.
+- **Why:** the code runner keeps nothing between calls, and the docs fetcher reaches only listed sites for public sessions, but a tool with data, a credential, or side effects needs per-label instances and a person's approval.
+- **Evidence:** design analysis, agentgateway v1.8.1 and agent-sandbox v1.0.12, measured with the code runner, and Envoy 1.40.2, with the docs fetcher.
 - **Brought in by:** the code runner, plus a team asking for document search, web search, approvals, or a tool with a credential.
 - **Design:** [Shared tools](docs/proposals/tools.md), discussed in [issue 53](https://github.com/lemonade-sdk/lemonnetes/issues/53).
 
