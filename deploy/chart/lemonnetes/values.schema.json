@@ -18,7 +18,7 @@
         "type": "object",
         "additionalProperties": false,
         "required": ["name", "recipe", "checkpoints"],
-        "if": {"properties": {"recipe": {"enum": ["llamacpp", "llamacpp-hrx"]}}},
+        "if": {"properties": {"recipe": {"not": {"enum": ["vllm", "flm"]}}}},
         "then": {"properties": {"checkpoints": {"additionalProperties": {"required": ["files"]}}}},
         "else": {"properties": {"checkpoints": {"additionalProperties": {"not": {"required": ["files"]}}}}},
         "properties": {
@@ -27,7 +27,7 @@
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
           },
           "recipe": {
-            "enum": ["llamacpp", "llamacpp-hrx", "vllm", "flm"]
+            "enum": ["llamacpp", "llamacpp-hrx", "vllm", "flm", "whispercpp", "kokoro", "sd-cpp"]
           },
           "recipeOptions": {
             "type": "object"
@@ -83,7 +83,7 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["name", "model", "tags", "ctxSize"],
+        "required": ["name", "model", "tags"],
         "properties": {
           "name": {
             "type": "string",

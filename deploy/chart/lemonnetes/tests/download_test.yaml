@@ -125,7 +125,7 @@ tests:
     asserts:
       - matchRegex:
           path: spec.template.spec.containers[0].command[2]
-          pattern: '\nmv /var/lib/lemonade/l8s/models\.new /var/lib/lemonade/l8s/models\nwhile read -r id role pins; do\n(.*\n){3} *\[ -z "\$root" \] \|\| \(cd "\$root" && sha256sum -c "/etc/lemonade/\$pins" 2>/dev/null \| sed -n ''s/: FAILED\.\*\$//p'' \| while read -r file; do rm -f "\$file"; done\)\ndone < /etc/lemonade/models\.txt\nfor model in /etc/lemonade/model-\*\.json; do\n'
+          pattern: '\nmv /var/lib/lemonade/l8s/models\.new /var/lib/lemonade/l8s/models\nwhile read -r id role scope pins; do\n(.*\n){3} *\[ -z "\$root" \] \|\| \(cd "\$root" && sha256sum -c "/etc/lemonade/\$pins" 2>/dev/null \| sed -n ''s/: FAILED\.\*\$//p'' \| while read -r file; do rm -f "\$file"; done\)\ndone < /etc/lemonade/models\.txt\nfor model in /etc/lemonade/model-\*\.json; do\n'
 
   - it: records, before its imports, the union of its last record and what it declares, so a failed run can't lose track
     template: download.yaml
@@ -133,7 +133,7 @@ tests:
     asserts:
       - matchRegex:
           path: spec.template.spec.containers[0].command[2]
-          pattern: '\ndone < /var/lib/lemonade/l8s/models\nmkdir -p /var/lib/lemonade/l8s\n\{ \[ ! -e /var/lib/lemonade/l8s/models \] \|\| cat /var/lib/lemonade/l8s/models; printf ''%s\\n'' "\$declared"; \} \|\n *sort -u > /var/lib/lemonade/l8s/models\.new\nmv /var/lib/lemonade/l8s/models\.new /var/lib/lemonade/l8s/models\nwhile read -r id role pins; do\n(.*\n)*for model in /etc/lemonade/model-\*\.json; do\n'
+          pattern: '\ndone < /var/lib/lemonade/l8s/models\nmkdir -p /var/lib/lemonade/l8s\n\{ \[ ! -e /var/lib/lemonade/l8s/models \] \|\| cat /var/lib/lemonade/l8s/models; printf ''%s\\n'' "\$declared"; \} \|\n *sort -u > /var/lib/lemonade/l8s/models\.new\nmv /var/lib/lemonade/l8s/models\.new /var/lib/lemonade/l8s/models\nwhile read -r id role scope pins; do\n(.*\n)*for model in /etc/lemonade/model-\*\.json; do\n'
 
   - it: reads no curlrc in the download Job, which runs with its home on a volume Lemonade's pod can write
     template: download.yaml
@@ -314,7 +314,7 @@ tests:
       - equal:
           path: data["models.txt"]
           value: |
-            user.Qwen3-0.6B main model-0-main.sha256
+            user.Qwen3-0.6B main listed model-0-main.sha256
       - notExists:
           path: data["defaults.json"]
 
@@ -512,7 +512,7 @@ tests:
       - equal:
           path: data["models.txt"]
           value: |
-            user.Qwen3-0.6B main model-0-main.sha256
+            user.Qwen3-0.6B main listed model-0-main.sha256
       - equal:
           path: data["model-0-main.sha256"]
           value: |

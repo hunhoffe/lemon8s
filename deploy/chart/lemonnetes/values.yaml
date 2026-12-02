@@ -8,18 +8,21 @@ backend: auto
 # They're stored in a ConfigMap, so keep credentials out of them.
 settings: {}
 
-# The models Lemonade serves, by Lemonade's recipe: llamacpp, llamacpp-hrx, vllm, or flm. Lemonade
-# runs offline and reaches nothing, so at each install, upgrade, and rollback, Jobs stop Lemonade,
-# download the models with the engine builds their recipes need, holding Lemonade's devices, and
-# start it again. A llama.cpp model pins every file each role loads by its SHA-256; vLLM and
-# FastFlowLM models can't be pinned. The playbook's "Declare models" section shows how. A model's
-# approvedFor lists the tags it may receive data of; by default, the tags of its engines.
+# The models Lemonade serves, by Lemonade's recipe: llamacpp (for chat, embeddings, and reranking),
+# llamacpp-hrx, vllm, flm, whispercpp (speech to text), kokoro (text to speech), or sd-cpp
+# (images). Lemonade runs offline and reaches nothing, so at each install, upgrade, and rollback,
+# Jobs stop Lemonade, download the models with the engine builds their recipes need, holding
+# Lemonade's devices, and start it again. A model pins every file each role loads by its SHA-256,
+# and a kokoro model every file in its repository but git's own; vLLM and FastFlowLM models can't
+# be pinned. The playbook's "Declare models" section shows how. A model's approvedFor lists the
+# tags it may receive data of; by default, the tags of its engines.
 models: []
 
 # The engines people reach through the gateway: each serves one of models, under its own name,
 # to keys of exactly one set of tags, so data of different tags never shares an engine. Each
-# is a full copy of its model in GPU memory, with a fixed context, so size them to fit; the
-# playbook has a budget table.
+# is a full copy of its model in GPU memory, so size them to fit; the playbook has a budget table.
+# ctxSize, the context, is required on the llamacpp, llamacpp-hrx, vllm, and flm recipes, and
+# refused on the others.
 #   - name: qwen-finance
 #     model: Qwen3-0.6B
 #     tags: [finance]

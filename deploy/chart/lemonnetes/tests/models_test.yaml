@@ -170,9 +170,62 @@ tests:
       - equal:
           path: data["models.txt"]
           value: |
-            user.Gemma-3-4b main model-0-main.sha256
-            user.Gemma-3-4b mmproj model-0-mmproj.sha256
-            user.Qwen3-0.6B main model-1-main.sha256
+            user.Gemma-3-4b main listed model-0-main.sha256
+            user.Gemma-3-4b mmproj listed model-0-mmproj.sha256
+            user.Qwen3-0.6B main listed model-1-main.sha256
+
+  - it: pins the other engines' models, kokoro's by every file in its repository
+    template: download.yaml
+    set:
+      models:
+        - name: Whisper-Tiny
+          recipe: whispercpp
+          checkpoints:
+            main:
+              checkpoint: ggerganov/whisper.cpp:ggml-tiny.bin
+              files:
+                ggml-tiny.bin: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        - name: kokoro-v1
+          recipe: kokoro
+          checkpoints:
+            main:
+              checkpoint: mikkoph/kokoro-onnx
+              files:
+                index.json: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+        - name: SD-Turbo-GGUF
+          recipe: sd-cpp
+          recipeOptions:
+            sd-cpp_backend: cpu
+          checkpoints:
+            main:
+              checkpoint: Green-Sky/SD-Turbo-GGUF:sd_turbo-f16-q8_0.gguf
+              files:
+                sd_turbo-f16-q8_0.gguf: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+    asserts:
+      - equal:
+          path: data["models.txt"]
+          value: |
+            user.Whisper-Tiny main listed model-0-main.sha256
+            user.kokoro-v1 main snapshot model-1-main.sha256
+            user.SD-Turbo-GGUF main listed model-2-main.sha256
+        documentIndex: 0
+      - equal:
+          path: data["model-1-main.sha256"]
+          value: |
+            cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc  index.json
+        documentIndex: 0
+      - matchRegex:
+          path: data["model-2.json"]
+          pattern: '"recipe": "sd-cpp",\n  "recipe_options": \{\n    "auto_update": false,\n    "sd-cpp_backend": "cpu"\n  \}'
+        documentIndex: 0
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: '\[ "\$scope" = listed \] \|\| listed=\$root\n'
+        documentIndex: 2
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'while read -r path; do find -L "\$path" -type f ! -name ''\.\*''; done'
+        documentIndex: 2
 
   - it: refuses a model listed twice
     template: download.yaml
@@ -314,15 +367,15 @@ tests:
       - failedTemplate:
           errorPattern: "at '/models/0/checkpoints/main': missing property 'files'"
 
-  - it: refuses a recipe that isn't Lemonade's, or serves no chat on Linux outside a container
+  - it: refuses a recipe that isn't Lemonade's, or that Lemonade runs as a container of its own
     template: configmap.yaml
     set:
       models:
-        - name: Whisper-Tiny
-          recipe: whispercpp
+        - name: Qwen3-0.6B-Halogen
+          recipe: halogen
           checkpoints:
             main:
-              checkpoint: ggerganov/whisper.cpp:ggml-tiny.bin
+              checkpoint: Qwen/Qwen3-0.6B
         - name: Qwen3-0.6B
           recipe: ollama
           checkpoints:
@@ -330,6 +383,19 @@ tests:
               checkpoint: qwen3:0.6b
     asserts:
       - failedTemplate:
-          errorPattern: "at '/models/0/recipe': value must be one of 'llamacpp', 'llamacpp-hrx', 'vllm', 'flm'"
+          errorPattern: "at '/models/0/recipe': value must be one of 'llamacpp', 'llamacpp-hrx', 'vllm', 'flm', 'whispercpp', 'kokoro', 'sd-cpp'"
       - failedTemplate:
           errorPattern: "at '/models/1/recipe': value must be one of"
+
+  - it: refuses a model of the other engines without pins
+    template: configmap.yaml
+    set:
+      models:
+        - name: kokoro-v1
+          recipe: kokoro
+          checkpoints:
+            main:
+              checkpoint: mikkoph/kokoro-onnx
+    asserts:
+      - failedTemplate:
+          errorPattern: "at '/models/0/checkpoints/main': missing property 'files'"
