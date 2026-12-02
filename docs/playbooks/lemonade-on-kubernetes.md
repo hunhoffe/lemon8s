@@ -68,7 +68,7 @@ The volume's size and storage class are set at install, and an upgrade can't cha
 Lemonade runs with its `offline` setting on, and a NetworkPolicy lets its pod reach nothing, so it serves only the models you declare. List them in a values file, each llama.cpp model with the SHA-256 of every file it loads. A download Job, the only pod that reaches the internet, takes turns with Lemonade, through Helm's hooks:
 
 1. Before an upgrade or rollback, a Job stops Lemonade and waits for its pod to go. A first install creates Lemonade stopped instead.
-2. The download Job takes Lemonade's devices and volume, runs Lemonade itself to download the models the volume doesn't have yet, with the engine builds their recipes need, and checks that each llama.cpp model's files are exactly the ones pinned, and that each matches its pin.
+2. The download Job takes Lemonade's devices and volume, runs Lemonade itself to download the models the volume doesn't have yet, with the engine builds their recipes need, and checks that each pinned model's files are exactly the ones pinned, and that each matches its pin.
 3. Helm applies the release, and a last Job starts Lemonade, whose pod checks the pins again before Lemonade serves each model under its name.
 
 ```yaml
@@ -89,10 +89,10 @@ helm -n lemonade upgrade lemonade deploy/chart/lemonnetes --reset-then-reuse-val
 - **Time:** Helm waits for the download, up to its `--timeout`, 5 minutes by default, so give a large model a longer one. `kubectl -n lemonade logs -f job/lemonade-download` shows its progress.
 - **Adding a model:** add it to `models` and upgrade, as above. Models already on the volume aren't downloaded again.
 - **Every upgrade or rollback stops Lemonade** while the download Job runs, even one that changes no model, and ends what Lemonade is serving; its engines start again with it.
-- **Fields:** `recipe`, `checkpoints`, `labels`, `recipeOptions`, and `source` mean what they mean in Lemonade's [custom models](https://github.com/lemonade-sdk/lemonade/blob/main/docs/guide/configuration/custom-models.md). `recipe` is one of the recipes Lemonade serves chat with on Linux without a container of its own: `llamacpp`, `llamacpp-hrx`, `vllm`, or `flm`. A vision model adds an `mmproj` role beside `main`.
-- **Only llama.cpp models are pinned:** Lemonade lists a vLLM model's files as one snapshot directory, and FastFlowLM keeps its own downloads, so a `vllm` or `flm` model has no `files`. Approving one approves a name, not fixed files: whenever Lemonade downloads it again, as onto a new volume, it fetches whatever the repository holds then. An `flm` model runs on the NPU, so give the pod the NPU through `devices`, as [Change a setting](#change-a-setting) shows for another device; CI doesn't test `flm`. An engine's slots and cache settings, under the gateway's engines, apply to `llamacpp` and `llamacpp-hrx` engines only.
+- **Fields:** `recipe`, `checkpoints`, `labels`, `recipeOptions`, and `source` mean what they mean in Lemonade's [custom models](https://github.com/lemonade-sdk/lemonade/blob/main/docs/guide/configuration/custom-models.md). `recipe` is one of the recipes Lemonade serves on Linux without a container of its own: for chat, `llamacpp`, `llamacpp-hrx`, `vllm`, or `flm`; for embeddings and reranking, `llamacpp`, with Lemonade's `embeddings` or `reranking` label; for speech to text, `whispercpp`; for text to speech, `kokoro`; and for images, `sd-cpp`. A vision model adds an `mmproj` role beside `main`. On the CPU only, set `whispercpp_backend: cpu` or `sd-cpp_backend: cpu` in a `whispercpp` or `sd-cpp` model's `recipeOptions`: otherwise Lemonade picks their Vulkan build.
+- **Every model is pinned but `vllm` and `flm` ones:** Lemonade lists a vLLM model's files as one snapshot directory, and FastFlowLM keeps its own downloads, so a `vllm` or `flm` model has no `files`. Approving one approves a name, not fixed files: whenever Lemonade downloads it again, as onto a new volume, it fetches whatever the repository holds then. An `flm` model runs on the NPU, so give the pod the NPU through `devices`, as [Change a setting](#change-a-setting) shows for another device; CI doesn't test `flm`. An engine's slots and cache settings, under the gateway's engines, apply to `llamacpp` and `llamacpp-hrx` engines only.
 - **Engine builds:** the Job installs each recipe's build with Lemonade's own `lemonade backends install`, for the backend Lemonade picks with the Job's devices, which are Lemonade's: the llama.cpp build `backend` names, or with `auto`, a build already on the volume, otherwise Vulkan's. With the GPU or NPU in the Job's pod, ROCm's runtime for the GPU's architecture, vLLM's build, and FastFlowLM's resolve as they do for Lemonade. Lemonade runs each build as it is; a newer chart's image pins newer builds, and its Job installs them.
-- **Pins:** each file is named by its path in the repository. Pin every file a role loads, including each shard of a split GGUF: the Job refuses a role whose files differ from the list.
+- **Pins:** each file is named by its path in the repository. Pin every file a role loads, including each shard of a split GGUF: the Job refuses a role whose files differ from the list. A `kokoro` model is its whole repository, so pin every file in it but git's own, such as `.gitattributes`.
   - A file's pin is the SHA-256 Hugging Face lists as its `lfs.oid`, as in `curl -s "https://huggingface.co/api/models/unsloth/Qwen3-0.6B-GGUF/tree/main?recursive=true"`.
   - A file with no `lfs` entry isn't in LFS, so pin it with `sha256sum` on a downloaded copy.
   - Quote each pin, so that YAML reads it as text.
@@ -157,7 +157,7 @@ The gateway serves HTTPS on port 13308 to apps on other machines. Each person ge
        ctxSize: 8192
    ```
 
-   Each engine is a full copy of its model in the GPU's memory, with KV cache for `engineParallel` requests at once, 4 by default, each of `ctxSize` tokens: the gateway sends an engine that many requests at a time, and its llama-server works on all of them together. On a Strix Halo, which has 62.5 GiB for the GPU, at a `ctxSize` of 8,192:
+   Each engine is a full copy of its model in the GPU's memory, with KV cache for `engineParallel` requests at once, 4 by default, each of `ctxSize` tokens: the gateway sends an engine that many requests at a time, and its llama-server works on all of them together. Engines of `whispercpp`, `kokoro`, and `sd-cpp` models take no `ctxSize`. On a Strix Halo, which has 62.5 GiB for the GPU, at a `ctxSize` of 8,192:
 
    | Model | With one request's context, measured | KV cache for each further request, at f16 | Memory per engine, 4 requests at once | Engines that fit |
    | --- | --- | --- | --- | --- |
@@ -308,19 +308,25 @@ Without the Prometheus Operator, admit your scraper with a NetworkPolicy like th
 
 ## Troubleshooting
 
-**An app gets an error from the gateway.** Its `error.code` says why; on `/v1/messages`, the error is in Anthropic's shape, and its `error.message` starts with the code:
+**An app gets an error from the gateway.** Its `error.code` says why; on `/v1/messages`, the error is in Anthropic's shape, and its `error.message` starts with the code. A code that isn't below is Lemonade's own, passed on as it came, such as `model_load_error`:
 
 | Status | Codes | What to do |
 | --- | --- | --- |
 | 401 | `invalid_api_key` | Send the key as `Authorization: Bearer <key>` or `x-api-key: <key>`. A missing, closed, or expired key, or one whose User was deleted, gets only this; the gateway's log has the reason. Issue a new key |
 | 403 | `no_deployment_for_label`, `label_exceeds_clearance` | No engine serves that model for the key's exact tags, or the key's tags now exceed the User's clearance; add an engine, or issue a key with the right tags |
+| 403 | `unknown_deployment`, `deployment_serves_other_label`, `deployment_serves_other_model`, `request_cut` | The engine was deleted, replaced, or given other tags before or while the request ran, as an upgrade that changes `engines` does; an answer that isn't streamed is then withheld. Send the request again |
 | 400 | `operator_field`, `stored_state`, `unsupported_input`, `missing_model`, `invalid_model`, `invalid_json`, `invalid_body`, `duplicate_field`, `too_many_fields` | Fix the field the message names; a body has each field once, and at most 128 |
+| 400 | `field_not_served`, `invalid_form` | On `/v1/embeddings`, `/v1/rerank`, `/v1/audio/transcriptions`, `/v1/audio/speech`, and `/v1/images/generations`, send only the fields the message lists for the route. Send speech to text as a `multipart/form-data` form with the audio uploaded as its `file` |
+| 400 | `system_role` | On `/v1/messages`, put system text in the top-level `system` field, not in a `messages` entry; Claude Code does this itself when it retries |
+| 404 | `route_not_served` | The gateway doesn't serve that path; the message lists the paths it does |
+| 405 | `method_not_allowed` | Send `/v1/models` as GET and the other paths as POST |
 | 408, 413 | `body_timeout`, `body_too_large` | Send the body within 30 seconds, and under 16 MiB |
 | 429 | `engine_busy` | The engine has `engineParallel` requests running and 32 waiting, or one waited 30 seconds; retry after the `Retry-After` seconds |
 | 503 | `gateway_busy` | The gateway is reading 128 MiB of request bodies at once; retry shortly |
-| 502, 504 | `engine_unreachable`, `engine_timeout`, `engine_answer_truncated` | Lemonade stopped or hung; `kubectl -n lemonade logs deploy/lemonade` shows why |
+| 502 | `engine_unreachable`, `engine_timeout`, `engine_answer_truncated` | Lemonade stopped or hung; `kubectl -n lemonade logs deploy/lemonade` shows why. `engine_answer_truncated` also means an answer that isn't streamed passed 8 MiB, such as long speech as `wav`; ask for `mp3`, or less at once |
 | 502 | `engine_misconfigured` | Lemonade refused the gateway's key or didn't know the engine: restart the gateway after replacing Lemonade's keys, and check `kubectl -n lemonade logs deploy/lemonade-gateway` |
 | 503 | `deployment_not_ready`, `node_not_ready`, `not_ready`, `unavailable` | The engine or the gateway is starting or stopped; `kubectl -n lemonade get modeldeployments` shows each engine's `Ready` and why |
+| 500 | `unknown_request`, `request_not_unstarted`, `request_not_started` | The gateway lost track of the request, which is a bug: retry, then report it with `kubectl -n lemonade logs deploy/lemonade-gateway` |
 
 **The pod stays Pending.** `kubectl -n lemonade describe pod` shows why. `Insufficient amd.com/gpu` means no device plugin offers the GPU: check that it runs, with `kubectl -n kube-system get pods`, and that the node offers it, with `kubectl get node -o jsonpath='{.items[0].status.allocatable}'`.
 

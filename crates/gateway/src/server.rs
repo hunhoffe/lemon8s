@@ -1311,6 +1311,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_path_not_served_or_a_method_its_route_doesnt_take_is_refused() {
+        let gateway = Arc::new(Gateway::new(
+            control().0,
+            "lemonade-key".to_owned(),
+            Box::new(|_| String::new()),
+            ROOMY,
+            IDLE,
+            PARALLEL,
+        ));
+        for (method, path, status, code) in [
+            (
+                Method::GET,
+                "/v1/embeddings",
+                StatusCode::METHOD_NOT_ALLOWED,
+                "method_not_allowed",
+            ),
+            (
+                Method::DELETE,
+                "/v1/models",
+                StatusCode::METHOD_NOT_ALLOWED,
+                "method_not_allowed",
+            ),
+            (
+                Method::GET,
+                "/v1/audio/speech",
+                StatusCode::METHOD_NOT_ALLOWED,
+                "method_not_allowed",
+            ),
+            (
+                Method::POST,
+                "/v1/completions",
+                StatusCode::NOT_FOUND,
+                "route_not_served",
+            ),
+            (
+                Method::POST,
+                "/v1/images/edits",
+                StatusCode::NOT_FOUND,
+                "route_not_served",
+            ),
+        ] {
+            let request = Request::builder()
+                .method(method.clone())
+                .uri(path)
+                .header(AUTHORIZATION, format!("Bearer {KEY}"))
+                .body(Empty::<Bytes>::new())
+                .unwrap();
+            let response = gateway.clone().handle(request).await.unwrap();
+            assert_eq!(response.status(), status, "{method} {path}");
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            let refused: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(refused["error"]["code"], code, "{method} {path}");
+        }
+    }
+
+    #[tokio::test]
     async fn every_answer_carries_the_label_once_the_session_is_known_and_none_before() {
         let gateway = Arc::new(Gateway::new(
             control().0,
