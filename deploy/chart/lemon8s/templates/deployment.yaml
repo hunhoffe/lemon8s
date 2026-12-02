@@ -59,7 +59,7 @@ spec:
               until [ "$(cat /var/lib/lemonade/lemon8s-download 2>/dev/null)" = {{ .Release.Revision }} ]; do sleep 2; done
               {{- include "lemon8s.offline" . | nindent 14 }}
               lemond --host 127.0.0.1 --port 13305 --no-broadcast &
-              curl -sf --retry 60 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:13305/live ||
+              curl -q -sf --retry 60 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:13305/live ||
                 { echo "lemon8s: Lemonade didn't start"; exit 1; }
               {{- include "lemon8s.checkPins" . | nindent 14 }}
           env:
@@ -81,7 +81,7 @@ spec:
             - |
               set -eu
               {{- include "lemon8s.offline" . | nindent 14 }}
-              exec lemond --host 0.0.0.0
+              exec lemond --host 0.0.0.0 --no-broadcast
           env:
             {{- include "lemon8s.env" . | nindent 12 }}
             - name: LEMONADE_ADMIN_API_KEY

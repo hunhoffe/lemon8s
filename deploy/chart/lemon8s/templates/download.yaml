@@ -104,13 +104,13 @@ spec:
               trap '[ ! -e "$config.serving" ] || mv "$config.serving" "$config"' EXIT
               trap 'exit 1' TERM INT
               lemond --host 127.0.0.1 --port 13305 --no-broadcast &
-              curl -sf --retry 60 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:13305/live ||
+              curl -q -sf --retry 60 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:13305/live ||
                 { echo "lemon8s: Lemonade didn't start"; exit 1; }
               {{- /* Before the imports: importing an flm model runs FastFlowLM's own download, from its build. */}}
               for build in {{ $builds | uniq | sortAlpha | join " " }}; do
                 recipe=${build%%:*}
                 backend=${build#*:}
-                [ -n "$backend" ] || backend=$(curl -sf http://127.0.0.1:13305/api/v1/system-info |
+                [ -n "$backend" ] || backend=$(curl -q -sf http://127.0.0.1:13305/api/v1/system-info |
                   RECIPE=$recipe perl -MJSON::PP -0777 -ne 'print decode_json($_)->{recipes}{$ENV{RECIPE}}{default_backend} // ""')
                 lemonade backends install "$recipe:$backend" || {
                   echo "lemon8s: Lemonade didn't install $recipe's build ${backend:-for any of this pod's devices}"
@@ -123,9 +123,14 @@ spec:
                 printf '%s\n' "$declared" | grep -qxF "$id" || lemonade delete "$id" ||
                   echo "lemon8s: $id stays on the volume, for the reason Lemonade gives above"
               done < /var/lib/lemonade/lemon8s/models
+              {{- /* Until this run succeeds, the record also names what it may register, so a later run can still delete those. */}}
+              mkdir -p /var/lib/lemonade/lemon8s
+              { [ ! -e /var/lib/lemonade/lemon8s/models ] || cat /var/lib/lemonade/lemon8s/models; printf '%s\n' "$declared"; } |
+                sort -u > /var/lib/lemonade/lemon8s/models.new
+              mv /var/lib/lemonade/lemon8s/models.new /var/lib/lemonade/lemon8s/models
               {{- /* Lemonade keeps a file any other model it knows uses, so a file that differs from its pin goes here instead, and the import downloads it again. */}}
               while read -r id role pins; do
-                listed=$(curl -sf "http://127.0.0.1:13305/v1/models/$id/files?include_paths=true" |
+                listed=$(curl -q -sf "http://127.0.0.1:13305/v1/models/$id/files?include_paths=true" |
                   grep -o "\"exists\":true,\"name\":\"[^\"]*\",\"path\":\"[^\"]*\",\"role\":\"$role\"" | sed 's/.*"path":"\([^"]*\)".*/\1/')
                 root=$(printf '%s\n' "$listed" | sed -n '1s|^\(.*/snapshots/[^/]*\)/.*|\1|p')
                 [ -z "$root" ] || (cd "$root" && sha256sum -c "/etc/lemonade/$pins" 2>/dev/null | sed -n 's/: FAILED.*$//p' | while read -r file; do rm -f "$file"; done)
@@ -144,7 +149,6 @@ spec:
                   exit 1
                 }
               done
-              mkdir -p /var/lib/lemonade/lemon8s
               printf '%s\n' "$declared" > /var/lib/lemonade/lemon8s/models.new
               mv /var/lib/lemonade/lemon8s/models.new /var/lib/lemonade/lemon8s/models
               echo {{ .Release.Revision }} > /var/lib/lemonade/lemon8s-download

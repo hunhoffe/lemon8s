@@ -125,7 +125,26 @@ tests:
     asserts:
       - matchRegex:
           path: spec.template.spec.containers[0].command[2]
-          pattern: '\ndone < /var/lib/lemonade/lemon8s/models\nwhile read -r id role pins; do\n(.*\n){3} *\[ -z "\$root" \] \|\| \(cd "\$root" && sha256sum -c "/etc/lemonade/\$pins" 2>/dev/null \| sed -n ''s/: FAILED\.\*\$//p'' \| while read -r file; do rm -f "\$file"; done\)\ndone < /etc/lemonade/models\.txt\nfor model in /etc/lemonade/model-\*\.json; do\n'
+          pattern: '\nmv /var/lib/lemonade/lemon8s/models\.new /var/lib/lemonade/lemon8s/models\nwhile read -r id role pins; do\n(.*\n){3} *\[ -z "\$root" \] \|\| \(cd "\$root" && sha256sum -c "/etc/lemonade/\$pins" 2>/dev/null \| sed -n ''s/: FAILED\.\*\$//p'' \| while read -r file; do rm -f "\$file"; done\)\ndone < /etc/lemonade/models\.txt\nfor model in /etc/lemonade/model-\*\.json; do\n'
+
+  - it: records, before its imports, the union of its last record and what it declares, so a failed run can't lose track
+    template: download.yaml
+    documentIndex: 2
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: '\ndone < /var/lib/lemonade/lemon8s/models\nmkdir -p /var/lib/lemonade/lemon8s\n\{ \[ ! -e /var/lib/lemonade/lemon8s/models \] \|\| cat /var/lib/lemonade/lemon8s/models; printf ''%s\\n'' "\$declared"; \} \|\n *sort -u > /var/lib/lemonade/lemon8s/models\.new\nmv /var/lib/lemonade/lemon8s/models\.new /var/lib/lemonade/lemon8s/models\nwhile read -r id role pins; do\n(.*\n)*for model in /etc/lemonade/model-\*\.json; do\n'
+
+  - it: reads no curlrc in the download Job, which runs with its home on a volume Lemonade's pod can write
+    template: download.yaml
+    documentIndex: 2
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'curl -q '
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'curl -[^q]'
 
   - it: records the models it declared only once it has downloaded and checked them, just before its revision
     template: download.yaml
@@ -135,7 +154,7 @@ tests:
     asserts:
       - matchRegex:
           path: spec.template.spec.containers[0].command[2]
-          pattern: '\ndone < /etc/lemonade/models\.txt\n(.*\n)*mkdir -p /var/lib/lemonade/lemon8s\nprintf ''%s\\n'' "\$declared" > /var/lib/lemonade/lemon8s/models\.new\nmv /var/lib/lemonade/lemon8s/models\.new /var/lib/lemonade/lemon8s/models\necho 3 > /var/lib/lemonade/lemon8s-download\n$'
+          pattern: '\ndone < /etc/lemonade/models\.txt\n(.*\n)*done\nprintf ''%s\\n'' "\$declared" > /var/lib/lemonade/lemon8s/models\.new\nmv /var/lib/lemonade/lemon8s/models\.new /var/lib/lemonade/lemon8s/models\necho 3 > /var/lib/lemonade/lemon8s-download\n$'
 
   - it: installs the builds before it imports the models, since importing an flm model runs FastFlowLM's own download
     template: download.yaml
@@ -205,7 +224,7 @@ tests:
     asserts:
       - matchRegex:
           path: spec.template.spec.containers[0].command[2]
-          pattern: '\n *for build in llamacpp: llamacpp:cpu vllm:rocm; do\n *recipe=\$\{build%%:\*\}\n *backend=\$\{build#\*:\}\n *\[ -n "\$backend" \] \|\| backend=\$\(curl -sf http://127\.0\.0\.1:13305/api/v1/system-info \|\n'
+          pattern: '\n *for build in llamacpp: llamacpp:cpu vllm:rocm; do\n *recipe=\$\{build%%:\*\}\n *backend=\$\{build#\*:\}\n *\[ -n "\$backend" \] \|\| backend=\$\(curl -q -sf http://127\.0\.0\.1:13305/api/v1/system-info \|\n'
 
   - it: holds Lemonade's devices, with the groups that may open them, while Lemonade is stopped
     template: download.yaml
@@ -501,12 +520,12 @@ tests:
       - notExists:
           path: data["download.json"]
 
-  - it: drops an offline saved in Lemonade's config.json before each Lemonade in its pod starts, so they stay offline
+  - it: drops the saved settings that reach the network before each Lemonade in its pod starts, and its beacon, so they stay offline
     template: deployment.yaml
     asserts:
       - matchRegex:
           path: spec.template.spec.initContainers[0].command[2]
-          pattern: 'do sleep 2; done\nconfig=\$HOME/\.config/lemonade/config\.json\n\[ ! -e "\$config" \] \|\| perl [^\n]*delete \$c->\{offline\};[^\n]*\nlemond --host 127\.0\.0\.1 '
+          pattern: 'do sleep 2; done\nconfig=\$HOME/\.config/lemonade/config\.json\n\[ ! -e "\$config" \] \|\| perl [^\n]*delete @\$c\{qw\(offline model_catalogs telemetry cloud_providers\)\};[^\n]*\nlemond --host 127\.0\.0\.1 '
       - equal:
           path: spec.template.spec.containers[0].command
           value:
@@ -515,8 +534,8 @@ tests:
             - |
               set -eu
               config=$HOME/.config/lemonade/config.json
-              [ ! -e "$config" ] || perl -MJSON::PP -0777 -i -pe '$c = eval { decode_json($_) }; if (ref $c eq "HASH") { delete $c->{offline}; $_ = JSON::PP->new->pretty->canonical->encode($c) }' "$config"
-              exec lemond --host 0.0.0.0
+              [ ! -e "$config" ] || perl -MJSON::PP -0777 -i -pe '$c = eval { decode_json($_) }; if (ref $c eq "HASH") { delete @$c{qw(offline model_catalogs telemetry cloud_providers)}; $_ = JSON::PP->new->pretty->canonical->encode($c) }' "$config"
+              exec lemond --host 0.0.0.0 --no-broadcast
 
   - it: sets the settings Lemonade's pod saved aside while the download Job's Lemonade runs, and puts them back at its end
     template: download.yaml

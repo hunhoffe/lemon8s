@@ -252,12 +252,16 @@ def test_a_wrong_pin_fails_the_upgrade_and_lemonade_stays_stopped_until_an_upgra
     started_after_download()
 
 
-def test_lemonade_can_change_neither_its_engine_builds_nor_its_models_nor_the_jobs_record():
+def test_lemonade_can_change_nothing_on_its_volume_but_its_settings():
+    # Renaming a directory and making another in its place is how a writable parent would get around a read-only child.
     write = (
         'for file in "$HOME"/.cache/lemonade/bin/llamacpp/*/llama-server'
         ' "$HOME"/.cache/huggingface/hub/models--*/snapshots/*/*.gguf'
         ' "$HOME"/lemon8s/models; do'
-        ' if true >>"$file"; then echo "wrote $file"; fi; done'
+        ' if true >>"$file"; then echo "wrote $file"; fi; done;'
+        ' mv "$HOME/.cache" "$HOME/x" && echo "moved .cache";'
+        ' mkdir "$HOME/.cache2" && echo "made .cache2";'
+        ' echo probe >"$HOME/.config/probe" && rm "$HOME/.config/probe" && echo "wrote .config"'
     )
     tried = subprocess.run(
         ["kubectl", "-n", "lemonade", "exec", "deploy/lemonade", "-c", "lemonade"]
@@ -266,13 +270,15 @@ def test_lemonade_can_change_neither_its_engine_builds_nor_its_models_nor_the_jo
         capture_output=True,
         text=True,
     )
-    assert "wrote" not in tried.stdout, tried
+    assert tried.stdout.splitlines() == ["wrote .config"], tried
     refusals = [
         line for line in tried.stderr.splitlines() if "Read-only file system" in line
     ]
     assert any("/llama-server:" in line for line in refusals), tried
     assert any(".gguf:" in line for line in refusals), tried
     assert any("/lemon8s/models:" in line for line in refusals), tried
+    assert any("/.cache" in line and "mv" in line for line in refusals), tried
+    assert any("/.cache2" in line for line in refusals), tried
 
 
 def test_a_file_changed_after_the_download_keeps_lemonade_from_starting_until_an_upgrade(
