@@ -38,6 +38,7 @@ runs:
       env:
         FLAVOR: ${{ inputs.flavor }}
         LOAD_BALANCER: ${{ inputs.load-balancer }}
+        INSTALL_AS: ${{ inputs.install-as }}
       run: |
         # On Windows, the job has already loaded the image and the CLI that a Linux job built.
         if [ "$RUNNER_OS" != Windows ]; then
@@ -45,16 +46,18 @@ runs:
           docker build --target cli --output "type=local,dest=$RUNNER_TEMP/bin" crates
           bash .github/scripts/load-image.sh "$FLAVOR" l8s-gateway:ci
         fi
-        node=$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')
-        address=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')
         {
           echo "gateway: {enabled: true, image: l8s-gateway:ci}"
-          echo "node: $node"
           if [ "$LOAD_BALANCER" = true ]; then
             echo "service: {type: LoadBalancer}"
-            echo "tls: {ipAddresses: [$address]}"
           else
             echo "service: {type: ClusterIP}"
+          fi
+          # A namespace admin can't read Nodes, so the chart can't find the node and its address; everyone else
+          # tests those defaults. The tests reach a ClusterIP gateway at localhost, through a port-forward.
+          if [ "$INSTALL_AS" = namespace-admin ]; then
+            echo "node: $(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')"
+            echo "tls: {dnsNames: [localhost]}"
           fi
         } > "$RUNNER_TEMP/gateway.yaml"
 
@@ -69,7 +72,11 @@ runs:
         kubectl create namespace lemonade
         kubectl label namespace lemonade pod-security.kubernetes.io/enforce=restricted
         values=(-f tests/e2e/models.yaml)
-        [ -n "$UPGRADE_FROM" ] || [ "$GATEWAY" != true ] || values+=(-f tests/e2e/gateway.yaml -f "$RUNNER_TEMP/gateway.yaml")
+        if [ -z "$UPGRADE_FROM" ] && [ "$GATEWAY" = true ]; then
+          values+=(-f tests/e2e/gateway.yaml -f "$RUNNER_TEMP/gateway.yaml")
+        else
+          values+=(--set gateway.enabled=false)
+        fi
         # A fixed context keeps memory use the same everywhere: Lemonade's auto-tune reads /proc/meminfo, which ignores a container's memory limit.
         values=(--set devices=null --set backend=cpu --set settings.ctx_size=8192 "${values[@]}")
         if [ "$INSTALL_AS" = namespace-admin ]; then
@@ -86,7 +93,7 @@ runs:
           # Without the gateway, a namespace admin needs only --skip-crds: nothing else is cluster-scoped.
           kubectl create namespace plain
           kubectl -n plain create rolebinding ci-namespace-admin --clusterrole=admin --user=ci-namespace-admin
-          helm install plain "$CHART" --namespace plain --set devices=null --set backend=cpu --skip-crds --kube-as-user ci-namespace-admin
+          helm install plain "$CHART" --namespace plain --set devices=null --set backend=cpu --set gateway.enabled=false --skip-crds --kube-as-user ci-namespace-admin
           helm uninstall plain --namespace plain --kube-as-user ci-namespace-admin --wait
         fi
         kubectl -n lemonade rollout status deploy/lemonade --timeout=15m

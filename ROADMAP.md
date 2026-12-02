@@ -290,7 +290,7 @@ Lemonnetes aims to run on any host Lemonade serves from, with a GPU, an NPU, or 
 - **What it is:** ROCm's `HSA_USE_UDMABUF=1`, which charges GTT to the pod's own memory, so Kubernetes sees it.
 - **Why:** Kubernetes could then count GPU memory without an extended resource.
 - **Evidence:** on a Strix Halo, it charged GTT to the pod but prefilled 5.5% and decoded 3.9% slower than ROCm's default path, and on kernel 7.0 it panicked the host once, likely when large folios reached it ([findings](docs/findings.md#rocms-udmabuf-path-lets-kubernetes-see-gpu-memory-on-a-strix-halo-but-slowed-prefill-55-and-decode-39-and-once-crashed-the-host-on-kernel-70)).
-- **Brought in by:** a kernel with the fix (Linux 7.2 or later), a `/dev/udmabuf` that pods can use without privilege, and a Lemonade release on TheRock 10.2.0 or later; Lemonade 2026.48.3 ships TheRock 10.1.0.
+- **Brought in by:** a kernel with the fix (Linux 7.2 or later), a `/dev/udmabuf` that pods can use without privilege, and TheRock 10.2.0 or later, which Lemonade ships from 2026.49.0.
 
 ### Private models and a revision pin
 

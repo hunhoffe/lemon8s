@@ -47,6 +47,7 @@ deviceGroups: [992, 44]
 service:
   port: 13310
   type: NodePort
+  externalTrafficPolicy: Local
 apiKey:
   existingSecret: team-keys
 resources:

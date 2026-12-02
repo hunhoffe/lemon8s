@@ -65,10 +65,14 @@ jobs:
       - name: Chart
         run: |
           every=deploy/chart/lemonnetes/tests/all-values.yaml
-          helm lint --strict deploy/chart/lemonnetes --set "deviceGroups={992}"
+          helm lint --strict deploy/chart/lemonnetes --set "deviceGroups={992}" --set gateway.enabled=false
           helm lint --strict deploy/chart/lemonnetes -f "$every"
+          # Catalog entries join models after the schema checks values, so each goes through it here.
+          catalog=$(docker run --rm -i docker.io/mikefarah/yq:4.54.3@sha256:7834187596ad56fd5a81436114e0b0b9dd54c91bb43946d1f7145b2be5f9c3d2 -o=json -I=0 .models < deploy/chart/lemonnetes/catalog.yaml)
+          helm lint --strict deploy/chart/lemonnetes --set gateway.enabled=false --set "deviceGroups={992}" \
+            --set "gateway.apiServer.cidrs={192.0.2.1/32}" --set "gateway.apiServer.ports={6443}" --set-json "models=$catalog"
           {
-            helm template lemonade deploy/chart/lemonnetes --set "deviceGroups={992}"
+            helm template lemonade deploy/chart/lemonnetes --set "deviceGroups={992}" --set gateway.enabled=false
             echo ---
             helm template lemonade deploy/chart/lemonnetes -f "$every" | tee "$RUNNER_TEMP/every.yaml"
           } > "$RUNNER_TEMP/chart.yaml"
@@ -112,9 +116,9 @@ jobs:
         run: |
           [ "$(helm version --template '{{.Version}}')" = v3.22.1 ]
           every=deploy/chart/lemonnetes/tests/all-values.yaml
-          helm lint --strict deploy/chart/lemonnetes --set "deviceGroups={992}"
+          helm lint --strict deploy/chart/lemonnetes --set "deviceGroups={992}" --set gateway.enabled=false
           helm lint --strict deploy/chart/lemonnetes -f "$every"
-          helm template lemonade deploy/chart/lemonnetes --set "deviceGroups={992}" >/dev/null
+          helm template lemonade deploy/chart/lemonnetes --set "deviceGroups={992}" --set gateway.enabled=false >/dev/null
           helm template lemonade deploy/chart/lemonnetes -f "$every" >/dev/null
 
   rust:
@@ -291,19 +295,51 @@ jobs:
 
       - name: Upgrade again, then uninstall and install again, keeping the models' volume
         run: |
-          helm -n lemonade upgrade lemonade deploy/chart/lemonnetes --reset-then-reuse-values
+          helm -n lemonade upgrade lemonade deploy/chart/lemonnetes --reset-then-reuse-values --set gateway.enabled=false
           kubectl -n lemonade rollout status deploy/lemonade --timeout=15m
           helm -n lemonade uninstall lemonade --cascade foreground
           # The Deployment stays until its pods are gone; Helm's own --wait sometimes returns before then (helm/helm#32261).
           kubectl -n lemonade wait --for=delete deploy/lemonade --timeout=5m
           kubectl -n lemonade get pvc lemonade-models
-          helm install lemonade deploy/chart/lemonnetes --namespace lemonade --set devices=null --set backend=cpu
+          helm install lemonade deploy/chart/lemonnetes --namespace lemonade --set devices=null --set backend=cpu --set gateway.enabled=false
           kubectl -n lemonade rollout status deploy/lemonade --timeout=15m
           kubectl -n lemonade exec deploy/lemonade -- lemonade list --downloaded | grep -w "$MODEL"
 
       - name: Cluster state
         if: ${{ !success() }}
         run: bash .github/scripts/cluster-state.sh k3s
+
+  readme:
+    name: The README's steps, on K3s on the CPU
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - name: Try it's steps as written, with this checkout in place of the clone, and the CPU in place of the GPU
+        timeout-minutes: 40
+        run: |
+          script=$RUNNER_TEMP/try-it.sh
+          awk '/^## /{on = $0 == "## Try it"} on && /^   ```$/{code = 0} on && code{print substr($0, 4)} on && /^   ```bash$/{code = 1}' README.md > "$script"
+          clone='git clone https://github.com/lemonade-sdk/lemonnetes && cd lemonnetes'
+          install='helm install lemonade deploy/chart/lemonnetes '
+          if ! grep -qxF "$clone" "$script" || ! grep -qF "$install" "$script"; then
+            echo "::error::Try it no longer clones the repository and installs its chart as this job expects; update the job with it"
+            exit 1
+          fi
+          grep -vxF "$clone" "$script" | sed "s#^$install#&--set devices=null --set backend=cpu #" > "$script.ci"
+          bash -euo pipefail "$script.ci" | tee "$RUNNER_TEMP/try-it.log"
+          grep -q '"object": *"chat.completion"' "$RUNNER_TEMP/try-it.log"
+
+      - name: Cluster state
+        if: ${{ !success() }}
+        run: KUBECONFIG=~/.kube/k3s.yaml bash .github/scripts/cluster-state.sh k3s
 
   windows-builds:
     name: Gateway image and CLI for Windows
@@ -337,14 +373,16 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Download Rancher Desktop
+      - &download-rancher-desktop
+        name: Download Rancher Desktop
         run: |
           curl -fsSL -o rancher-desktop.msi \
             https://github.com/rancher-sandbox/rancher-desktop/releases/download/v1.25.0/Rancher.Desktop.Setup.1.25.0.msi
           echo "4d75ded96424bcf0429fa310cbf61fb057fbd7860f6376eecbc20ed2623372a393f5fb242efd6767ccb4b0091b096ee77e62c07097011864cc4be30014275ff0  rancher-desktop.msi" |
             sha512sum -c -
 
-      - name: Install Rancher Desktop
+      - &install-rancher-desktop
+        name: Install Rancher Desktop
         shell: pwsh
         run: |
           $log = "$env:RUNNER_TEMP\rancher-desktop-install.log"
@@ -354,7 +392,8 @@ jobs:
           # The CLIs the job builds and downloads, as cluster.sh puts them on PATH on Linux.
           "$env:RUNNER_TEMP\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
 
-      - name: Start Kubernetes in Rancher Desktop
+      - &start-rancher-desktop
+        name: Start Kubernetes in Rancher Desktop
         timeout-minutes: 10
         env:
           RD_LOGS_DIR: ${{ runner.temp }}/rd-logs
@@ -394,6 +433,58 @@ jobs:
           kubectl -n coder logs deploy/coder --tail=200 || true
           kubectl -n agents describe pods || true
           cat "$RUNNER_TEMP/port-forward.log" "$RUNNER_TEMP/port-forward-gateway.log" .demo/port-forward.log || true
+          tail -n 200 "$RUNNER_TEMP"/rd-logs/{k3s,background,wsl}.log || true
+
+  readme-windows:
+    name: The playbook's Windows steps, in Rancher Desktop
+    needs: windows-builds
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - *download-rancher-desktop
+      - *install-rancher-desktop
+      - *start-rancher-desktop
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows
+          path: ${{ runner.temp }}/windows
+
+      - name: Run it on Windows's steps as written, with this checkout and windows-builds' image and CLI in place of the clone and the build
+        timeout-minutes: 40
+        run: |
+          script=$RUNNER_TEMP/windows.sh
+          # Windows checks the playbook out with CRLF.
+          tr -d '\r' < docs/playbooks/lemonade-on-kubernetes.md |
+            awk '/^## /{on = $0 == "## Run it on Windows"} on && /^   ```$/{code = 0} on && code{print substr($0, 4)} on && /^   ```bash$/{code = 1}' > "$script"
+          replaced=(
+            'git clone https://github.com/lemonade-sdk/lemonnetes && cd lemonnetes'
+            'nerdctl --namespace k8s.io build -t l8s-gateway:dev crates'
+            'nerdctl build --target cli-windows --output type=local,dest=. crates'
+          )
+          for line in "${replaced[@]}"; do
+            grep -qxF "$line" "$script" ||
+              { echo "::error::Run it on Windows no longer has '$line' for this job to replace; update the job with it"; exit 1; }
+          done
+          nerdctl --namespace k8s.io load < "$RUNNER_TEMP/windows/gateway.tar"
+          nerdctl --namespace k8s.io tag l8s-gateway:ci l8s-gateway:dev
+          cp "$RUNNER_TEMP/windows/l8s.exe" .
+          grep -vxF "${replaced[@]/#/-e}" "$script" > "$script.ci"
+          bash -euo pipefail "$script.ci" | tee "$RUNNER_TEMP/windows.log"
+          grep -q '"object": *"chat.completion"' "$RUNNER_TEMP/windows.log"
+
+      - name: Cluster state
+        if: ${{ !success() }}
+        run: |
+          kubectl get pods,pvc,events -A || true
+          kubectl -n lemonade describe pod,pvc || true
+          kubectl -n lemonade logs deploy/lemonade --tail=200 || true
+          kubectl -n lemonade logs -l 'app.kubernetes.io/component in (download,scale)' --prefix --tail=200 || true
+          kubectl -n lemonade logs deploy/lemonade-gateway --tail=200 || true
           tail -n 200 "$RUNNER_TEMP"/rd-logs/{k3s,background,wsl}.log || true
 
   e2e-flavors:
@@ -465,7 +556,7 @@ jobs:
   checks:
     name: Checks
     if: always()
-    needs: [lint, rust, helm3, comment-slop, release-version, e2e-cpu, windows-builds, e2e-windows, e2e-flavors]
+    needs: [lint, rust, helm3, comment-slop, release-version, e2e-cpu, readme, windows-builds, e2e-windows, readme-windows, e2e-flavors]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
