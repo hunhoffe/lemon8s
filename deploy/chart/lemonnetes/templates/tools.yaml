@@ -188,6 +188,8 @@ spec:
           ports:
             - name: mcp
               containerPort: 8080
+            - name: metrics
+              containerPort: 9090
           readinessProbe:
             tcpSocket:
               port: mcp

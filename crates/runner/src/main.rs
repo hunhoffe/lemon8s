@@ -14,14 +14,20 @@
     )
 )]
 
+mod metrics;
 mod sandbox;
 
+use std::convert::Infallible;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use http::{Request, Response, StatusCode};
+use http_body_util::Full;
+use hyper::body::{Bytes, Incoming};
 use hyper::server::conn::http1;
+use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
 use rmcp::model::{
@@ -40,9 +46,11 @@ use tracing_subscriber::filter::Targets;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
+use crate::metrics::Metrics;
 use crate::sandbox::{Language, MAX_OUTPUT, Sandboxes};
 
 const LISTEN: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::UNSPECIFIED), 8080);
+const METRICS: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::UNSPECIFIED), 9090);
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 /// The longest program a call takes.
 const MAX_CODE: u64 = 256 << 10;
@@ -53,6 +61,7 @@ struct Runner {
     /// Runs at once; a call past them is told to try again.
     runs: Arc<Semaphore>,
     limit: Duration,
+    metrics: Arc<Metrics>,
 }
 
 impl Runner {
@@ -121,6 +130,7 @@ impl ServerHandler for Runner {
             .into());
         };
         let Ok(_run) = self.runs.clone().try_acquire_owned() else {
+            self.metrics.ended("busy");
             return Ok(failed("the code runner is busy; try again shortly").into());
         };
         let result = match self.sandboxes.run(language, code).await {
@@ -130,6 +140,12 @@ impl ServerHandler for Runner {
                     exit_code = ran.exit_code,
                     "ran a program"
                 );
+                self.metrics.started(ran.started_in);
+                self.metrics.ended(if ran.exit_code.is_some() {
+                    "exited"
+                } else {
+                    "timed_out"
+                });
                 let text = |o: &sandbox::Output| String::from_utf8_lossy(&o.kept).into_owned();
                 let result = json!({
                     "exitCode": ran.exit_code,
@@ -147,6 +163,7 @@ impl ServerHandler for Runner {
             }
             Err(sandbox::Failed(why)) => {
                 tracing::warn!(why, "a program didn't run");
+                self.metrics.ended("failed");
                 failed(&why)
             }
         };
@@ -172,11 +189,40 @@ async fn run() -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())?;
     let limit = Duration::from_secs(limit);
+    let metrics = Arc::new(Metrics::default());
     let runner = Runner {
         sandboxes: Arc::new(Sandboxes::new(client, &namespace, pool, limit)),
         runs: Arc::new(Semaphore::new(runs)),
         limit,
+        metrics: metrics.clone(),
     };
+    let scraped = TcpListener::bind(METRICS)
+        .await
+        .map_err(|e| format!("{METRICS}: {e}"))?;
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = scraped.accept().await else {
+                continue;
+            };
+            let metrics = metrics.clone();
+            let service = service_fn(move |request: Request<Incoming>| {
+                let (status, body) = if request.uri().path() == "/metrics" {
+                    (StatusCode::OK, metrics.encode())
+                } else {
+                    (StatusCode::NOT_FOUND, String::new())
+                };
+                let mut response = Response::new(Full::new(Bytes::from(body)));
+                *response.status_mut() = status;
+                std::future::ready(Ok::<_, Infallible>(response))
+            });
+            tokio::spawn(
+                http1::Builder::new()
+                    .timer(TokioTimer::new())
+                    .header_read_timeout(HEADER_TIMEOUT)
+                    .serve_connection(TokioIo::new(stream), service),
+            );
+        }
+    });
     // Stateless, answered in JSON: each call stands alone, as each sandbox does.
     let config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
@@ -191,7 +237,7 @@ async fn run() -> Result<(), String> {
     let listener = TcpListener::bind(LISTEN)
         .await
         .map_err(|e| format!("{LISTEN}: {e}"))?;
-    tracing::info!(listen = %LISTEN, "serving");
+    tracing::info!(listen = %LISTEN, metrics = %METRICS, "serving");
     loop {
         let Ok((stream, _)) = listener.accept().await else {
             continue;
