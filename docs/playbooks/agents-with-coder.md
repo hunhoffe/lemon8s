@@ -67,14 +67,15 @@ For another model, take its pins as [Declare models](lemonade-on-kubernetes.md#d
 
 ## Give a person an agent
 
-These steps use the CLIs the demo left in `.demo`, from the repository's root:
+These steps use the CLIs the demo left in `.demo`, from the repository's root, and issue keys as `demo.sh` does, acting as `l8s-demo` in `l8s:operators`, which needs the right to impersonate that group, as the playbook's [gateway steps](lemonade-on-kubernetes.md#give-each-person-a-key) say:
 
 ```bash
 export CODER_CONFIG_DIR=$PWD/.demo/coder-config CODER_USE_KEYRING=false PATH=$PWD/.demo/bin:$PATH
+export L8S_AS=l8s-demo L8S_AS_GROUPS=l8s:operators
 ```
 
 1. Add them to Coder, in the dashboard's **Admin settings**, **Users**, or with `coder users create --username lee --email lee@example.com`, which prints their password.
-2. Give them a Lemonnetes User, with the tags they're cleared for, as the playbook's [gateway steps](lemonade-on-kubernetes.md#give-each-person-a-key) do, then issue their key, as a member of `l8s:operators` as that playbook says, straight into the Secret their workspaces read, named for their Coder user ID, which stays theirs when usernames change:
+2. Give them a Lemonnetes User, with the tags they're cleared for, as the playbook's [gateway steps](lemonade-on-kubernetes.md#give-each-person-a-key) do, then issue their key straight into the Secret their workspaces read, named for their Coder user ID, which stays theirs when usernames change:
 
    ```bash
    id=$(coder users show lee -o json | jq -b -r .id)
