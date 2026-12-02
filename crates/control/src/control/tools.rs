@@ -1,0 +1,427 @@
+//! Tools: whether a session may call one, each `Tool`'s status, and agentgateway's configuration,
+//! which holds every tool control serves and the rule of each, so it changes only with a `Tool`.
+
+use kube::ResourceExt;
+use policy::{Denial, Label};
+use serde_json::{Value, json};
+
+use super::{Audit, CONDITION_TYPES, Control};
+use crate::call::ErrorReply;
+use crate::crd::{Approval, Isolation, Tool};
+use crate::wire::{KeyHash, Name};
+
+/// The header agentgateway reads a session's tags from: sorted, comma-separated, and empty for
+/// public data. The gateway sets it, and drops any a client sent.
+pub const TAGS_HEADER: &str = "l8s-tags";
+/// The port agentgateway serves MCP on.
+pub const AGENTGATEWAY_PORT: u16 = 3000;
+/// How long agentgateway waits for a tool server's answer, by default 10 s: as long as the gateway
+/// waits for agentgateway's. Each tool bounds its own work within it.
+const TOOL_TIMEOUT: &str = "600s";
+
+/// Why control doesn't serve a `Tool` yet.
+enum Unserved {
+    PerLabelNotBuilt,
+    ApprovalNotBuilt,
+}
+
+fn served(tool: &Tool) -> Result<(), Unserved> {
+    if tool.spec.isolation != Isolation::PerCall {
+        Err(Unserved::PerLabelNotBuilt)
+    } else if tool.spec.approval != Approval::Never {
+        Err(Unserved::ApprovalNotBuilt)
+    } else {
+        Ok(())
+    }
+}
+
+impl Control {
+    /// The tool's `Accepted` and `Ready` conditions, as (type, status, reason, message).
+    pub(crate) fn tool_conditions(
+        &self,
+        tool: &Tool,
+    ) -> [(&'static str, bool, &'static str, String); 2] {
+        let [accepted, ready] = CONDITION_TYPES;
+        if let Err(unserved) = served(tool) {
+            let (reason, message) = match unserved {
+                Unserved::PerLabelNotBuilt => (
+                    "PerLabelNotBuilt",
+                    "isolation perLabel isn't built yet: use perCall",
+                ),
+                Unserved::ApprovalNotBuilt => (
+                    "ApprovalNotBuilt",
+                    "approval always and agent aren't enforced yet: use never",
+                ),
+            };
+            return [
+                (accepted, false, reason, message.to_owned()),
+                (ready, false, "NotAdmitted", String::new()),
+            ];
+        }
+        let approved = Label::new(&tool.spec.approved_for);
+        let serves = if tool.spec.capabilities.internet {
+            "serves public sessions only, since it reaches the internet".to_owned()
+        } else if approved == Label::public() {
+            "serves public sessions only".to_owned()
+        } else {
+            format!("serves sessions whose tags are all within {approved}")
+        };
+        let service = &tool.spec.server.service.name;
+        let slices = self.inner.stores.endpoint_slices.state_filter(|slice| {
+            slice.labels().get("kubernetes.io/service-name") == Some(service)
+        });
+        let any_ready = slices
+            .iter()
+            .flat_map(|s| s.endpoints.iter().flatten())
+            .any(|e| e.conditions.as_ref().and_then(|c| c.ready) != Some(false));
+        let (status, reason, message) = if slices.is_empty() {
+            (
+                false,
+                "NoEndpointSlices",
+                format!("Service {service} has no EndpointSlice"),
+            )
+        } else if any_ready {
+            (true, "ToolReady", String::new())
+        } else {
+            (
+                false,
+                "EndpointNotReady",
+                format!("Service {service} has no ready endpoint"),
+            )
+        };
+        [
+            (accepted, true, "Applied", serves),
+            (ready, status, reason, message),
+        ]
+    }
+
+    /// Whether `key`'s session may call `tool` now, audited: its label within its person's
+    /// clearance, and the tool served and approved for each of its tags. Returns the label.
+    pub fn check_tool(&self, key: &KeyHash, tool: &Name) -> Result<Label, ErrorReply> {
+        let holder = self.holder(key)?;
+        let audit = Audit {
+            tool: Some(tool.as_str()),
+            ..Audit::of("tool_call", &holder)
+        };
+        let decided =
+            policy::within_clearance(&holder.label, &Label::new(&holder.user.spec.clearance))
+                .and_then(|()| {
+                    let found = self
+                        .get(&self.inner.stores.tools, tool.as_str())
+                        .filter(|t| served(t).is_ok())
+                        .ok_or(Denial::UnknownTool)?;
+                    policy::tool_receives(
+                        &holder.label,
+                        &Label::new(&found.spec.approved_for),
+                        found.spec.capabilities.internet,
+                    )
+                });
+        match decided {
+            Ok(()) => {
+                audit.write(Ok(()));
+                Ok(holder.label)
+            }
+            Err(denial) => {
+                audit.write(Err(&denial));
+                Err(denial.into())
+            }
+        }
+    }
+
+    /// agentgateway's configuration: one route, `/mcp`, to every tool control serves, each
+    /// allowed by a rule on the session's tags in `TAGS_HEADER`, which also keeps it out of
+    /// `tools/list` for sessions it doesn't serve. A tool server that doesn't answer is skipped,
+    /// since by default one would fail every session's `initialize`.
+    pub fn tools_config(&self) -> Value {
+        let mut tools: Vec<_> = self
+            .inner
+            .stores
+            .tools
+            .state()
+            .into_iter()
+            .filter(|t| served(t).is_ok() && t.metadata.deletion_timestamp.is_none())
+            .collect();
+        tools.sort_by_key(|t| t.name_any());
+        let namespace = &self.inner.namespace;
+        let tags = format!("request.headers[{}]", json!(TAGS_HEADER));
+        let mut targets = Vec::new();
+        let mut rules = Vec::new();
+        for tool in &tools {
+            let name = tool.name_any();
+            let server = &tool.spec.server;
+            targets.push(json!({
+                "name": name,
+                "mcp": {"host": format!(
+                    "http://{}.{namespace}.svc:{}{}",
+                    server.service.name, server.port, server.path
+                )},
+            }));
+            let approved: Vec<String> = Label::new(&tool.spec.approved_for)
+                .compartments()
+                .map(|c| c.as_str().to_owned())
+                .collect();
+            let receives = if tool.spec.capabilities.internet || approved.is_empty() {
+                format!("{tags} == \"\"")
+            } else {
+                format!(
+                    "({tags} == \"\" || {tags}.split(\",\").all(t, t in {}))",
+                    json!(approved)
+                )
+            };
+            rules.push(
+                json!({"allow": format!("mcp.tool.target == {} && {receives}", json!(name))}),
+            );
+        }
+        let routes = if tools.is_empty() {
+            Vec::new()
+        } else {
+            vec![json!({
+                "name": "tools",
+                "matches": [{"path": {"exact": "/mcp"}}],
+                "policies": {
+                    "mcpAuthorization": {"rules": rules},
+                    "timeout": {"backendRequestTimeout": TOOL_TIMEOUT},
+                },
+                "backends": [{"mcp": {"prefixMode": "always", "failureMode": "failOpen", "targets": targets}}],
+            })]
+        };
+        json!({"binds": [{"port": AGENTGATEWAY_PORT, "listeners": [{"routes": routes}]}]})
+    }
+}
+
+#[cfg(all(test, not(feature = "shuttle")))]
+mod tests {
+    use std::time::Duration;
+
+    use k8s_openapi::api::core::v1::Node;
+    use k8s_openapi::api::discovery::v1::EndpointSlice;
+    use k8s_openapi::apimachinery::pkg::apis::meta::v1::{ObjectMeta, Time};
+    use k8s_openapi::jiff::{SignedDuration, Timestamp};
+    use kube::runtime::reflector::{self, store::Writer};
+    use kube::runtime::watcher;
+    use kube::{Api, Client, Config, Resource};
+    use policy::Denial;
+    use serde_json::json;
+
+    use super::super::{Control, Stores};
+    use crate::crd::{Model, ModelDeployment, Session, SessionSpec, Tool, User, UserSpec};
+    use crate::wire::{KeyHash, Name};
+
+    struct World {
+        control: Control,
+        tools: Writer<Tool>,
+        slices: Writer<EndpointSlice>,
+    }
+
+    fn meta(name: &str) -> ObjectMeta {
+        ObjectMeta {
+            name: Some(name.to_owned()),
+            namespace: Some("lemonade".to_owned()),
+            uid: Some(format!("uid-{name}")),
+            ..ObjectMeta::default()
+        }
+    }
+
+    /// Needs a Tokio runtime, for the client control is built with. Control with every cache listed, and alice, cleared for finance and legal, holding a key
+    /// at each of `labels`: key `i` is `KeyHash([i; 32])`.
+    fn world(labels: &[&[&str]]) -> World {
+        let (users, mut users_writer) = reflector::store();
+        let (sessions, mut sessions_writer) = reflector::store();
+        let (tools, tools_writer) = reflector::store();
+        let (endpoint_slices, slices_writer) = reflector::store();
+        let client = Client::try_from(Config::new("http://127.0.0.1:1".parse().unwrap())).unwrap();
+        let control = Control::new(
+            Stores {
+                users,
+                sessions,
+                models: reflector::store().0,
+                deployments: reflector::store().0,
+                nodes: reflector::store().0,
+                endpoint_slices,
+                tools,
+            },
+            Api::namespaced(client, "lemonade"),
+            "lemonade",
+            Duration::from_secs(3600),
+        );
+        let alice = User {
+            metadata: meta("alice"),
+            spec: UserSpec {
+                clearance: vec!["finance".to_owned(), "legal".to_owned()],
+            },
+        };
+        for (i, label) in (0u8..).zip(labels) {
+            let session: Session = Session {
+                metadata: ObjectMeta {
+                    creation_timestamp: Some(Time(Timestamp::now())),
+                    owner_references: alice.owner_ref(&()).map(|owner| vec![owner]),
+                    ..meta(&String::from(KeyHash([i; 32])))
+                },
+                spec: SessionSpec {
+                    label: label.iter().map(|t| (*t).to_owned()).collect(),
+                    expires_at: Time(Timestamp::now() + SignedDuration::from_mins(30)),
+                },
+            };
+            sessions_writer.apply_watcher_event(&watcher::Event::Apply(session));
+        }
+        users_writer.apply_watcher_event(&watcher::Event::Apply(alice));
+        control.observe::<User>(&Ok(watcher::Event::InitDone));
+        control.observe::<Session>(&Ok(watcher::Event::InitDone));
+        control.observe::<Model>(&Ok(watcher::Event::InitDone));
+        control.observe::<ModelDeployment>(&Ok(watcher::Event::InitDone));
+        control.observe::<Node>(&Ok(watcher::Event::InitDone));
+        control.observe::<EndpointSlice>(&Ok(watcher::Event::InitDone));
+        control.observe::<Tool>(&Ok(watcher::Event::InitDone));
+        World {
+            control,
+            tools: tools_writer,
+            slices: slices_writer,
+        }
+    }
+
+    fn tool(name: &str, approved_for: &[&str], internet: bool) -> Tool {
+        serde_json::from_value(json!({
+            "metadata": meta(name),
+            "spec": {
+                "server": {"service": {"name": name}, "port": 8080},
+                "capabilities": {"internet": internet, "credential": false, "sideEffects": false},
+                "approvedFor": approved_for,
+                "isolation": "perCall",
+            },
+        }))
+        .unwrap()
+    }
+
+    fn denial(control: &Control, key: u8, tool: &str) -> Option<Denial> {
+        control
+            .check_tool(&KeyHash([key; 32]), &Name::new(tool).unwrap())
+            .err()
+            .map(|reply| reply.denial.unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_tool_serves_a_session_whose_every_tag_it_is_approved_for() {
+        let mut world = world(&[&[], &["finance"], &["finance", "legal"]]);
+        world.tools.apply_watcher_event(&watcher::Event::Apply(tool(
+            "runner",
+            &["finance"],
+            false,
+        )));
+
+        assert_eq!(denial(&world.control, 0, "runner"), None);
+        assert_eq!(denial(&world.control, 1, "runner"), None);
+        assert_eq!(
+            denial(&world.control, 2, "runner"),
+            Some(Denial::ToolServesOtherLabel)
+        );
+        assert_eq!(
+            denial(&world.control, 1, "absent"),
+            Some(Denial::UnknownTool)
+        );
+    }
+
+    #[tokio::test]
+    async fn an_internet_tool_serves_public_sessions_only_whatever_it_is_approved_for() {
+        let mut world = world(&[&[], &["finance"]]);
+        world
+            .tools
+            .apply_watcher_event(&watcher::Event::Apply(tool("search", &["finance"], true)));
+
+        assert_eq!(denial(&world.control, 0, "search"), None);
+        assert_eq!(
+            denial(&world.control, 1, "search"),
+            Some(Denial::InternetToolPublicOnly)
+        );
+        let [(_, accepted, _, message), _] =
+            world
+                .control
+                .tool_conditions(&tool("search", &["finance"], true));
+        assert!(accepted);
+        assert_eq!(
+            message,
+            "serves public sessions only, since it reaches the internet"
+        );
+    }
+
+    #[tokio::test]
+    async fn per_label_tools_and_approvals_are_refused_until_they_are_built() {
+        let mut world = world(&[&[]]);
+        let mut per_label = tool("docs", &[], false);
+        per_label.spec.isolation = crate::crd::Isolation::PerLabel;
+        let mut approved = tool("runner", &[], false);
+        approved.spec.approval = crate::crd::Approval::Agent;
+        for (tool, reason) in [
+            (per_label, "PerLabelNotBuilt"),
+            (approved, "ApprovalNotBuilt"),
+        ] {
+            let name = tool.metadata.name.clone().unwrap();
+            let [(_, accepted, why, _), (_, ready, _, _)] = world.control.tool_conditions(&tool);
+            assert_eq!((accepted, why, ready), (false, reason, false));
+            world
+                .tools
+                .apply_watcher_event(&watcher::Event::Apply(tool));
+            assert_eq!(denial(&world.control, 0, &name), Some(Denial::UnknownTool));
+        }
+        assert_eq!(
+            world.control.tools_config()["binds"][0]["listeners"][0]["routes"],
+            json!([])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_tool_is_ready_once_its_service_has_a_ready_endpoint() {
+        let mut world = world(&[]);
+        let runner = tool("runner", &[], false);
+        let ready = |world: &World| world.control.tool_conditions(&runner)[1].2;
+        assert_eq!(ready(&world), "NoEndpointSlices");
+        let slice = |ready: bool| -> EndpointSlice {
+            serde_json::from_value(json!({
+                "metadata": {"name": "runner-x", "namespace": "lemonade",
+                             "labels": {"kubernetes.io/service-name": "runner"}},
+                "addressType": "IPv4",
+                "endpoints": [{"addresses": ["10.0.0.1"], "conditions": {"ready": ready}}],
+            }))
+            .unwrap()
+        };
+        world
+            .slices
+            .apply_watcher_event(&watcher::Event::Apply(slice(false)));
+        assert_eq!(ready(&world), "EndpointNotReady");
+        world
+            .slices
+            .apply_watcher_event(&watcher::Event::Apply(slice(true)));
+        assert_eq!(ready(&world), "ToolReady");
+    }
+
+    #[tokio::test]
+    async fn agentgateways_configuration_allows_each_tool_by_the_sessions_tags() {
+        let mut world = world(&[]);
+        for tool in [
+            tool("runner", &["legal", "finance"], false),
+            tool("search", &["finance"], true),
+            tool("notes", &[], false),
+        ] {
+            world
+                .tools
+                .apply_watcher_event(&watcher::Event::Apply(tool));
+        }
+
+        assert_eq!(
+            world.control.tools_config(),
+            json!({"binds": [{"port": 3000, "listeners": [{"routes": [{
+                "name": "tools",
+                "matches": [{"path": {"exact": "/mcp"}}],
+                "policies": {"timeout": {"backendRequestTimeout": "600s"}, "mcpAuthorization": {"rules": [
+                    {"allow": r#"mcp.tool.target == "notes" && request.headers["l8s-tags"] == """#},
+                    {"allow": r#"mcp.tool.target == "runner" && (request.headers["l8s-tags"] == "" || request.headers["l8s-tags"].split(",").all(t, t in ["finance","legal"]))"#},
+                    {"allow": r#"mcp.tool.target == "search" && request.headers["l8s-tags"] == """#},
+                ]}},
+                "backends": [{"mcp": {"prefixMode": "always", "failureMode": "failOpen", "targets": [
+                    {"name": "notes", "mcp": {"host": "http://notes.lemonade.svc:8080/mcp"}},
+                    {"name": "runner", "mcp": {"host": "http://runner.lemonade.svc:8080/mcp"}},
+                    {"name": "search", "mcp": {"host": "http://search.lemonade.svc:8080/mcp"}},
+                ]}}],
+            }]}]}]})
+        );
+    }
+}

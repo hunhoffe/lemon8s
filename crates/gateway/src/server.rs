@@ -779,7 +779,7 @@ mod tests {
 
     use control::crd::{
         Checkpoint, Model, ModelDeployment, ModelDeploymentSpec, ModelSpec, ServiceRef, Session,
-        SessionSpec, User, UserSpec,
+        SessionSpec, Tool, User, UserSpec,
     };
     use control::{DEFAULT_MAX_SESSION_LIFETIME, Stores};
     use futures::stream::{self, StreamExt};
@@ -865,6 +865,7 @@ mod tests {
                 deployments,
                 nodes,
                 endpoint_slices,
+                tools: reflector::store().0,
             },
             kube::Api::namespaced(client, NAMESPACE),
             NAMESPACE,
@@ -883,6 +884,7 @@ mod tests {
         control.observe::<ModelDeployment>(&Ok(watcher::Event::InitDone));
         control.observe::<Node>(&Ok(watcher::Event::InitDone));
         control.observe::<EndpointSlice>(&Ok(watcher::Event::InitDone));
+        control.observe::<Tool>(&Ok(watcher::Event::InitDone));
         (control, sessions_writer)
     }
 
@@ -1443,6 +1445,7 @@ mod tests {
                 deployments: reflector::store().0,
                 nodes: reflector::store().0,
                 endpoint_slices: reflector::store().0,
+                tools: reflector::store().0,
             },
             kube::Api::namespaced(client, NAMESPACE),
             NAMESPACE,

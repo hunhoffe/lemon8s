@@ -238,8 +238,91 @@ impl JsonSchema for Files {
     }
 }
 
-/// What control made of a `ModelDeployment`, in the Kubernetes condition convention: `Accepted`
-/// (its `Model` exists, or why not) and `Ready` (the engine can take work).
+/// A tool that keys reach through the gateway's `/mcp`, served by an MCP server in this namespace.
+/// `metadata.name` is the prefix of its tools' names, as `NAME_tool`, so it holds no underscore.
+#[derive(CustomResource, KubeSchema, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[kube(
+    group = "l8s.io",
+    version = "v1alpha1",
+    kind = "Tool",
+    namespaced,
+    status = "ResourceStatus",
+    shortname = "l8stool",
+    validation = Rule::new("self.metadata.name.matches('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$')")
+        .message("a Tool's name is a DNS label: lowercase letters, digits, and hyphens"),
+    printcolumn = r#"{"name":"Isolation","type":"string","jsonPath":".spec.isolation"}"#,
+    printcolumn = r#"{"name":"Approved","type":"string","jsonPath":".spec.approvedFor"}"#,
+    printcolumn = r#"{"name":"Internet","type":"boolean","jsonPath":".spec.capabilities.internet"}"#,
+    printcolumn = r#"{"name":"Ready","type":"string","jsonPath":".status.conditions[?(@.type==\"Ready\")].status"}"#,
+    printcolumn = r#"{"name":"Age","type":"date","jsonPath":".metadata.creationTimestamp"}"#
+)]
+#[x_kube(validation = Rule::new("self.server == oldSelf.server && self.capabilities == oldSelf.capabilities && self.approvedFor == oldSelf.approvedFor && self.isolation == oldSelf.isolation")
+    .message("only approval changes: create a new Tool"))]
+#[serde(rename_all = "camelCase")]
+pub struct ToolSpec {
+    /// The tool's MCP server, speaking MCP's streamable HTTP.
+    pub server: ToolServer,
+    /// What the tool can do beyond its answer.
+    pub capabilities: Capabilities,
+    /// Tags whose data the tool may receive: it serves sessions whose tags are all here, and only
+    /// public sessions if it reaches the internet.
+    #[schemars(with = "Tags")]
+    pub approved_for: Vec<String>,
+    /// `perCall`: each call runs somewhere new, deleted after it. `perLabel`: one server instance
+    /// per label in use.
+    pub isolation: Isolation,
+    /// When a person approves a call first: `never`, `always`, or when an agent's key makes it.
+    #[serde(default)]
+    pub approval: Approval,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, KubeSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolServer {
+    /// The Service in front of the server, in this namespace.
+    pub service: ServiceRef,
+    #[schemars(range(min = 1, max = 65535))]
+    pub port: u16,
+    /// The MCP endpoint's path.
+    #[serde(default = "mcp_path")]
+    #[schemars(length(max = 255), pattern(r"^/[A-Za-z0-9._~/-]*$"))]
+    pub path: String,
+}
+
+fn mcp_path() -> String {
+    "/mcp".to_owned()
+}
+
+/// Each is stated, none assumed.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, KubeSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Capabilities {
+    /// It reaches the internet.
+    pub internet: bool,
+    /// It holds a credential of its own, such as an API key.
+    pub credential: bool,
+    /// It changes something outside its answer, such as a file or a ticket.
+    pub side_effects: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum Isolation {
+    PerCall,
+    PerLabel,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum Approval {
+    #[default]
+    Never,
+    Always,
+    Agent,
+}
+
+/// What control made of a `ModelDeployment` or a `Tool`, in the Kubernetes condition convention:
+/// `Accepted` (control serves it, or why not) and `Ready` (it can take work).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default, schemars::JsonSchema)]
 pub struct ResourceStatus {
     /// Keyed by `type`, so control's server-side apply leaves other writers' conditions alone.
@@ -255,5 +338,6 @@ pub fn definitions() -> Vec<CustomResourceDefinition> {
         Session::crd(),
         ModelDeployment::crd(),
         Model::crd(),
+        Tool::crd(),
     ]
 }

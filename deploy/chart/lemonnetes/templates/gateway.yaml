@@ -21,13 +21,13 @@ metadata:
     {{- include "l8s.gatewayLabels" . | nindent 4 }}
 rules:
   - apiGroups: ["l8s.io"]
-    resources: ["users", "models", "modeldeployments"]
+    resources: ["users", "models", "modeldeployments", "tools"]
     verbs: ["list", "watch"]
   - apiGroups: ["l8s.io"]
     resources: ["sessions"]
     verbs: ["delete", "list", "watch"]
   - apiGroups: ["l8s.io"]
-    resources: ["modeldeployments/status"]
+    resources: ["modeldeployments/status", "tools/status"]
     verbs: ["patch"]
   - apiGroups: ["discovery.k8s.io"]
     resources: ["endpointslices"]

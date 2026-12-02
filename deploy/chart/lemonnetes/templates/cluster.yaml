@@ -38,7 +38,7 @@ metadata:
     rbac.authorization.k8s.io/aggregate-to-admin: "true"
 rules:
   - apiGroups: ["l8s.io"]
-    resources: ["users", "sessions", "models", "modeldeployments", "modeldeployments/status"]
+    resources: ["users", "sessions", "models", "modeldeployments", "modeldeployments/status", "tools", "tools/status"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
 ---
 # Only l8s:operators issue keys, each to exactly one User, who never changes.

@@ -41,3 +41,16 @@ pub fn serves(label: &Label, engine: &Label) -> Result<(), Denial> {
         Err(Denial::DeploymentServesOtherLabel)
     }
 }
+
+/// A tool approved for `approved` may receive a session's data at `label` if every tag of it is
+/// approved, and only public data if it reaches the internet, whatever it's approved for. A tool
+/// keeps nothing between calls, so it needn't serve one label alone, as an engine does.
+pub fn tool_receives(label: &Label, approved: &Label, internet: bool) -> Result<(), Denial> {
+    if internet && *label != Label::public() {
+        Err(Denial::InternetToolPublicOnly)
+    } else if label.is_subset(approved) {
+        Ok(())
+    } else {
+        Err(Denial::ToolServesOtherLabel)
+    }
+}

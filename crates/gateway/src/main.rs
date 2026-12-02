@@ -138,6 +138,7 @@ async fn run() -> Result<(), String> {
         kube_config,
         &namespace,
         Duration::from_secs(max_days.saturating_mul(86_400)),
+        std::env::var("L8S_TOOLS_CONFIGMAP").ok(),
     )
     .map_err(|e| e.to_string())?;
     let gateway = Arc::new(Gateway::new(
