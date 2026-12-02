@@ -49,7 +49,7 @@ Lemonade's MCP tools choose engines inside its pod and bypass routing by exact l
 
 ### Agents' keys
 
-A Session gains an optional agent name and tool list, never wider than the person's clearance, and the audit shows "agent X for person Y". Every tool call and sandbox carries the caller's kind, never an identity: a person, an agent with a person present (such as Claude Code in Coder), an unattended agent, or unknown. The key carries it, set when it's issued, and approval rules may depend on it.
+A Session gains an optional agent name and tool list, never wider than the person's clearance, and the audit shows "agent X for person Y". Every tool call and sandbox carries the caller's kind, never an identity: `person`, `agent-supervised` (an agent with a person present to approve, such as Claude Code in a Coder workspace), `agent-unattended`, or `unknown`. The key carries it, set when it's issued, as in `l8s key create --agent NAME [--unattended]`, and a Coder workspace's key is supervised by default. Approval rules may depend on it: always ask for an unattended agent's call, and ask a supervised session's person inline. Part 1 already passes the kind from the gateway to the tool servers, which label each sandbox with it, as `unknown`; part 4 fills it in.
 
 ## Four parts
 
@@ -62,6 +62,7 @@ A Session gains an optional agent name and tool list, never wider than the perso
 
 - **MCP's 2026-07-28 revision.** It replaces `initialize` with `server/discover` and per-request metadata, and adds HTTP headers that repeat the method and tool name. The gateway passes the methods of the 2025-11-25 revision only, so a client speaks that revision or an earlier one. Passing the new revision means checking that those headers match the body.
 - **Open WebUI holds one key per connection.** An admin adds an MCP connection with one key, so everyone who uses it works at that key's label. Access control in Open WebUI scopes the connection to the people cleared for it; a key per person would need Open WebUI to send each person's own.
+- **A key on `/mcp` and MCP's authorization.** MCP's authorization is OAuth 2.1; whether a bearer key fits clients that expect it is open. Claude Code and Open WebUI take a bearer key in a header.
 - **A tool's own timeout.** agentgateway waits 600 seconds for any tool, as the gateway waits for agentgateway; each tool bounds its own work.
 
 ## Checked instead

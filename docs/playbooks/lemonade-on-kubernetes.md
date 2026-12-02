@@ -254,7 +254,11 @@ With tools on, the gateway serves MCP at `/mcp`, and each key sees and calls onl
    curl -fsSL -o agent-sandbox.yaml https://github.com/kubernetes-sigs/agent-sandbox/releases/download/v1.0.12/sandbox-with-extensions.yaml
    echo "1fe83dff2536a643edf7d001c4585d77155176f6d570204f408159d9ac9d0fe5  agent-sandbox.yaml" | sha256sum -c
    kubectl apply --server-side -f agent-sandbox.yaml
+   kubectl -n agent-sandbox-system create configmap agent-sandbox-config --from-literal=allowed-label-domains=l8s.io
+   kubectl -n agent-sandbox-system rollout restart deploy/agent-sandbox-controller
    ```
+
+   The ConfigMap lets the code runner label each sandbox's pod with its caller's kind, `l8s.io/caller-kind`; without it, no sandbox starts, and each call fails after a minute with agent-sandbox's reason.
 
 2. Turn tools on, with the tags whose data the code runner may receive; without tags, it serves public keys only. A cluster admin who applies the chart's cluster-scoped objects for a namespace admin, as [above](#give-each-person-a-key-through-the-gateway), does so again with these values, since the sandboxes' namespace, `lemonade-sandboxes`, is among them:
 
