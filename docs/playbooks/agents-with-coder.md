@@ -63,7 +63,7 @@ engines:
 
 `demo.yaml` keeps `engineParallel: 1`, one slot, and a slot serves one conversation at a time: while one person's request runs, the gateway holds the others', and answers 429 `engine_busy` to one that waits 30 seconds. For several people, raise it; each slot takes another `ctxSize` of KV cache in the GPU's memory.
 
-For another model, take its pins as [Declare models](lemonade-on-kubernetes.md#declare-models) says. Claude Code's first request holds about 9,500 tokens of its own instructions and tools, so give the engine a `ctxSize` of 32,768 or more. Claude Code keeps room for its answer inside its context, so the template caps each answer at 4,096 tokens, its `max_output_tokens`, beside the context, `context_tokens`. On a Strix Halo's GPU, through the gateway, at 32,768 tokens without the cap, Claude Code compacted in every one of 15 task runs, 12 of them three times, where it stops with "Autocompact is thrashing", and refused some prompts as too long; with the cap, it compacted once, and its next turn answered with a code planted before. At 24,576 tokens without the cap, it refused every prompt without sending it. A later turn reuses the engine's prompt cache for the conversation so far, while the conversation holds one of the engine's `engineParallel` slots: on a Strix Halo's CPU, with the demo's engine, Claude Code's first request through the gateway processed 9,459 tokens in 14.8 seconds, and the same request again processed 1. With more people taking turns than the engine has slots, a turn processes its whole conversation again. People with the same tags share the cache, with what that lets them infer, as the [gateway's playbook](lemonade-on-kubernetes.md#give-each-person-a-key) says.
+For another model, take its pins as [Declare models](lemonade-on-kubernetes.md#declare-models) says. Claude Code's first request holds about 9,500 tokens of its own instructions and tools, so give the engine a `ctxSize` of 32,768 or more. Claude Code keeps room for its answer inside its context, so the template caps each answer at 4,096 tokens, its `max_output_tokens`, beside the context, `context_tokens`. On a Strix Halo's GPU, through the gateway, at 32,768 tokens without the cap, Claude Code compacted in every one of 15 task runs, 12 of them three times, where it stops with "Autocompact is thrashing", and refused some prompts as too long; with the cap, it compacted once, and its next turn answered with a code planted before. Over 15 task runs with the cap, it passed every task and never compacted, at a median of 28.4 seconds a run ([findings](../findings.md#through-the-gateway-on-a-strix-halos-gpu-with-claude-codes-answers-capped-qwen36-35b-a3b-passed-15-of-15-tasks-at-each-of-four-settings-and-never-compacted-in-60-runs)). At 24,576 tokens without the cap, it refused every prompt without sending it. A later turn reuses the engine's prompt cache for the conversation so far, while the conversation holds one of the engine's `engineParallel` slots: on a Strix Halo's CPU, with the demo's engine, Claude Code's first request through the gateway processed 9,459 tokens in 14.8 seconds, and the same request again processed 1. With more people taking turns than the engine has slots, a turn processes its whole conversation again. People with the same tags share the cache, with what that lets them infer, as the [gateway's playbook](lemonade-on-kubernetes.md#give-each-person-a-key) says.
 
 ## Give a person an agent
 
@@ -102,8 +102,39 @@ When the gateway's certificate changes, as the playbook's gateway step 3 says, c
 - **In the browser:** the workspace's **Claude Code** button opens it in a terminal in the browser, and **Terminal** opens a shell.
 - **From a terminal:** `coder ssh -t demo -- claude`, or `coder ssh demo` and then `claude`. A question for one answer: `coder ssh demo -- 'claude -p "<question>"'`.
 - **The first time,** Claude Code asks for a text style, shows its security notes, and asks whether you trust the folder. In the home folder, the answer lasts only that session; in a project's folder, Claude Code keeps it.
-- **Code in and out:** workspaces can't reach the internet, so they can't clone from GitHub. Copy a folder in with `tar -c -C <folder> . | coder ssh demo -- 'mkdir -p project && tar -x -C project'`, and back out with `coder ssh demo -- 'tar -c -C project .' | tar -x -C <folder>`. To let workspaces reach a Git server of your own, add its address to the egress of the NetworkPolicy in [agents.yaml](../../deploy/coder/agents.yaml).
-- **Tools:** the image carries Claude Code on a minimal Debian, with `git`, `curl`, and `python3` but no `pip` or `pytest`, so Claude Code can't run a Python project's tests there. Add the tools your projects need to the image's [Dockerfile](../../deploy/coder/claude-code/Dockerfile), since a workspace can't install them without the internet.
+- **Code in and out:** workspaces can't reach the internet, so they can't clone from GitHub; [Work on a repository](#work-on-a-repository) brings a repository in and the agent's commits out. To let workspaces reach a Git server of your own, add its address to the egress of the NetworkPolicy in [agents.yaml](../../deploy/coder/agents.yaml).
+- **Tools:** the image carries Claude Code on a minimal Debian, with `git`, `curl`, `python3` with `pytest`, which agents' coding tasks commonly run, but no `pip`, and the tools for Lemonnetes's own chart checks that work offline: Helm, its helm-unittest plugin, and typos. CI runs the chart's unit tests in the image, without Claude Code, so they keep working there. Markdown and link checks and the schema check, which needs the internet for its schemas, run in CI. Add the tools your projects need to the image's [Dockerfile](../../deploy/coder/claude-code/Dockerfile), since a workspace can't install them without the internet.
+
+## Work on a repository
+
+A workspace can't reach GitHub, so bring a repository in from a clone on your computer, and take the agent's commits out the same way, with Git over `coder ssh`. The workspace holds an ordinary checkout, and you push its branch with your own credentials, which never enter the workspace. These steps bring Lemonnetes's `main` into `demo` on a new branch, `my-change`, from your clone's root, after the `export` in [Give a person an agent](#give-a-person-an-agent):
+
+1. Make the repository in the workspace, and send it `main` and the new branch. With `GIT_SSH_COMMAND`, Git runs `coder ssh` in place of `ssh`, so `demo:lemonnetes` is the folder `lemonnetes` in `demo`:
+
+   ```bash
+   coder ssh demo -- 'git init -q -b my-change lemonnetes && git -C lemonnetes config receive.denyCurrentBranch updateInstead'
+   GIT_SSH_COMMAND="coder ssh" GIT_SSH_VARIANT=simple git push demo:lemonnetes main main:my-change
+   ```
+
+2. The agent's commits carry the name and email of your Coder account. To use others, such as the ones your pushes use, set the workspace's parameters, which restarts it: `coder restart demo --yes --always-prompt --parameter "git_name=Ana Example" --parameter git_email=ana@example.com`. Pass both values: without `--always-prompt`, Coder's CLI 2.40.0 keeps the values from the last start instead, and with it, the CLI asks for any value left out, offering the default.
+3. Open Claude Code in the repository, with `coder ssh -t demo -- 'cd lemonnetes && claude'`, and give it the task. It can't reach the issue tracker, so paste the issue's text into the prompt, and ask for what you'd ask of a person, such as:
+
+   ```text
+   Fix this issue: <the issue's text>
+   First write tests that fail without the fix, and run them. Then make the change, and run the chart's checks from
+   .github/CONTRIBUTING.md that work offline here: helm lint, helm unittest, and typos. Commit on this branch, and
+   write a pull request description to ~/pr.md.
+   ```
+
+4. Take the branch and the description out, and review them:
+
+   ```bash
+   GIT_SSH_COMMAND="coder ssh" GIT_SSH_VARIANT=simple git fetch demo:lemonnetes my-change:my-change
+   coder ssh demo -- cat pr.md > .demo/pr.md
+   git log -p main..my-change
+   ```
+
+   Read its changes to `.github/` closely before you push, since a workflow it adds or changes runs with the repository's secrets once it's there, or push to a fork first. Then push the branch and open the pull request as you would your own, in your own words, as [CONTRIBUTING.md](../../.github/CONTRIBUTING.md#ai-tools) asks.
 
 ## Add another agent
 
