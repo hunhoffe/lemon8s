@@ -10,19 +10,19 @@ Check: the pull request changes only those lines, and **Checks** passes. It fail
 
 The release notes are generated at the merge, from the pull requests merged since the last release, so first label any that break something `breaking`, and fixes `fix`. Merge when the checks pass.
 
-Check: **Releases** has a draft, `v<version>`, marked **Pre-release**, with notes that start with the alpha warning and nine files attached: the chart, `lemonnetes-<version>.tgz`; the `l8s` CLI for Linux, macOS, and Windows, each on amd64 and arm64; `NOTICES.html`, the licenses of the third-party code in the gateway and the CLI; and `SHA256SUMS`. The chart pins the gateway's image, built for amd64 and arm64, by its digest.
+Check: **Releases** has a draft, `v<version>`, marked **Pre-release**, with notes that start with the alpha warning and nine files attached: the chart, `lemonnetes-<version>.tgz`; the `l8s` CLI for Linux, macOS, and Windows, each on amd64 and arm64; `NOTICES.html`, the licenses of the third-party code in the gateway and the CLI; and `SHA256SUMS`. The chart pins the gateway's image and the docs fetcher's, each built for amd64 and arm64, by digest.
 
 ## 3. Publish
 
 Edit the draft. For a breaking change, add the upgrade steps and the expected downtime below the warning. Keep the warning first and **Set as a pre-release** ticked. Then **Publish release**. In the **Release** run that starts, choose **Review deployments**, then **Approve and deploy**.
 
-The run builds every file again from the tag, and stops unless each matches the draft's byte for byte. Then it pushes the chart and the gateway's image to ghcr.io, and attests them and the CLI.
+The run builds every file again from the tag, and stops unless each matches the draft's byte for byte. Then it pushes the chart, the gateway's image, and the docs fetcher's image to ghcr.io, and attests them and the CLI.
 
 Check: the run passes, and [Verify a release](#verify-a-release) succeeds.
 
 ## After the first release
 
-Make the packages public: in the organization's **Packages**, open **charts/lemonnetes**, then **Package settings → Change visibility → Public**, which can't be undone, and do the same for **l8s-gateway**. Check that `helm pull oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version 0.1.0-alpha` and `docker pull ghcr.io/lemonade-sdk/l8s-gateway:0.1.0-alpha` work on a computer that isn't logged in to ghcr.io.
+Make the packages public: in the organization's **Packages**, open **charts/lemonnetes**, then **Package settings → Change visibility → Public**, which can't be undone, and do the same for **l8s-gateway** and **l8s-docs-fetch**. Check that `helm pull oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version 0.1.0-alpha`, `docker pull ghcr.io/lemonade-sdk/l8s-gateway:0.1.0-alpha`, and `docker pull ghcr.io/lemonade-sdk/l8s-docs-fetch:0.1.0-alpha` work on a computer that isn't logged in to ghcr.io.
 
 ## Verify a release
 
@@ -35,7 +35,7 @@ gh attestation verify "lemonnetes-$version.tgz" --repo lemonade-sdk/lemonnetes \
   --signer-workflow lemonade-sdk/lemonnetes/.github/workflows/release.yml --source-ref "refs/tags/v$version"
 ```
 
-Then install it with the README's [Try it](../README.md#try-it) steps, with `"lemonnetes-$version.tgz"` in place of `oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version <version>`, so Helm installs the file you verified. Its values pin the gateway's image by digest, so it runs only the image the release built.
+Then install it with the README's [Try it](../README.md#try-it) steps, with `"lemonnetes-$version.tgz"` in place of `oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version <version>`, so Helm installs the file you verified. Its values pin the gateway's and the docs fetcher's images by digest, so it runs only the images the release built.
 
 Verify the CLI the same way, with the file for your computer, such as `l8s-linux-amd64`, `l8s-macos-arm64`, or `l8s-windows-amd64.exe`, in place of the chart's archive:
 
@@ -45,7 +45,7 @@ gh attestation verify l8s-linux-amd64 --repo lemonade-sdk/lemonnetes \
   --signer-workflow lemonade-sdk/lemonnetes/.github/workflows/release.yml --source-ref "refs/tags/v$version"
 ```
 
-`SHA256SUMS` lists every file's SHA-256, for `sha256sum -c SHA256SUMS --ignore-missing`. The gateway's image is attested too: verify `oci://ghcr.io/lemonade-sdk/l8s-gateway:$version` the same way. Each architecture's image, under its own digest, has its provenance attested too, and an attested SPDX SBOM, which lists the Rust crates in the gateway; [THIRD-PARTY.md](../THIRD-PARTY.md) lists the rest of the image.
+`SHA256SUMS` lists every file's SHA-256, for `sha256sum -c SHA256SUMS --ignore-missing`. The images are attested too: verify `oci://ghcr.io/lemonade-sdk/l8s-gateway:$version` and `oci://ghcr.io/lemonade-sdk/l8s-docs-fetch:$version` the same way. Each architecture's image, under its own digest, has its provenance attested too, and an attested SPDX SBOM, which lists the Rust crates in the gateway or the Python packages in the docs fetcher; [THIRD-PARTY.md](../THIRD-PARTY.md) lists the rest of each image.
 
 Verifying protects users from a file that didn't come from an admin's release: only the Release workflow, run for a `v*` tag, makes these attestations. That rests on this repository's settings: only admins can create `v*` tags, a published release can't change, and the `release` environment needs an admin's approval.
 
