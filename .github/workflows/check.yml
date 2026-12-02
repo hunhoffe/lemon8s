@@ -275,6 +275,7 @@ jobs:
           flavor: k3s
           # K3s's built-in ServiceLB serves the gateway at the host's address, as the README installs it.
           load-balancer: "true"
+          slow: "true"
 
       - name: The agents playbook's demo, with CI's own workspace in place of Claude Code's
         timeout-minutes: 20

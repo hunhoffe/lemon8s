@@ -17,6 +17,9 @@ inputs:
   load-balancer:
     description: Serve the gateway from a LoadBalancer Service the cluster provides, and test it at the node's address.
     default: "false"
+  slow:
+    description: Also run the tests marked slow, which download more than 1 GB.
+    default: "false"
 
 runs:
   using: composite
@@ -203,6 +206,7 @@ runs:
       shell: bash
       env:
         LOAD_BALANCER: ${{ inputs.load-balancer }}
+        SLOW: ${{ inputs.slow }}
       run: |
         export PATH="$RUNNER_TEMP/bin:$PATH"
         kubectl -n lemonade apply -f - <<'EOF'
@@ -258,7 +262,8 @@ runs:
         # Control deletes an expired session once it sees it, after every session made before it: then the tests' keys are all known.
         kubectl -n lemonade wait --for=delete "session/$expired" --timeout=2m
         kubectl -n lemonade get modeldeployments
-        python -m pytest tests/e2e/test_gateway.py --backend cpu --model Qwen3-0.6B --gateway "$url" --upgrades
+        if [ "$SLOW" = true ]; then markers=""; else markers="not slow"; fi
+        python -m pytest tests/e2e/test_gateway.py --backend cpu --model Qwen3-0.6B --gateway "$url" --upgrades -m "$markers"
 
     - name: The download Job, which takes turns with Lemonade; a wrong pin fails the upgrade, and an added model downloads before Lemonade serves it
       shell: bash

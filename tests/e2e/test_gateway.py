@@ -1,13 +1,20 @@
 """The gateway: a key per person, an engine per label, and the fields it owns."""
 
+import base64
 import concurrent.futures
 import email.message
+import io
 import json
+import math
 import os
 import pathlib
+import re
+import struct
 import subprocess
 import time
 import urllib.request
+import uuid
+import wave
 
 import fastjsonschema
 import pytest
@@ -39,6 +46,19 @@ MESSAGE = {
         }
     ],
 }
+
+# gateway.yaml's models for Lemonade's other engines, served at the finance label, by route.
+ENGINES = {
+    "embeddings": "nomic-embed-text-v1-GGUF",
+    "rerank": "jina-reranker-v1-tiny-en-GGUF",
+    "audio/transcriptions": "Whisper-Tiny",
+    "audio/speech": "kokoro-v1",
+}
+
+SPOKEN = "The quick brown fox jumps over the lazy dog."
+
+# Seconds for a first request, which may start an engine.
+FIRST_USE = 600
 
 MULTIPLY = {
     "name": "multiply",
@@ -154,6 +174,30 @@ def stream(
             if first_content is None and text:
                 first_content = time.monotonic()
     return headers, events, first_content or started, time.monotonic()
+
+
+def form(fields: dict[str, str], wav: bytes) -> tuple[bytes, str]:
+    """A multipart form, as OpenAI's clients send audio.
+
+    Args:
+        fields: The form's text fields, by name.
+        wav: The audio, sent as the form's file.
+
+    Returns:
+        The body, and its media type.
+    """
+    boundary = uuid.uuid4().hex
+    parts = [
+        f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode()
+        for name, value in fields.items()
+    ]
+    parts.append(
+        f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="speech.wav"\r\n'
+        "Content-Type: audio/wav\r\n\r\n".encode()
+        + wav
+        + f"\r\n--{boundary}--\r\n".encode()
+    )
+    return b"".join(parts), f"multipart/form-data; boundary={boundary}"
 
 
 def responses_text(response: dict) -> str:
@@ -519,7 +563,9 @@ def test_no_engine_changes_its_label_or_service_in_place(kind, spec, refusal):
 def test_the_model_list_shows_what_the_key_may_use(gateway, model, keys):
     status, models, _ = gateway.call("/v1/models", key=keys["finance"])
     assert status == 200, models
-    assert [m["id"] for m in models["data"]] == [model], models
+    assert sorted(m["id"] for m in models["data"]) == sorted(
+        [model, *ENGINES.values()]
+    ), models
     assert models["data"][0]["created"] > 0, models
     status, models, _ = gateway.call("/v1/models", key=keys["legal"])
     assert status == 200, models
@@ -531,7 +577,7 @@ def test_the_model_list_takes_the_key_as_x_api_key_too(gateway, model, keys):
     request.add_header("x-api-key", keys["finance"])
     with urllib.request.urlopen(request, timeout=60, context=gateway.context) as answer:
         models = json.load(answer)
-    assert [m["id"] for m in models["data"]] == [model], models
+    assert model in [m["id"] for m in models["data"]], models
 
 
 def test_no_engine_for_the_label_is_forbidden(gateway, model, keys):
@@ -697,6 +743,221 @@ def test_the_messages_api_passes_on_what_lemonade_drops(gateway, model, keys):
     assert "42" in message["content"][0]["text"], message
 
 
+@pytest.fixture(scope="module")
+def spoken(gateway: Lemonade, keys: dict[str, str]) -> bytes:
+    """Kokoro reading SPOKEN aloud through the gateway, as a 16-bit WAV that whisper.cpp reads."""
+    request = gateway.request(
+        "/v1/audio/speech",
+        {
+            "model": ENGINES["audio/speech"],
+            "input": SPOKEN,
+            "voice": "af_sky",
+            "response_format": "pcm",
+        },
+        key=keys["finance"],
+    )
+    status, headers, pcm = gateway.send(request, timeout=FIRST_USE)
+    assert status == 200, pcm[:300]
+    assert headers.get_content_type() == "audio/l16", headers
+    assert label(headers)["confidentiality"] == ["finance"]
+    wav = io.BytesIO()
+    with wave.open(wav, "wb") as writer:
+        writer.setnchannels(1)
+        writer.setsampwidth(2)
+        writer.setframerate(int(headers.get_param("rate")))
+        writer.writeframes(pcm)
+    return wav.getvalue()
+
+
+def test_similar_sentences_embed_closer_than_unrelated_ones(gateway, keys):
+    status, body, headers = gateway.call(
+        "/v1/embeddings",
+        {
+            "model": ENGINES["embeddings"],
+            "input": [
+                "A cat sits on the mat.",
+                "A kitten is sitting on a rug.",
+                "Quarterly revenue rose by ten percent.",
+            ],
+        },
+        key=keys["finance"],
+        timeout=FIRST_USE,
+    )
+    assert status == 200, body
+    assert body["model"] == ENGINES["embeddings"], body["model"]
+    assert label(headers)["confidentiality"] == ["finance"]
+    cat, kitten, revenue = (item["embedding"] for item in body["data"])
+    assert math.dist(cat, kitten) < math.dist(cat, revenue)
+
+
+def test_the_reranker_puts_the_relevant_document_first(gateway, keys):
+    status, body, _ = gateway.call(
+        "/v1/rerank",
+        {
+            "model": ENGINES["rerank"],
+            "query": "What do cats like to do?",
+            "documents": [
+                "The stock market fell today.",
+                "Cats like to chase mice and sleep in the sun.",
+            ],
+        },
+        key=keys["finance"],
+        timeout=FIRST_USE,
+    )
+    assert status == 200, body
+    assert body["model"] == ENGINES["rerank"], body["model"]
+    best = max(body["results"], key=lambda result: result["relevance_score"])
+    assert best["index"] == 1, body
+
+
+def test_text_to_speech_reads_the_sentence_aloud(spoken):
+    with wave.open(io.BytesIO(spoken)) as reader:
+        seconds = reader.getnframes() / reader.getframerate()
+    assert 1.5 < seconds < 10, seconds
+
+
+def test_speech_to_text_writes_down_what_was_said(gateway, keys, spoken):
+    data, content_type = form({"model": ENGINES["audio/transcriptions"]}, spoken)
+    request = gateway.request(
+        "/v1/audio/transcriptions",
+        data=data,
+        content_type=content_type,
+        key=keys["finance"],
+    )
+    status, headers, answer = gateway.send(request, timeout=FIRST_USE)
+    assert status == 200, answer[:300]
+    assert label(headers)["confidentiality"] == ["finance"]
+    words = re.sub(r"[^a-z ]", "", json.loads(answer)["text"].lower())
+    assert "quick brown fox" in words and "lazy dog" in words, answer
+
+
+@pytest.mark.parametrize(
+    ("path", "field", "value", "code"),
+    [
+        ("embeddings", "ctx_size", 4096, "operator_field"),
+        ("embeddings", "embd_normalize", 2, "field_not_served"),
+        ("rerank", "llamacpp_args", "--threads 1", "operator_field"),
+        ("audio/speech", "reference_wav_b64", "UklGRg==", "field_not_served"),
+        ("audio/speech", "stream", True, "field_not_served"),
+    ],
+)
+def test_the_other_engines_routes_take_only_the_fields_lemonade_lists_for_them(
+    gateway, keys, path, field, value, code
+):
+    body = {"model": ENGINES[path], "input": SPOKEN, field: value}
+    status, refused, headers = gateway.call(f"/v1/{path}", body, key=keys["finance"])
+    assert status == 400, refused
+    assert refused["error"]["code"] == code, refused
+    assert label(headers)["confidentiality"] == ["finance"]
+
+
+def test_a_transcription_takes_only_an_uploaded_file(gateway, keys):
+    data, content_type = form(
+        {"model": ENGINES["audio/transcriptions"], "file_path": "/etc/passwd"}, b""
+    )
+    request = gateway.request(
+        "/v1/audio/transcriptions",
+        data=data,
+        content_type=content_type,
+        key=keys["finance"],
+    )
+    status, _, answer = gateway.send(request)
+    assert status == 400, answer
+    assert json.loads(answer)["error"]["code"] == "field_not_served", answer
+
+
+def test_no_engine_of_another_engines_model_for_the_label_is_forbidden(gateway, keys):
+    status, body, _ = gateway.call(
+        "/v1/embeddings",
+        {"model": ENGINES["embeddings"], "input": "a"},
+        key=keys["finance_legal"],
+    )
+    assert status == 403, body
+    assert body["error"]["code"] == "no_deployment_for_label", body
+
+
+@pytest.mark.slow
+def test_stable_diffusion_draws_an_image_of_the_requested_size(
+    pytestconfig, tmp_path, gateway, keys
+):
+    if not pytestconfig.getoption("--upgrades"):
+        pytest.skip("run with --upgrades, which upgrades the install and rolls it back")
+    helm = ["helm", "-n", "lemonade"]
+    values = json.loads(
+        subprocess.run(
+            [*helm, "get", "values", "lemonade", "-o", "json"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+    )
+    images = {
+        "name": "SD-Turbo-GGUF",
+        "recipe": "sd-cpp",
+        "recipeOptions": {"sd-cpp_backend": "cpu"},
+        "checkpoints": {
+            "main": {
+                "checkpoint": "Green-Sky/SD-Turbo-GGUF:sd_turbo-f16-q8_0.gguf",
+                "files": {
+                    "sd_turbo-f16-q8_0.gguf": "d50be7655f0a554cf8041c145d88b210bd5f3c545423119dee62ae08cae51580"
+                },
+            }
+        },
+    }
+    (tmp_path / "images.json").write_text(
+        json.dumps(
+            {
+                "models": [*values["models"], images],
+                "engines": [
+                    *values["engines"],
+                    {"name": "images", "model": images["name"], "tags": ["finance"]},
+                ],
+            }
+        )
+    )
+    upgraded = subprocess.run(
+        [*helm, "upgrade", "lemonade", str(CHART), "--reset-then-reuse-values"]
+        + ["--timeout=20m", "-f", str(tmp_path / "images.json")],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    try:
+        assert upgraded.returncode == 0, upgraded.stderr
+        kubectl("rollout", "status", "deploy/lemonade", "--timeout=15m")
+        deadline = time.monotonic() + 300
+        while True:
+            status, body, headers = gateway.call(
+                "/v1/images/generations",
+                {
+                    "model": images["name"],
+                    "prompt": "a red apple on a white table",
+                    "size": "256x256",
+                    "steps": 1,
+                    "response_format": "b64_json",
+                },
+                key=keys["finance"],
+                timeout=1800,
+            )
+            if status != 503 or time.monotonic() > deadline:
+                break
+            time.sleep(2)
+        assert status == 200, body
+        assert label(headers)["confidentiality"] == ["finance"]
+        png = base64.b64decode(body["data"][0]["b64_json"])
+        assert png[:8] == b"\x89PNG\r\n\x1a\n"
+        assert struct.unpack(">II", png[16:24]) == (256, 256)
+    finally:
+        rolled = subprocess.run(
+            [*helm, "rollback", "lemonade", "--timeout=10m"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        assert rolled.returncode == 0, rolled.stderr
+        kubectl("rollout", "status", "deploy/lemonade", "--timeout=15m")
+
+
 @pytest.mark.parametrize(
     ("method", "path"),
     [
@@ -705,6 +966,8 @@ def test_the_messages_api_passes_on_what_lemonade_drops(gateway, model, keys):
         ("POST", "/v1/completions"),
         ("GET", "/internal/config"),
         ("POST", "/v1/slots/0"),
+        ("POST", "/v1/reranking"),
+        ("POST", "/v1/images/edits"),
     ],
 )
 def test_other_routes_are_not_served(gateway, keys, method, path):
