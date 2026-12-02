@@ -1,0 +1,156 @@
+# How lemon8s keeps data apart, and what it doesn't protect against
+
+This page states what lemon8s's first release protects, from whom, what it trusts, and what remains. It's written so a reviewer can check each claim. [design.md](design.md) explains how each piece works, [findings.md](findings.md) gives each measurement's full conditions, and [ROADMAP.md](../ROADMAP.md) has the entries that close the gaps listed here. To report a vulnerability, follow [SECURITY.md](../.github/SECURITY.md).
+
+**Status.** Nothing is released yet. Each mitigation is marked **on main** (built) or **planned** (part of the first release, not built yet). A **stated risk** is a gap the first release ships with, and a roadmap entry closes it; an **accepted** risk is one no release plans to close. Most measurements come from one Strix Halo (Ryzen AI Max+ 395, 128 GB), a few from a second one, and the rest from CI on the CPU; each number names its device, and [findings.md](findings.md) gives its conditions.
+
+**Words,** as [design.md](design.md) defines them: a **host** is a computer running lemon8s; a **workstation** is a host someone also uses day to day, its **owner**. A **label** is the set of data tags a conversation carries, such as `{finance}`, fixed by the person's key. A person's **clearance** is the set of tags they may use. An **engine** is one model loaded for one label, running as its own process inside Lemonade. A **Session** is the record of one key, and an **operator** is a person in the `lemon8s:operators` group, who issues keys. **Control** is the policy library inside the gateway that decides each request.
+
+## In short
+
+- **The key decides the label, and labels don't share engines.** A conversation reaches only an engine whose label is exactly its key's label, and engines of different labels share no process and no prompt cache.
+- **Within a label, engines share the prompt cache** (on main). Anyone with a key at a label can check whether someone else at that label recently sent a given prompt, a stated risk.
+- **The host's root sees everything.** Cluster admins are root on the host, and if the host is a workstation, its owner is a cluster admin in effect.
+- **Agents are contained, not isolated.** They run in hardened containers that reach only the gateway, Coder, and DNS, but they share the host's kernel and hold their person's key.
+- **Revocation stops new requests at once, not answers already streaming.**
+
+## What it protects
+
+| Asset | Where it lives in the first release | Who can read it |
+| --- | --- | --- |
+| **Conversations:** prompts, answers, and tool results | In transit over TLS to the gateway, then over the pod network to Lemonade; in memory in the gateway, Lemonade, and the label's engine; in an agent's workspace | The sender, the label's engine, the gateway, and the host's root |
+| **State derived from them:** prompt caches, KV caches, GPU memory, and engine logs | The label's engine and the GPU | The label's engine; others at the label can test a guessed prompt against its cache (a stated risk) |
+| **Credentials:** people's keys, Lemonade's two keys, the gateway's CA and TLS key, and service account tokens | People's keys only as SHA-256 hashes, each a Session's name in etcd; Lemonade's `api-key` and `admin-api-key` in a Secret, the `api-key` held by the gateway, and by Prometheus if its PodMonitor is on, and the `admin-api-key` only in Lemonade's pod; a workspace's key in its Secret and its container | A key in plaintext only on its client, in its workspace, and, once, on the issuing operator's terminal |
+| **Policy:** Users, Sessions, Models, and ModelDeployments, and the audit trail | Objects in etcd; audit lines on stdout and in the API server's audit log | Admins and operators, through Kubernetes RBAC; control reads them |
+| **Availability:** the front door, people's response times, and a workstation owner's own use | The gateway, one replica; the engines' slots and the GPU's memory; the host's CPU | Everyone with a key, and the owner |
+| **Integrity of models and software** | Model files pinned by SHA-256, except on the `vllm` and `flm` recipes, which approve a model name; images by digest | Changed only by the download Job, the release workflow, and admins |
+| **Agents' workspaces** | A persistent volume per workspace | The workspace's agent; Coder |
+| **A workstation owner's own data:** home directory, SSH keys, and VPN credentials | On the host, outside every pod | The owner; cluster admins; any pod that escapes |
+
+## Who it defends against
+
+- **Another person with a key,** at the same label or another, sending any request their key allows. This includes an honest mistake, such as sending with the wrong key.
+- **A steered agent:** an agent following instructions it read in a document, web page, or tool result, with whatever its key allows.
+- **An author of injected content,** with no key, whose text a model later reads.
+- **A compromised engine:** an engine process running an attacker's code, from a malicious model file or a bug its input triggers.
+- **A LAN observer,** who sees and may alter traffic between clients and the host.
+- **An unauthenticated client** on the LAN, with no key.
+- **The supply chain:** a tampered model, image, binary, or dependency.
+- **An operator acting outside policy,** by mistake: for accountability, not against a malicious admin.
+- **A revoked person or agent,** whose key was closed or expired with answers still streaming.
+
+## What it trusts
+
+These are assumptions, not defenses. If one fails, the consequence follows it.
+
+1. **Cluster admins, who are root on the host.** Root on the host reads etcd (every key's hash and every Secret), the CA, and the gateway's memory (every label's conversations in flight). So a workstation's owner is a cluster admin in effect, and a team that wants these assumptions to hold as written runs lemon8s on a server or on an admin's own workstation.
+2. **Hardware and firmware.** On the Strix Halo, the iGPU's IOMMU runs in identity mode, so only the driver confines the GPU's access to memory.
+3. **Pods isolate against unknown kernel and runtime bugs.** An escape reaches the host, and with it everything in item 1.
+4. **The network plugin enforces NetworkPolicy.** Kubernetes always allows traffic between a pod and its own node, so processes on the host, including host-network pods, reach Lemonade's port whatever the policy says; Lemonade's key is then the only check.
+5. **The host's clock is right.** Expiry and audit order depend on it.
+6. **Clients keep their keys secret, and verify the gateway's certificate by name.** A stolen key works from anywhere on the LAN until it's revoked or expires.
+7. **Models are public.** Private models aren't supported.
+8. **Labels served by one Lemonade pod trust each other against a compromised engine** (see [the threats](#threats)).
+9. **The client chooses the label.** A request's label is its key's; lemon8s doesn't inspect content, and an answer carries no label once a client has it.
+10. **Clients fetch nothing an answer names without the person's action.** lemon8s can't enforce this: a link or image URL in an answer, fetched automatically by a client, carries data to whoever runs that server (the EchoLeak pattern, CVE-2025-32711). Accepted.
+
+**Out of scope:** physical, firmware, and hardware attacks; confidential computing and attestation of engines; a malicious cluster admin; people moving content between labels by hand; model behavior (jailbreaks and harmful or false output, since lemon8s filters no content); client devices, and code an agent asks its person to run outside every sandbox; and side channels beyond the prompt cache and GPU local memory, such as CPU cache, power, and contention between labels on one GPU.
+
+## Trust boundaries
+
+```mermaid
+flowchart LR
+  client["Clients"] -->|"1: TLS and a key"| gateway["Gateway, with control"]
+  gateway -->|"2: watches"| api["Kubernetes API server and etcd"]
+  operator["Operators and admins"] -->|"8: RBAC and admission"| api
+  gateway -->|"3: exact label"| lemonade
+  subgraph lemonade["Lemonade pod"]
+    e1["Engine, label A"]
+    e2["Engine, label B"]
+  end
+  lemonade -->|"5: GPU memory"| gpu["GPU"]
+  subgraph ns["Workspace namespace"]
+    ws["Workspace: agent and key"]
+  end
+  ws -->|"6: the person's key"| gateway
+  ws -->|"7"| coder["Coder's control plane"]
+  job["Download Job"] -->|"9: pinned files"| lemonade
+  internet["The internet"] --> job
+  gateway -->|"10: answers and the label header"| client
+```
+
+| # | Boundary | Enforced by | Status |
+| --- | --- | --- | --- |
+| 1 | Clients and the gateway | TLS: with the chart's own trust material, a CA constrained to the gateway's names and addresses, or a self-signed certificate, while an operator's own certificate (`tls.existingSecret`) brings its own CA; clients check the certificate's name; a key per person, stored as its hash, sent as `Authorization: Bearer` or `x-api-key`; operator fields and cache and slot controls refused on every route; caps before the key is checked; only `invalid_api_key` to an unauthenticated caller | On main |
+| 2 | Control and the API server | Control's RBAC; decisions from watched caches; refusing everything within 80 s of a stalled or failed watch | On main |
+| 3 | The gateway and Lemonade | A NetworkPolicy that admits only the gateway; Lemonade's `api-key`, one per install; exact-label routing | On main |
+| 4 | Engines of different labels in the Lemonade pod | A process per engine, and nothing else: same uid, environment, and network namespace | On main |
+| 5 | Processes sharing the GPU | GPU local memory cleared by each Vulkan engine (`radv_clear_lds=true`); no weights shared between engines | On main |
+| 6 | A workspace and everything else | Restricted Pod Security; `hostUsers: false` where the distribution supports it; default-deny, with egress only to the gateway, Coder's control plane, and cluster DNS | Planned |
+| 7 | Coder's control plane and the workspaces | A ServiceAccount limited to the workspace namespace, which admits only restricted pods; Coder's own accounts or OIDC | Planned |
+| 8 | Operators and the API server | RBAC; an admission policy that lets only `lemon8s:operators` create Sessions, within the person's clearance; the API server's audit log | On main |
+| 9 | The internet and Lemonade | Only the download Job has egress; each file checked against its pin; Lemonade offline, with all egress denied | Planned |
+| 10 | Answers and the client | The label header; nothing else | On main |
+
+Two boundaries have nothing holding them: the host's root and the pods on it, and an agent's runs and the workspace files they leave for the next run.
+
+## Threats
+
+Each row gives the first release's mitigation, what remains, and the roadmap entry that closes the rest, where one exists.
+
+| Threat | Mitigation in the first release | What remains | Roadmap |
+| --- | --- | --- | --- |
+| **Inferring another person's prompt through the prompt cache.** A request that repeats someone's prompt prefix is answered faster: on a Strix Halo, a correct guess at another person's 2,130–2,142-token prompt was read in 28.0–41.1 ms, against 931–1,152 ms for a wrong guess ([findings](findings.md#a-shared-engine-tells-one-person-whether-another-person-sent-a-given-prompt)) | Across labels: an engine per label and model, exact-label routing, a client's cache and slot fields refused, and a CI check that the same prompt at a second label reuses no cached tokens (on main). Within a label, engines share the cache (on main) | **Stated risk, within a label:** one request confirms a guessed prompt, and engines report the exact count of cached tokens. Published attacks reconstruct prompts piece by piece, at 50–212 requests per token (PromptPeek, NDSS 2025, by its authors, on SGLang and an A100) | [A prompt cache per Session](../ROADMAP.md#a-prompt-cache-per-session) |
+| **One conversation's content in another's answer,** from an engine or proxy bug | llama.cpp engines, on the `llamacpp` and `llamacpp-hrx` recipes, run with `--cache-ram 0 --no-cache-idle-slots`, since [llama.cpp issue 27148](https://github.com/ggml-org/llama.cpp/issues/27148) restores one conversation into another with no attacker; the gateway opens a new connection to Lemonade for every request, so no request's connection is reused (on main) | [Lemonade issue 3228](https://github.com/lemonade-sdk/lemonade/issues/3228), open, on ROCm | — |
+| **Reading another process's GPU local memory.** On a Strix Halo with Mesa 25.2.8, a listening process recovered a writer's canary in 225 of 446 iterations | `radv_clear_lds=true` in Lemonade's pod, for every Vulkan engine: 0 of 430 with the setting in the writer (on main) | **Stated risk:** the setting is Vulkan's, so ROCm engines leave GPU local memory uncleared between processes | None yet; a test of the kernel's isolation mode is planned |
+| **A compromised engine crossing labels inside the Lemonade pod** | A process per engine; only the gateway reaches Lemonade through the network (on main) | **Stated risk:** engines share Lemonade's uid, environment, and network namespace, so one can reach another's port and `/slots`, or take over its port; Lemonade's `api-key` opens every engine. The pod isn't user-namespaced | [Engines as their own pods](proposals/engine-pods.md); [a user per engine](../ROADMAP.md#a-user-per-engine-then-a-pod-per-label) |
+| **An engine escaping to the host** | A restricted pod with no capabilities and a read-only root file system (on main) | Every label's engines and the host's state are on one host. A ROCm engine's `/dev/kfd` adds to what an escape can reach | [Engines as their own pods](proposals/engine-pods.md) |
+| **Using the service without a valid key, or with a stolen one** | Keys of `l8s-` and 32 random bytes, stored only as SHA-256 hashes; only `invalid_api_key` before a valid key; lifetimes capped at 30 days by default (on main) | A stolen key works from anywhere on the LAN until it's revoked or expires. The operator sees each key they issue, so could act as its person | [Keys encrypted to each person](../ROADMAP.md#keys-encrypted-to-each-person) |
+| **Sending with the wrong key.** A person cleared for two labels sends a conversation at the other label, an ordinary mistake | The label header on every answer to a valid key (on main) | The mistake puts content on an engine not cleared for it | [A front door per label](../ROADMAP.md#a-front-door-per-label) |
+| **Content after revocation** | Closing a key, its expiry, deleting its person, or narrowing their clearance refuses new requests at once (on main) | **Stated risk:** an answer already streaming runs to its end, for minutes with Claude Code's 32,000 output tokens ([derived in design.md](design.md#bounds-before-and-after-the-key-on-main)). A revoked person's workspace runs until it's stopped in Coder | [Live cuts](proposals/live-cuts.md); [self-service agents](../ROADMAP.md#self-service-agents-through-an-agent-controller) |
+| **Authorization going stale when the API server stalls** | Control refuses everything within 80 s of a stalled or failed watch; concurrency tests check that nothing is granted after a revocation (on main) | Up to 80 s of decisions on state that may be stale | — |
+| **A backup restore reviving revoked keys** | The restore runbook deletes every Session and reapplies Users, so people get new keys (planned) | Only if the runbook is followed | — |
+| **Floods at the front door, and one person holding an engine** | Before a key is checked: at most 64 connections per source address and 512 in all, a 10 s header timeout, and the connection closed after a refusal; 128 MiB of request bodies at once; per engine, 4 running and 32 waiting requests (on main) | 8 source addresses can hold all 512 connections. **Stated risks:** with no queue by priority, one key can hold an engine's 4 running requests; with no output cap, one request can hold a slot for minutes | [The queue by band](proposals/queue-by-band.md); [a per-engine output cap](../ROADMAP.md#a-per-engine-output-cap-in-the-gateway) |
+| **Agents and engines starving each other on the host.** On a Strix Halo, 48 busy synthetic agents cut the engine's decode to 0.667 [0.654, 0.679] of the engine alone (5 randomized blocks, 95% t-interval) | CPU and memory requests and limits; a ResourceQuota on workspaces; the gateway Guaranteed, with a PriorityClass; the owner's CPU weight, documented for workstations (planned) | **Stated risks:** past the GPU's memory, an engine loads anyway and spills, on a Strix Halo decoding at 36.9 against 67.0 tok/s (n = 1 each); an OOM kill in the Lemonade pod ends every engine | [GPU memory that Kubernetes counts](proposals/gpu-memory-ledger.md); [the eviction ladder](proposals/gpu-memory-ledger.md#the-eviction-ladder) |
+| **A steered agent sending data out** | Egress only to the gateway, Coder's control plane, and cluster DNS (planned) | **Stated risks:** the key sits in the agent's container, where the agent can read it; cluster DNS forwards external names, so lookups can carry data out; tool calls inside the workspace are neither checked nor logged. An answer's URLs reach the person's client (accepted) | [A key-holding sidecar](../ROADMAP.md#a-key-holding-sidecar); [the DNS allowlist](proposals/dns-allowlist.md) |
+| **An agent escaping its container** | Restricted Pod Security; `hostUsers: false` where the distribution supports it, checked on K3s before the release; no ServiceAccount token; limits (planned) | **Stated risk:** agents share the host's kernel, so an escape reaches the host, its Secrets, the cluster's database, and the CA | [Agents in Firecracker microVMs](proposals/firecracker-agents.md) |
+| **Poisoning an agent's workspace** for later runs, such as allow rules in Claude Code's `.claude/settings.local.json` or a `CLAUDE.md` | None | **Stated risk:** workspace files persist across runs, bound to no label | [Wiping a workspace when its label changes](../ROADMAP.md#wiping-a-workspace-when-its-label-changes) |
+| **An image reaching the engine** through `/v1/messages` | Lemonade drops images inside tool results, with a warning, so an agent reading an image file sends none (on main) | **Stated risk:** an image in a person's own message reaches the engine's image decoding; a vision model declared with its `mmproj` file reads it. A text-only model refuses it: Qwen3-0.6B, through Lemonade 2026.48.3, answered a base64 image with HTTP 500, "image input is not supported" | — |
+| **Reading workspaces' keys through Coder** | Coder's ServiceAccount limited to the workspace namespace (planned) | Coder's control plane, and anyone who can edit templates, can mount any Secret in the workspace namespace, so can read every workspace's key. No signatures or attestations for Coder's chart and images were found (checked 2026-12-01) | — |
+| **Compromising the gateway,** which carries every label in flight | Rust; caps before a key is checked; dependencies checked by `cargo deny`; egress limited to cluster DNS, Lemonade, and the API server (on main) | A compromised gateway reads every label's conversations in flight and holds Lemonade's key. **Stated risk:** it can send data out in DNS lookups | [The DNS allowlist](proposals/dns-allowlist.md) |
+| **Lemonade's key through monitoring** | The PodMonitor is off by default (on main) | With it on, Prometheus holds Lemonade's key, which can call Lemonade's API, and its NetworkPolicy opens Lemonade's whole port to Prometheus | — |
+| **Tampered models, engine builds, or images** | Images by digest; every model file pinned by SHA-256 and checked at every pod start; only the download Job reaches the internet (planned); releases attested, with SBOMs, Trivy scans, and zizmor (on main) | Lemonade's server image is unsigned and its engine builds carry no published hash, so their pins rest on the first download. **Stated risk:** models on the `vllm` and `flm` recipes are approved by name, not by pinned files, so they load whatever files their source serves under that name at download time; `flm` isn't tested | — |
+| **The host's owner reading or altering what it serves** | None: if the host is a workstation, its owner is a cluster admin in effect | Accepted, as an assumption above | [Several hosts](proposals/several-hosts.md) serve a label only on workstations whose owners are cleared for it |
+| **Traffic metadata.** Published: Whisper Leak (arXiv 2511.03675) inferred chat topics from TLS record sizes and timing ([numbers](../ROADMAP.md#padding-for-streamed-answers)) | TLS (on main) | Sizes and timing of streamed answers; the leak on lemon8s's own streams isn't measured | [Padding for streamed answers](../ROADMAP.md#padding-for-streamed-answers) |
+| **Tampering with or denying the audit trail** | Content-free audit lines and the API server's audit log, shipped off the host by the cluster's log collector (on main) | Without an off-host collector, the host's root can alter the log. Whether every decision writes a line isn't checked | — |
+| **Shifting the host's clock** | None | **Stated risk:** a step forward expires every Session, and a step back revives expired ones that weren't yet swept | None designed |
+| **Unauthenticated clients reaching the host's other listeners** | Each listener's own authentication, such as Kubernetes' API server and kubelet | lemon8s adds no host firewall | — |
+
+## The first release's risks, at a glance
+
+**Stated risks,** each closed by a roadmap entry where one exists:
+
+| Risk | Roadmap entry |
+| --- | --- |
+| Within a label, anyone with a key there can test a guessed prompt against the shared prompt cache | [A prompt cache per Session](../ROADMAP.md#a-prompt-cache-per-session) |
+| A revoked key's streaming answer runs to its end | [Live cuts](proposals/live-cuts.md) |
+| No queue by priority: an agent burst, or one key, holds an engine's running requests | [The queue by band](proposals/queue-by-band.md) |
+| No output cap: one request can hold an engine's slot for minutes | [A per-engine output cap](../ROADMAP.md#a-per-engine-output-cap-in-the-gateway) |
+| The key sits in the agent's container | [A key-holding sidecar](../ROADMAP.md#a-key-holding-sidecar); [Firecracker agents](proposals/firecracker-agents.md) |
+| Agents share the host's kernel | [Firecracker agents](proposals/firecracker-agents.md) |
+| An agent's workspace persists across runs, bound to no label | [Wiping a workspace](../ROADMAP.md#wiping-a-workspace-when-its-label-changes) |
+| Tool calls inside a workspace are neither checked nor logged | None yet |
+| DNS lookups are a way out for a compromised workspace, gateway, or engine | [The DNS allowlist](proposals/dns-allowlist.md) |
+| Engines in the Lemonade pod trust each other against a compromise, and the pod isn't user-namespaced | [Engines as their own pods](proposals/engine-pods.md) |
+| ROCm engines leave GPU local memory uncleared between processes | None yet; a test of the kernel's isolation mode |
+| An engine past the GPU's memory spills silently, and an OOM kill in the Lemonade pod ends every engine | [GPU memory that Kubernetes counts](proposals/gpu-memory-ledger.md) |
+| The owner's desktop is protected only once the owner applies the documented CPU weight | [Several hosts](proposals/several-hosts.md), whose join writes it |
+| A pasted image reaches the engine's image decoding; a text-only model answers it with an HTTP 500 | None yet |
+| Models on the `vllm` and `flm` recipes are approved by name, not by pinned files | None yet |
+| A clock step on the host expires or revives Sessions | None designed |
+
+**Accepted,** in every release:
+
+- what clients fetch from the URLs in answers;
+- a workstation owner reading and altering what the workstation serves, for labels they're cleared for;
+- a malicious cluster admin.

@@ -1,0 +1,3 @@
+[default.extend-identifiers]
+HSA_USE_UDMABUF = "HSA_USE_UDMABUF"
+mke2fs = "mke2fs"
