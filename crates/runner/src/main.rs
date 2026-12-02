@@ -30,6 +30,7 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
+use policy::CallerKind;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ListToolsResult,
     PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
@@ -108,11 +109,18 @@ impl ServerHandler for Runner {
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         if request.name != "run" {
             return Err(ErrorData::invalid_params("the only tool is run", None));
         }
+        // Set by the gateway, never by its client.
+        let caller = context
+            .extensions
+            .get::<http::request::Parts>()
+            .and_then(|parts| parts.headers.get(CallerKind::HEADER))
+            .and_then(|value| value.to_str().ok())
+            .map_or(CallerKind::Unknown, CallerKind::parse);
         let arguments = request.arguments.unwrap_or_default();
         let language = arguments
             .get("language")
@@ -130,22 +138,24 @@ impl ServerHandler for Runner {
             .into());
         };
         let Ok(_run) = self.runs.clone().try_acquire_owned() else {
-            self.metrics.ended("busy");
+            self.metrics.ended("busy", caller);
             return Ok(failed("the code runner is busy; try again shortly").into());
         };
-        let result = match self.sandboxes.run(language, code).await {
+        let result = match self.sandboxes.run(language, code, caller).await {
             Ok(ran) => {
                 tracing::info!(
                     started_in_ms = ran.started_in.as_millis(),
                     exit_code = ran.exit_code,
+                    caller_kind = caller.as_str(),
                     "ran a program"
                 );
                 self.metrics.started(ran.started_in);
-                self.metrics.ended(if ran.exit_code.is_some() {
+                let outcome = if ran.exit_code.is_some() {
                     "exited"
                 } else {
                     "timed_out"
-                });
+                };
+                self.metrics.ended(outcome, caller);
                 let text = |o: &sandbox::Output| String::from_utf8_lossy(&o.kept).into_owned();
                 let result = json!({
                     "exitCode": ran.exit_code,
@@ -163,7 +173,7 @@ impl ServerHandler for Runner {
             }
             Err(sandbox::Failed(why)) => {
                 tracing::warn!(why, "a program didn't run");
-                self.metrics.ended("failed");
+                self.metrics.ended("failed", caller);
                 failed(&why)
             }
         };

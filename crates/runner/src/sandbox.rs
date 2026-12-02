@@ -10,6 +10,7 @@ use kube::api::{ApiResource, AttachParams, DeleteParams, DynamicObject, PostPara
 use kube::core::GroupVersionKind;
 use kube::runtime::wait::await_condition;
 use kube::{Api, Client, ResourceExt};
+use policy::CallerKind;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::time::Instant;
@@ -138,7 +139,12 @@ impl Sandboxes {
     }
 
     /// Runs `code` in a sandbox of its own, then deletes the sandbox, whatever happened.
-    pub async fn run(&self, language: Language, code: &str) -> Result<Ran, Failed> {
+    pub async fn run(
+        &self,
+        language: Language,
+        code: &str,
+        caller: CallerKind,
+    ) -> Result<Ran, Failed> {
         let mut suffix = [0u8; 8];
         SystemRandom::new()
             .fill(&mut suffix)
@@ -153,6 +159,7 @@ impl Sandboxes {
             "metadata": {"name": name, "labels": {"app.kubernetes.io/managed-by": "l8s-code-runner"}},
             "spec": {
                 "warmPoolRef": {"name": self.pool},
+                "additionalPodMetadata": {"labels": {CallerKind::LABEL: caller.as_str()}},
                 "lifecycle": {"shutdownTime": shutdown.to_string(), "shutdownPolicy": "Delete"},
             },
         }))
@@ -173,13 +180,8 @@ impl Sandboxes {
         ran
     }
 
-    async fn run_claimed(
-        &self,
-        name: &str,
-        claimed: Instant,
-        language: Language,
-        code: &str,
-    ) -> Result<Ran, Failed> {
+    /// The pod of claim `name`'s sandbox, once it's ready.
+    async fn ready_pod(&self, name: &str) -> Result<String, Failed> {
         let ready = |claim: Option<&DynamicObject>| {
             claim
                 .and_then(|c| c.data.pointer("/status/conditions"))
@@ -188,15 +190,32 @@ impl Sandboxes {
                 .flatten()
                 .any(|c| c["type"] == "Ready" && c["status"] == "True")
         };
-        let claim = tokio::time::timeout(
+        let Ok(waited) = tokio::time::timeout(
             START_TIMEOUT,
             await_condition(self.claims.clone(), name, ready),
         )
         .await
-        .map_err(|_| Failed("the sandbox didn't start in time".to_owned()))?
-        .map_err(|_| Failed("watching the sandbox's start failed".to_owned()))?
-        .ok_or_else(|| Failed("the sandbox's claim went away".to_owned()))?;
-        let started_in = claimed.elapsed();
+        else {
+            // agent-sandbox says why in the claim's Ready condition, such as a label it refuses.
+            let why = self.claims.get(name).await.ok().and_then(|claim| {
+                claim
+                    .data
+                    .pointer("/status/conditions")?
+                    .as_array()?
+                    .iter()
+                    .find(|c| c["type"] == "Ready")?
+                    .get("message")?
+                    .as_str()
+                    .map(str::to_owned)
+            });
+            return Err(Failed(format!(
+                "the sandbox didn't start in time: {}",
+                why.unwrap_or_else(|| "agent-sandbox gave no reason".to_owned())
+            )));
+        };
+        let claim = waited
+            .map_err(|_| Failed("watching the sandbox's start failed".to_owned()))?
+            .ok_or_else(|| Failed("the sandbox's claim went away".to_owned()))?;
         let sandbox = claim
             .data
             .pointer("/status/sandbox/name")
@@ -212,6 +231,18 @@ impl Sandboxes {
             .get(POD_NAME)
             .cloned()
             .unwrap_or_else(|| sandbox.name_any());
+        Ok(pod)
+    }
+
+    async fn run_claimed(
+        &self,
+        name: &str,
+        claimed: Instant,
+        language: Language,
+        code: &str,
+    ) -> Result<Ran, Failed> {
+        let pod = self.ready_pod(name).await?;
+        let started_in = claimed.elapsed();
         let mut process = self
             .pods
             .exec(

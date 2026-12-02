@@ -1,8 +1,10 @@
 //! The code runner's metrics, in Prometheus's text format on a port of their own: how long each
-//! sandbox took to start, and how each call ended, never naming a program, its output, or a key.
+//! sandbox took to start, and how each call ended, by the caller's kind, never naming a program,
+//! its output, a key, or a person.
 
 use std::time::Duration;
 
+use policy::CallerKind;
 use prometheus_client::encoding::EncodeLabelSet;
 use prometheus_client::encoding::text::encode;
 use prometheus_client::metrics::counter::Counter;
@@ -17,9 +19,17 @@ const START_BUCKETS: [f64; 12] = [
 /// How a call ended: the program exited, ran out of time, didn't run, or found the runner busy.
 pub const OUTCOMES: [&str; 4] = ["exited", "timed_out", "failed", "busy"];
 
+const CALLERS: [CallerKind; 4] = [
+    CallerKind::Person,
+    CallerKind::AgentSupervised,
+    CallerKind::AgentUnattended,
+    CallerKind::Unknown,
+];
+
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct Ended {
     outcome: &'static str,
+    caller_kind: &'static str,
 }
 
 pub struct Metrics {
@@ -34,7 +44,12 @@ impl Default for Metrics {
         let calls = Family::<Ended, Counter>::default();
         // At zero from the start, so a rate counts the first calls too.
         for outcome in OUTCOMES {
-            drop(calls.get_or_create(&Ended { outcome }));
+            for caller in CALLERS {
+                drop(calls.get_or_create(&Ended {
+                    outcome,
+                    caller_kind: caller.as_str(),
+                }));
+            }
         }
         let mut root = Registry::default();
         let registry = root.sub_registry_with_prefix("l8s_code_runner");
@@ -46,7 +61,7 @@ impl Default for Metrics {
         );
         registry.register(
             "calls",
-            "Calls by how they ended: exited, timed_out, failed (nothing ran), or busy",
+            "Calls by how they ended, exited, timed_out, failed (nothing ran), or busy, and by the caller's kind",
             calls.clone(),
         );
         Self {
@@ -62,8 +77,13 @@ impl Metrics {
         self.started.observe(after.as_secs_f64());
     }
 
-    pub fn ended(&self, outcome: &'static str) {
-        self.calls.get_or_create(&Ended { outcome }).inc();
+    pub fn ended(&self, outcome: &'static str, caller: CallerKind) {
+        self.calls
+            .get_or_create(&Ended {
+                outcome,
+                caller_kind: caller.as_str(),
+            })
+            .inc();
     }
 
     pub fn encode(&self) -> String {
@@ -80,22 +100,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn calls_by_outcome_and_sandbox_starts_are_counted_from_zero() {
+    fn calls_by_outcome_and_caller_kind_and_sandbox_starts_are_counted_from_zero() {
         let metrics = Metrics::default();
         let before = metrics.encode();
         for outcome in OUTCOMES {
-            assert!(
-                before.contains(&format!(
-                    "l8s_code_runner_calls_total{{outcome=\"{outcome}\"}} 0"
-                )),
-                "{before}"
-            );
+            for caller in CALLERS {
+                let series = format!(
+                    "l8s_code_runner_calls_total{{outcome=\"{outcome}\",caller_kind=\"{}\"}} 0",
+                    caller.as_str()
+                );
+                assert!(before.contains(&series), "{before}");
+            }
         }
-        metrics.ended("exited");
+        metrics.ended("exited", CallerKind::Unknown);
         metrics.started(Duration::from_millis(1200));
         let after = metrics.encode();
         assert!(
-            after.contains("l8s_code_runner_calls_total{outcome=\"exited\"} 1"),
+            after.contains(
+                "l8s_code_runner_calls_total{outcome=\"exited\",caller_kind=\"unknown\"} 1"
+            ),
             "{after}"
         );
         assert!(

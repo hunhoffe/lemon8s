@@ -1894,6 +1894,7 @@ dependencies = [
  "jiff 0.2.46",
  "k8s-openapi",
  "kube",
+ "policy",
  "prometheus-client",
  "rmcp",
  "serde_json",

@@ -2,6 +2,7 @@
 //! sends. One JSON-RPC message per request, of the methods tools need, and each `tools/call`
 //! decided by control before it leaves.
 
+use std::borrow::Cow;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -12,7 +13,9 @@ use http::header::{ACCEPT, CACHE_CONTROL, CONTENT_TYPE};
 use http::{HeaderName, HeaderValue, Method, Request, Response, StatusCode};
 use http_body::Frame;
 use http_body_util::{BodyExt, Full};
-use policy::Label;
+use policy::{CallerKind, Label};
+use serde::Deserialize;
+use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use tokio::time::{Instant, Sleep};
 
@@ -45,45 +48,74 @@ struct Message {
     tool: Option<String>,
 }
 
+/// A JSON-RPC id, which is a string or a number: a client's id of any other shape is refused,
+/// so a refusal's reply never builds what the client sent.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Id {
+    Number(serde_json::Number),
+    String(String),
+}
+
+/// A JSON-RPC message's top-level fields, read without building its params, result, or error.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Envelope<'a> {
+    jsonrpc: Cow<'a, str>,
+    #[serde(default)]
+    id: Option<Id>,
+    #[serde(default)]
+    method: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    params: Option<&'a RawValue>,
+    #[serde(default, borrow)]
+    result: Option<&'a RawValue>,
+    #[serde(default, borrow)]
+    error: Option<&'a RawValue>,
+}
+
+/// A `tools/call`'s tool name; its arguments are skipped unread.
+#[derive(Deserialize)]
+struct Call<'a> {
+    #[serde(borrow)]
+    name: Cow<'a, str>,
+}
+
 fn invalid(message: &str) -> Refusal {
     Refusal::new(StatusCode::BAD_REQUEST, "invalid_message", message)
 }
 
 /// One JSON-RPC 2.0 message, never a batch: MCP's streamable HTTP has taken none since its
-/// 2025-06-18 revision, and a batch would carry several calls past one decision. A refusal comes
-/// with the message's id, if it had one.
+/// 2025-06-18 revision, and a batch would carry several calls past one decision. Only its
+/// top-level fields and a call's tool name are read, so a body takes no more memory than itself.
+/// A refusal comes with the message's id, if it had one.
 fn check(body: &[u8]) -> Result<Message, (Refusal, Value)> {
-    let value: Value = serde_json::from_slice(body).map_err(|_| {
+    if body.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'[') {
+        let refusal = Refusal::new(
+            StatusCode::BAD_REQUEST,
+            "batch_not_served",
+            "send one JSON-RPC message per request: MCP takes no batches",
+        );
+        return Err((refusal, Value::Null));
+    }
+    let message: Envelope = serde_json::from_slice(body).map_err(|_| {
         (
-            invalid("send one JSON-RPC message as a JSON object"),
+            invalid("send one JSON-RPC message: a JSON object of jsonrpc, id, method, and params, or of a response's fields, each once"),
             Value::Null,
         )
     })?;
-    let message = match value {
-        Value::Object(message) => message,
-        Value::Array(_) => {
-            let refusal = Refusal::new(
-                StatusCode::BAD_REQUEST,
-                "batch_not_served",
-                "send one JSON-RPC message per request: MCP takes no batches",
-            );
-            return Err((refusal, Value::Null));
-        }
-        _ => {
-            return Err((
-                invalid("send one JSON-RPC message as a JSON object"),
-                Value::Null,
-            ));
-        }
+    let id = match &message.id {
+        Some(Id::Number(n)) => Value::Number(n.clone()),
+        Some(Id::String(s)) => Value::String(s.clone()),
+        None => Value::Null,
     };
-    let id = message.get("id").cloned().unwrap_or(Value::Null);
     let refused = |refusal: Refusal| (refusal, id.clone());
-    if message.get("jsonrpc") != Some(&json!("2.0")) {
+    if message.jsonrpc != "2.0" {
         return Err(refused(invalid("a message's jsonrpc is \"2.0\"")));
     }
-    let Some(method) = message.get("method") else {
-        let answers = message.contains_key("result") != message.contains_key("error");
-        return if answers && !id.is_null() {
+    let Some(method) = message.method.as_deref() else {
+        let answers = message.result.is_some() != message.error.is_some();
+        return if answers && message.id.is_some() && message.params.is_none() {
             Ok(Message { id, tool: None })
         } else {
             Err(refused(invalid(
@@ -91,25 +123,25 @@ fn check(body: &[u8]) -> Result<Message, (Refusal, Value)> {
             )))
         };
     };
-    let method = method
-        .as_str()
-        .filter(|m| METHODS.contains(m))
-        .ok_or_else(|| {
-            refused(Refusal::new(
-                StatusCode::BAD_REQUEST,
-                "method_not_served",
-                format!("the gateway passes {}", METHODS.join(", ")),
-            ))
-        })?;
+    if !METHODS.contains(&method) {
+        return Err(refused(Refusal::new(
+            StatusCode::BAD_REQUEST,
+            "method_not_served",
+            format!("the gateway passes {}", METHODS.join(", ")),
+        )));
+    }
+    if message.result.is_some() || message.error.is_some() {
+        return Err(refused(invalid("a request has no result or error")));
+    }
     let tool = if method == "tools/call" {
-        let name = message
-            .get("params")
-            .and_then(|p| p.get("name"))
-            .and_then(Value::as_str)
+        let call: Call = message
+            .params
+            .and_then(|p| serde_json::from_str(p.get()).ok())
             .ok_or_else(|| refused(invalid("tools/call names its tool in params.name")))?;
         Some(
-            name.split_once('_')
-                .map_or(name, |(tool, _)| tool)
+            call.name
+                .split_once('_')
+                .map_or(&*call.name, |(tool, _)| tool)
                 .to_owned(),
         )
     } else {
@@ -162,6 +194,8 @@ impl Gateway {
         let tags =
             HeaderValue::from_str(&label.to_string()).unwrap_or(HeaderValue::from_static(""));
         upstream = upstream.header(TAGS_HEADER, tags);
+        // Sessions don't record their caller's kind yet.
+        upstream = upstream.header(CallerKind::HEADER, CallerKind::Unknown.as_str());
         let (body, id) = if method == Method::POST {
             let received = match self.read(request, MAX_MESSAGE).await {
                 Ok(received) => received,
@@ -445,6 +479,7 @@ mod tests {
             .header(ACCEPT, "application/json, text/event-stream")
             .header(SESSION, "session-1")
             .header(TAGS_HEADER, "")
+            .header(CallerKind::HEADER, "person")
             .header(
                 label::HEADER,
                 r#"{"version":1,"confidentiality":[],"integrity":"untrusted"}"#,
@@ -507,12 +542,40 @@ mod tests {
             ),
             (r#"{"jsonrpc":"2.0","result":{}}"#, "invalid_message"),
             ("not json", "invalid_message"),
+            (
+                r#"{"jsonrpc":"2.0","id":[1],"method":"ping"}"#,
+                "invalid_message",
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":1,"method":"ping","extra":true}"#,
+                "invalid_message",
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":1,"method":"ping","method":"tools/call"}"#,
+                "invalid_message",
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":1,"method":"ping","result":{}}"#,
+                "invalid_message",
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":7}}"#,
+                "invalid_message",
+            ),
         ];
         for (body, code) in refused {
             assert_eq!(check(body.as_bytes()).unwrap_err().0.code, code, "{body}");
         }
         let unserved = br#"{"jsonrpc":"2.0","id":"r1","method":"prompts/list"}"#;
         assert_eq!(check(unserved).unwrap_err().1, json!("r1"));
+        let zeros = format!("[{}0]", "0,".repeat(100_000));
+        let call = format!(
+            r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"arguments":{{"code":{zeros}}},"name":"runner_run"}}}}"#
+        );
+        assert_eq!(
+            check(call.as_bytes()).map(|m| m.tool),
+            Ok(Some("runner".to_owned()))
+        );
     }
 
     #[tokio::test]
@@ -537,6 +600,13 @@ mod tests {
             ["finance"]
         );
         assert_eq!(headers[SESSION], "session-1");
+        assert_eq!(
+            headers
+                .get_all(CallerKind::HEADER)
+                .iter()
+                .collect::<Vec<_>>(),
+            ["unknown"]
+        );
         for absent in [AUTHORIZATION.as_str(), label::HEADER] {
             assert!(headers.get(absent).is_none(), "{absent}");
         }

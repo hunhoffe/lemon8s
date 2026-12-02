@@ -1,5 +1,6 @@
 """Tools through the gateway's /mcp: the code runner, for keys of the tags it's approved for."""
 
+import concurrent.futures
 import json
 import subprocess
 import time
@@ -196,6 +197,29 @@ def test_each_call_runs_in_a_new_sandbox_deleted_after_it(gateway, keys):
     while kubectl("-n", SANDBOXES, "get", "sandboxclaims,pods", "-o", "name").strip():
         assert time.monotonic() < deadline, "a sandbox outlived its call"
         time.sleep(2)
+
+
+def test_a_sandbox_carries_the_callers_kind_from_the_gateway_never_the_client(
+    gateway, keys
+):
+    mcp = Mcp(gateway, keys["finance"], {"l8s-caller-kind": "person"}).start()
+    with concurrent.futures.ThreadPoolExecutor(1) as pool:
+        running = pool.submit(mcp.run, "shell", "sleep 8")
+        deadline = time.monotonic() + 60
+        kinds = ""
+        while not kinds.strip():
+            assert time.monotonic() < deadline, "no sandbox came up"
+            kinds = kubectl(
+                "-n",
+                SANDBOXES,
+                "get",
+                "pods",
+                "-o",
+                "jsonpath={.items[*].metadata.labels.l8s\\.io/caller-kind}",
+            )
+            time.sleep(0.5)
+        assert ran(running.result())["exitCode"] == 0
+    assert kinds.split() == ["unknown"], kinds
 
 
 def test_output_is_cut_to_its_first_64_kib_and_counted(gateway, keys):

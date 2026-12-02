@@ -68,6 +68,9 @@ runs:
         curl -fsSL -o "$RUNNER_TEMP/agent-sandbox.yaml" "$AGENT_SANDBOX"
         echo "$AGENT_SANDBOX_SHA256  $RUNNER_TEMP/agent-sandbox.yaml" | sha256sum -c
         kubectl apply --server-side -f "$RUNNER_TEMP/agent-sandbox.yaml"
+        # The code runner labels each sandbox's pod with its caller's kind, under l8s.io.
+        kubectl -n agent-sandbox-system create configmap agent-sandbox-config --from-literal=allowed-label-domains=l8s.io
+        kubectl -n agent-sandbox-system rollout restart deploy/agent-sandbox-controller
         kubectl -n agent-sandbox-system rollout status deploy/agent-sandbox-controller --timeout=5m
 
     - name: Install Lemonnetes on the CPU with the test model, and the gateway unless the base chart comes first
