@@ -545,6 +545,14 @@ mod tests {
     }
 
     #[test]
+    fn a_cache_salt_and_n_discard_go_to_the_engine() {
+        let body = json!({"model": "m", "messages": [], "cache_salt": "s", "n_discard": -1});
+        let mut expected = body.clone();
+        expected["model"] = json!("user.engine");
+        assert_eq!(sent(Route::ChatCompletions, &body), expected);
+    }
+
+    #[test]
     fn responses_are_never_stored() {
         let sent = sent(
             Route::Responses,
