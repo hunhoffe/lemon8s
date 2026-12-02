@@ -453,7 +453,19 @@ pub async fn logs(
 }
 
 /// Serves the gateway on localhost's `port`, through the API server, until interrupted.
-pub async fn forward(client: Client, settings: &Settings, port: u16) -> Result<(), String> {
+pub async fn forward(
+    client: Client,
+    settings: &Settings,
+    port: u16,
+    dry_run: bool,
+) -> Result<(), String> {
+    if dry_run {
+        println!(
+            "would forward https://localhost:{port} to the gateway in {}",
+            settings.namespace
+        );
+        return Ok(());
+    }
     let listener = TcpListener::bind(("127.0.0.1", port))
         .await
         .map_err(|e| format!("listening on localhost:{port}: {e}"))?;

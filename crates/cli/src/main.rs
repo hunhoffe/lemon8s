@@ -326,7 +326,7 @@ async fn run(cli: Cli) -> Result<ExitCode, String> {
             );
         }
         Command::Forward { port } => {
-            status::forward(settings.client(false).await?, &settings, port).await?;
+            status::forward(settings.client(false).await?, &settings, port, dry_run).await?;
         }
         Command::Logs { part, follow, tail } => {
             status::logs(settings.client(false).await?, &settings, part, follow, tail).await?;
