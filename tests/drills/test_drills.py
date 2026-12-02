@@ -244,7 +244,7 @@ def test_a_deleted_pod_ends_its_streams_and_returns_with_its_models_and_keys(
 BACKEND_PIDS = (
     "for d in /proc/[0-9]*; do "
     'tr "\\0" "\\n" < "$d/cmdline" 2>/dev/null | head -n 1 | grep -q "llama-server$" '
-    '&& echo "${d#/proc/}"; done'
+    '&& echo "${d#/proc/}"; done; true'
 )
 
 
