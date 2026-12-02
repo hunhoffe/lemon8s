@@ -74,3 +74,5 @@ tools:
   enabled: true
   codeRunner:
     approvedFor: [finance]
+    # Short, so a test runs out of it.
+    runSeconds: 10

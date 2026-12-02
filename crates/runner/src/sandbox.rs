@@ -27,6 +27,9 @@ const _: () = assert!(
 /// How long past its run a claim lives if the runner stops before deleting it: agent-sandbox
 /// deletes it then.
 const CLAIM_MARGIN: Duration = Duration::from_secs(60);
+/// Tries at deleting a claim, a second apart, before its shutdown time is left to delete it.
+const DELETE_ATTEMPTS: u32 = 3;
+const DELETE_RETRY: Duration = Duration::from_secs(1);
 /// The bytes kept of each of stdout and stderr; the rest is read and counted.
 pub const MAX_OUTPUT: usize = 64 << 10;
 /// The annotation of a Sandbox whose pod came from a warm pool, naming the pod.
@@ -64,19 +67,18 @@ pub struct Output {
 }
 
 impl Output {
-    async fn read(mut from: impl AsyncRead + Unpin) -> std::io::Result<Self> {
-        let mut output = Self::default();
+    /// Reads `from` to its end into this, so what came stays here if the read stops early.
+    async fn read(&mut self, mut from: impl AsyncRead + Unpin) -> std::io::Result<()> {
         let mut chunk = vec![0u8; 8192];
         loop {
             let n = from.read(&mut chunk).await?;
             if n == 0 {
-                return Ok(output);
+                return Ok(());
             }
-            let room = MAX_OUTPUT.saturating_sub(output.kept.len()).min(n);
-            output
-                .kept
+            let room = MAX_OUTPUT.saturating_sub(self.kept.len()).min(n);
+            self.kept
                 .extend_from_slice(chunk.get(..room).unwrap_or_default());
-            output.total = output.total.saturating_add(n);
+            self.total = self.total.saturating_add(n);
         }
     }
 }
@@ -84,8 +86,10 @@ impl Output {
 /// What one run did.
 #[derive(Debug)]
 pub struct Ran {
-    /// The program's exit code; none if it ran out of time.
+    /// The program's exit code, if it exited with one.
     pub exit_code: Option<i32>,
+    /// It ran out of time, and its output is what it wrote until then.
+    pub timed_out: bool,
     pub stdout: Output,
     pub stderr: Output,
     /// From the claim until the sandbox's pod was ready.
@@ -162,7 +166,7 @@ impl Sandboxes {
         let shutdown = k8s_openapi::jiff::Timestamp::now()
             .checked_add(self.limit + START_TIMEOUT + CLAIM_MARGIN)
             .map_err(|_| Failed("the clock is out of range".to_owned()))?;
-        let claim: DynamicObject = serde_json::from_value(json!({
+        let object: DynamicObject = serde_json::from_value(json!({
             "apiVersion": "extensions.agents.x-k8s.io/v1beta1",
             "kind": "SandboxClaim",
             "metadata": {"name": name, "labels": {"app.kubernetes.io/managed-by": "l8s-code-runner"}},
@@ -173,15 +177,16 @@ impl Sandboxes {
             },
         }))
         .map_err(|_| Failed("a claim didn't build".to_owned()))?;
-        let claimed = Instant::now();
-        self.claims
-            .create(&PostParams::default(), &claim)
-            .await
-            .map_err(|e| Failed(format!("claiming a sandbox failed: {}", api_failure(&e))))?;
+        // Armed before the create, so a call dropped while its claim is made still deletes it.
         let mut claim = Claim {
             claims: self.claims.clone(),
             name,
         };
+        let claimed = Instant::now();
+        self.claims
+            .create(&PostParams::default(), &object)
+            .await
+            .map_err(|e| Failed(format!("claiming a sandbox failed: {}", api_failure(&e))))?;
         let ran = tokio::select! {
             ran = Box::pin(self.run_claimed(&claim.name, claimed, language, code)) => ran,
             () = cancelled.cancelled() => Err(Failed("the call was cancelled".to_owned())),
@@ -274,41 +279,46 @@ impl Sandboxes {
             return Err(Failed("the program's streams didn't open".to_owned()));
         };
         let program = code.as_bytes().to_vec();
-        let ran = async move {
-            // The program reads its code to the end before it runs, so the write can't wait on it.
-            let (written, stdout, stderr, status) = tokio::join!(
+        let mut kept_out = Output::default();
+        let mut kept_err = Output::default();
+        // The write runs beside the reads, so a program that writes before it has read all its
+        // input never waits on it. One that exits without reading it all breaks the write, and
+        // its status still says how it ended.
+        let finished = tokio::time::timeout(self.limit, async {
+            let (_, read_out, read_err, status) = tokio::join!(
                 async move {
                     stdin.write_all(&program).await?;
                     stdin.shutdown().await
                 },
-                Output::read(stdout),
-                Output::read(stderr),
+                kept_out.read(stdout),
+                kept_err.read(stderr),
                 status,
             );
-            written
-                .and(stdout)
-                .and_then(|out| Ok((out, stderr?, status)))
-        };
-        match tokio::time::timeout(self.limit, ran).await {
-            Ok(Ok((stdout, stderr, status))) => Ok(Ran {
-                exit_code: status.as_ref().and_then(exit_code),
-                stdout,
-                stderr,
+            read_out.and(read_err).ok().and(status)
+        })
+        .await;
+        match finished {
+            Ok(Some(status)) => Ok(Ran {
+                exit_code: exit_code(&status),
+                timed_out: false,
+                stdout: kept_out,
+                stderr: kept_err,
                 started_in,
             }),
-            Ok(Err(_)) => Err(Failed("the program's streams broke".to_owned())),
+            Ok(None) => Err(Failed("the program's streams broke".to_owned())),
             Err(_) => Ok(Ran {
                 exit_code: None,
-                stdout: Output::default(),
-                stderr: Output::default(),
+                timed_out: true,
+                stdout: kept_out,
+                stderr: kept_err,
                 started_in,
             }),
         }
     }
 }
 
-/// A claimed sandbox, deleted by `delete`, or else when it's dropped, as a call is when its client
-/// goes away.
+/// A sandbox's claim, deleted by `delete`, or else when it's dropped, as a call is when its client
+/// goes away. It stays armed until a delete succeeds, finds the claim gone, or runs out of tries.
 struct Claim {
     claims: Api<DynamicObject>,
     name: String,
@@ -316,14 +326,23 @@ struct Claim {
 
 impl Claim {
     async fn delete(&mut self) {
-        let name = std::mem::take(&mut self.name);
-        if let Err(error) = self.claims.delete(&name, &DeleteParams::default()).await {
-            tracing::warn!(
-                claim = name,
-                error = api_failure(&error),
-                "deleting a sandbox failed; agent-sandbox deletes it at its shutdown time"
-            );
+        for attempt in 1..=DELETE_ATTEMPTS {
+            match self
+                .claims
+                .delete(&self.name, &DeleteParams::default())
+                .await
+            {
+                Ok(_) => break,
+                Err(kube::Error::Api(status)) if status.code == 404 => break,
+                Err(error) if attempt == DELETE_ATTEMPTS => tracing::warn!(
+                    claim = self.name,
+                    error = api_failure(&error),
+                    "deleting a sandbox failed; agent-sandbox deletes it at its shutdown time"
+                ),
+                Err(_) => tokio::time::sleep(DELETE_RETRY).await,
+            }
         }
+        self.name.clear();
     }
 }
 
@@ -350,6 +369,13 @@ fn api_failure(error: &kube::Error) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use http_body_util::Full;
+    use hyper::body::{Bytes, Incoming};
+    use hyper::service::service_fn;
+    use hyper_util::rt::TokioIo;
     use k8s_openapi::apimachinery::pkg::apis::meta::v1::{StatusCause, StatusDetails};
 
     use super::*;
@@ -357,10 +383,12 @@ mod tests {
     #[tokio::test]
     async fn output_keeps_its_first_bytes_and_counts_the_rest() {
         let long = vec![b'x'; MAX_OUTPUT + 10];
-        let output = Output::read(long.as_slice()).await.unwrap();
+        let mut output = Output::default();
+        output.read(long.as_slice()).await.unwrap();
         assert_eq!(output.kept.len(), MAX_OUTPUT);
         assert_eq!(output.total, MAX_OUTPUT + 10);
-        let short = Output::read(&b"hello\n"[..]).await.unwrap();
+        let mut short = Output::default();
+        short.read(&b"hello\n"[..]).await.unwrap();
         assert_eq!((short.kept.as_slice(), short.total), (&b"hello\n"[..], 6));
     }
 
@@ -386,6 +414,75 @@ mod tests {
         };
         assert_eq!(exit_code(&succeeded), Some(0));
         assert_eq!(exit_code(&Status::default()), None);
+    }
+
+    /// An API server that answers each request with the next of `statuses`, as a Kubernetes
+    /// `Status`, and counts the requests.
+    async fn api_server(statuses: Vec<u16>) -> (Api<DynamicObject>, Arc<AtomicUsize>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let served = Arc::new(AtomicUsize::new(0));
+        tokio::spawn({
+            let served = served.clone();
+            async move {
+                loop {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    let served = served.clone();
+                    let statuses = statuses.clone();
+                    let service = service_fn(move |_: http::Request<Incoming>| {
+                        let n = served.fetch_add(1, Ordering::SeqCst);
+                        let code = statuses.get(n).copied().unwrap_or(500);
+                        let body = json!({"kind": "Status", "apiVersion": "v1", "status": "Failure",
+                                          "code": code, "reason": "Test", "message": "test"});
+                        let mut answer =
+                            http::Response::new(Full::new(Bytes::from(body.to_string())));
+                        *answer.status_mut() = http::StatusCode::from_u16(code).unwrap();
+                        std::future::ready(Ok::<_, std::convert::Infallible>(answer))
+                    });
+                    tokio::spawn(
+                        hyper::server::conn::http1::Builder::new()
+                            .serve_connection(TokioIo::new(socket), service),
+                    );
+                }
+            }
+        });
+        let client = Client::try_from(kube::Config::new(url.parse().unwrap())).unwrap();
+        let resource = ApiResource::from_gvk(&GroupVersionKind::gvk(
+            "extensions.agents.x-k8s.io",
+            "v1beta1",
+            "SandboxClaim",
+        ));
+        (Api::namespaced_with(client, "sandboxes", &resource), served)
+    }
+
+    #[tokio::test]
+    async fn a_claim_is_deleted_until_it_is_gone_or_the_tries_run_out() {
+        for (statuses, tries) in [(vec![500, 404], 2), (vec![500, 500, 500, 500], 3)] {
+            let (claims, served) = api_server(statuses).await;
+            let mut claim = Claim {
+                claims,
+                name: "run-1".to_owned(),
+            };
+            claim.delete().await;
+            assert_eq!(served.load(Ordering::SeqCst), tries);
+            assert!(claim.name.is_empty(), "disarmed once done");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_dropped_claim_is_deleted_still() {
+        let (claims, served) = api_server(vec![200]).await;
+        drop(Claim {
+            claims,
+            name: "run-1".to_owned(),
+        });
+        for _ in 0..50 {
+            if served.load(Ordering::SeqCst) == 1 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("a dropped claim wasn't deleted");
     }
 
     #[test]
