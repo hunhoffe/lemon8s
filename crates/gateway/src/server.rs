@@ -1137,7 +1137,9 @@ mod tests {
             ),
             (
                 "/v1/responses",
-                "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"model\":\"user.engine-finance\",\"output\":[]}}\n\ndata: [DONE]\n\n".to_owned(),
+                format!(
+                    "event: response.completed\ndata: {{\"type\":\"response.completed\",\"response\":{{\"id\":\"resp_1\",\"object\":\"response\",\"status\":\"completed\",\"model\":\"{gguf}\",\"output\":[]}}}}\n\ndata: [DONE]\n\n"
+                ),
             ),
         ] {
             let call = tokio::spawn(
