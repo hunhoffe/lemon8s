@@ -141,7 +141,11 @@ impl ServerHandler for Runner {
             self.metrics.ended("busy", caller);
             return Ok(failed("the code runner is busy; try again shortly").into());
         };
-        let result = match self.sandboxes.run(language, code, caller).await {
+        let result = match self
+            .sandboxes
+            .run(language, code, caller, &context.ct)
+            .await
+        {
             Ok(ran) => {
                 tracing::info!(
                     started_in_ms = ran.started_in.as_millis(),

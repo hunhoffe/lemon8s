@@ -26,11 +26,14 @@ class Mcp:
         self.session: str | None = None
         self.next_id = 1
 
-    def post(self, message: dict | list) -> tuple[int, dict, list[dict]]:
+    def post(
+        self, message: dict | list, timeout: float = 180
+    ) -> tuple[int, dict, list[dict]]:
         """Sends one message, or a batch, and reads every JSON-RPC message of the answer.
 
         Args:
             message: The JSON-RPC message.
+            timeout: Seconds to wait for the answer.
 
         Returns:
             The HTTP status, the response headers, and the messages, from JSON or from each
@@ -42,7 +45,7 @@ class Mcp:
             request.add_header("Mcp-Session-Id", self.session)
         for name, value in self.headers.items():
             request.add_header(name, value)
-        status, headers, body = self.gateway.send(request, timeout=180)
+        status, headers, body = self.gateway.send(request, timeout=timeout)
         self.session = headers.get("Mcp-Session-Id", self.session)
         text = body.decode()
         if headers.get("Content-Type", "").startswith("text/event-stream"):
@@ -237,6 +240,50 @@ def test_a_sandbox_carries_the_callers_kind_from_the_gateway_never_the_client(
             time.sleep(0.5)
         assert ran(running.result())["exitCode"] == 0
     assert kinds.split() == ["unknown"], kinds
+
+
+def test_a_call_whose_client_leaves_has_its_sandbox_deleted_at_once(gateway, keys):
+    mcp = Mcp(gateway, keys["finance"]).start()
+    with pytest.raises(TimeoutError):
+        mcp.post(
+            {
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {
+                    "name": RUN,
+                    "arguments": {"language": "shell", "code": "sleep 25"},
+                },
+            },
+            timeout=5,
+        )
+    deadline = time.monotonic() + 15
+    while kubectl("-n", SANDBOXES, "get", "sandboxclaims", "-o", "name").strip():
+        assert time.monotonic() < deadline, "a left call's sandbox ran on"
+        time.sleep(1)
+
+
+def test_a_key_runs_at_most_two_tool_calls_at_once(gateway, keys):
+    mcp = Mcp(gateway, keys["finance"]).start()
+    call = {
+        "name": RUN,
+        "arguments": {"language": "shell", "code": "sleep 6"},
+    }
+    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+        running = [
+            pool.submit(
+                lambda: Mcp(gateway, keys["finance"]).start().call("tools/call", call)
+            )
+            for _ in range(2)
+        ]
+        time.sleep(2)
+        status, _, messages = mcp.post(
+            {"jsonrpc": "2.0", "id": 99, "method": "tools/call", "params": call}
+        )
+        assert status == 429, messages
+        assert messages[0]["error"]["message"].startswith("too_many_tool_calls")
+        for done in running:
+            assert ran(done.result())["exitCode"] == 0
 
 
 def test_output_is_cut_to_its_first_64_kib_and_counted(gateway, keys):

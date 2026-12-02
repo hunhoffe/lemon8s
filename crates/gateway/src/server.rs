@@ -103,8 +103,8 @@ pub struct Gateway {
     engine_parallel: usize,
     client: Client<HttpConnector, BoxBody<Bytes, Infallible>>,
     engines: Mutex<HashMap<String, Admission>>,
-    /// agentgateway's MCP endpoint, if this install serves tools.
-    tools: Option<String>,
+    /// agentgateway, if this install serves tools.
+    tools: Option<mcp::Tools>,
 }
 
 /// Admission to one engine: the first answers at once, the second those and the ones waiting.
@@ -232,7 +232,7 @@ impl Gateway {
     /// Serves `/mcp` through agentgateway at `url`.
     #[must_use]
     pub fn with_tools(mut self, url: String) -> Self {
-        self.tools = Some(url);
+        self.tools = Some(mcp::Tools::new(url));
         self
     }
 

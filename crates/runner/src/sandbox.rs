@@ -14,6 +14,7 @@ use policy::CallerKind;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 /// How long a sandbox may take to start.
 const START_TIMEOUT: Duration = Duration::from_secs(60);
@@ -144,12 +145,14 @@ impl Sandboxes {
         }
     }
 
-    /// Runs `code` in a sandbox of its own, then deletes the sandbox, whatever happened.
+    /// Runs `code` in a sandbox of its own, then deletes the sandbox, whatever happened: when the
+    /// run ends, when `cancelled` fires, or when the call is dropped.
     pub async fn run(
         &self,
         language: Language,
         code: &str,
         caller: CallerKind,
+        cancelled: &CancellationToken,
     ) -> Result<Ran, Failed> {
         let mut suffix = [0u8; 8];
         SystemRandom::new()
@@ -175,14 +178,15 @@ impl Sandboxes {
             .create(&PostParams::default(), &claim)
             .await
             .map_err(|e| Failed(format!("claiming a sandbox failed: {}", api_failure(&e))))?;
-        let ran = self.run_claimed(&name, claimed, language, code).await;
-        if let Err(error) = self.claims.delete(&name, &DeleteParams::default()).await {
-            tracing::warn!(
-                claim = name,
-                error = api_failure(&error),
-                "deleting a sandbox failed; agent-sandbox deletes it at its shutdown time"
-            );
-        }
+        let mut claim = Claim {
+            claims: self.claims.clone(),
+            name,
+        };
+        let ran = tokio::select! {
+            ran = Box::pin(self.run_claimed(&claim.name, claimed, language, code)) => ran,
+            () = cancelled.cancelled() => Err(Failed("the call was cancelled".to_owned())),
+        };
+        claim.delete().await;
         ran
     }
 
@@ -300,6 +304,39 @@ impl Sandboxes {
                 started_in,
             }),
         }
+    }
+}
+
+/// A claimed sandbox, deleted by `delete`, or else when it's dropped, as a call is when its client
+/// goes away.
+struct Claim {
+    claims: Api<DynamicObject>,
+    name: String,
+}
+
+impl Claim {
+    async fn delete(&mut self) {
+        let name = std::mem::take(&mut self.name);
+        if let Err(error) = self.claims.delete(&name, &DeleteParams::default()).await {
+            tracing::warn!(
+                claim = name,
+                error = api_failure(&error),
+                "deleting a sandbox failed; agent-sandbox deletes it at its shutdown time"
+            );
+        }
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        if self.name.is_empty() {
+            return;
+        }
+        let mut dropped = Claim {
+            claims: self.claims.clone(),
+            name: std::mem::take(&mut self.name),
+        };
+        tokio::spawn(async move { dropped.delete().await });
     }
 }
 
