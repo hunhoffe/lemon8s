@@ -36,7 +36,7 @@ On Windows, Lemonnetes runs on the CPU in [Rancher Desktop](https://rancherdeskt
 2. In Git Bash, which comes with Git for Windows, follow the README's steps 2 and 3, but install Lemonnetes with no devices and Lemonade's CPU backend:
 
    ```bash
-   helm install lemonade deploy/chart/lemonnetes --namespace lemonade -f models.yaml --set devices=null --set backend=cpu
+   helm install lemonade deploy/chart/lemonnetes --namespace lemonade -f models.yaml --timeout 30m --set devices=null --set backend=cpu
    ```
 
 The GPU, which WSL2 offers only as `/dev/dxg`, doesn't work there yet, and WSL2 doesn't offer the NPU. The gateway works there too; its step 1 in [Give each person a key](#give-each-person-a-key-through-the-gateway) says how to build it on Windows.
@@ -195,7 +195,7 @@ The gateway serves HTTPS on port 13308 to apps on other machines. Each person ge
    | kind | cloud-provider-kind |
    | minikube | `minikube tunnel` |
 
-   The certificate comes from cert-manager if it's installed, otherwise from the chart. With cert-manager, a CA of the install's own signs it, and that CA may vouch only for the gateway's names and addresses. Without it, the chart makes a self-signed certificate, with no CA at all, and keeps it across upgrades and uninstalls in the `lemonade-gateway-tls` Secret. Either way, when `tls.dnsNames` or `tls.ipAddresses` change, apps must trust the new CA or certificate; the chart's own certificate is also replaced a month before it expires, about every two years. To keep the choice from changing when cert-manager comes or goes, set `tls.source` to `cert-manager` or `chart`. To use a certificate of your own, set `tls.existingSecret` to a `kubernetes.io/tls` Secret with `ca.crt`. GitOps tools such as Argo CD render the chart without reading the cluster, so with them set `tls.source` to `cert-manager` or `existing`, never the chart's own certificate, which they'd make again at each render, and set `gateway.apiServer` to the API server's addresses and ports from `kubectl get endpointslice -n default kubernetes`.
+   The certificate comes from cert-manager if it's installed, otherwise from the chart. With cert-manager, a CA of the install's own signs it, and that CA may vouch only for the gateway's names and addresses. Without it, the chart makes a self-signed certificate, with no CA at all, and keeps it across upgrades and uninstalls in the `lemonade-gateway-tls` Secret. Either way, when `tls.dnsNames` or `tls.ipAddresses` change, apps must trust the new CA or certificate. The chart's own certificate lasts 825 days, and the chart replaces it only at an install or upgrade from its day 795 on, so run an upgrade between days 795 and 825, before it expires; a rollback reapplies the old certificate. To keep the choice from changing when cert-manager comes or goes, set `tls.source` to `cert-manager` or `chart`. To use a certificate of your own, set `tls.existingSecret` to a `kubernetes.io/tls` Secret with `ca.crt`. GitOps tools such as Argo CD render the chart without reading the cluster, so with them set `tls.source` to `cert-manager` or `existing`, never the chart's own certificate, which they'd make again at each render, and set `gateway.apiServer` to the API server's addresses and ports from `kubectl get endpointslice -n default kubernetes`.
 
 4. Give each person a User with the tags they're cleared for. Deleting a User closes all their keys.
 
@@ -350,7 +350,7 @@ kubectl -n kube-system rollout restart deploy/coredns
 **A small model takes most of the GPU's memory.** Lemonade sizes the context automatically. On a Strix Halo, Qwen3-4B-Instruct-2507 got a 262,144-token context and took about 39 GiB; with `--ctx-size 8192` it took under 4 GiB:
 
 ```bash
-kubectl -n lemonade exec deploy/lemonade -- lemonade load Qwen3-4B-Instruct-2507-GGUF --ctx-size 8192
+kubectl -n lemonade exec deploy/lemonade -- lemonade load Qwen3-4B-Instruct-2507 --ctx-size 8192
 ```
 
 To make that the default for every model, set `settings.ctx_size=8192` in an upgrade.

@@ -507,7 +507,7 @@ def test_each_label_goes_to_an_engine_of_exactly_its_tags(gateway, model, keys):
         ("model", {"approvedFor": ["legal"]}, "approvedFor are immutable"),
     ],
 )
-def test_no_engine_changes_its_label_or_service_in_place(kind, spec, refusal):
+def test_no_engine_changes_its_label_or_service_in_place(gateway, kind, spec, refusal):
     name = kubectl("get", kind, "-o", "jsonpath={.items[0].metadata.name}")
     before = kubectl("get", kind, name, "-o", "jsonpath={.spec}")
     with pytest.raises(subprocess.CalledProcessError) as patched:

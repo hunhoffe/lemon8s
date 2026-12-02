@@ -1,0 +1,25 @@
+name: Feature request
+description: Something Lemonnetes should do that it doesn't yet.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check the [roadmap](https://github.com/lemonade-sdk/lemonnetes/blob/main/ROADMAP.md) and the [proposals](https://github.com/lemonade-sdk/lemonnetes/tree/main/docs/proposals) first: if one covers it, comment on its RFC issue instead. Ask questions on [Lemonade's Discord](https://discord.gg/5xXzkMu8Zk).
+  - type: textarea
+    id: need
+    attributes:
+      label: What you need
+      description: What you're trying to do, and what stops you today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help
+      description: How you'd like Lemonnetes to do it, if you have an idea.
+  - type: textarea
+    id: setup
+    attributes:
+      label: Your setup
+      description: The Kubernetes distribution, the devices, and how many people and agents would use it.

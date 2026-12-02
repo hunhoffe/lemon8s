@@ -65,7 +65,7 @@ Everything runs on one host: Lemonade, the gateway, Coder, and the workspaces. S
 
 ### Any Kubernetes distribution in CI (on main)
 
-The chart supports Kubernetes 1.35 to 1.37. Every pull request runs the end-to-end tests, on the CPU, on K3s, kind (at 1.35 and 1.37), k0s, minikube, RKE2, upstream Kubernetes set up by kubeadm with Cilium, and Rancher Desktop on Windows. A team brings the cluster it has, and no piece of the first release depends on one distribution.
+The chart supports Kubernetes 1.35 to 1.37. Every pull request runs the end-to-end tests, on the CPU, on K3s, kind (at 1.35), k0s, minikube, RKE2, upstream Kubernetes set up by kubeadm with Cilium, and Rancher Desktop on Windows. A team brings the cluster it has, and no piece of the first release depends on one distribution.
 
 ### NetworkPolicy, enforced (on main)
 
