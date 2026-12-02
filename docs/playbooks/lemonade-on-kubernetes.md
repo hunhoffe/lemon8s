@@ -2,7 +2,13 @@
 
 Lemonnetes runs Lemonade's server on Kubernetes, on one host or [several](#run-it-on-several-hosts). Install it with the README's [Try it](../../README.md#try-it) steps.
 
-`l8s install` keeps K3s's kubeconfig in `~/.config/l8s/kubeconfig`, for kubectl and Helm, and its settings, such as the namespace and release, `lemonade` by default, in `config.json` beside it, or in `%APPDATA%\l8s` on Windows; flags and `L8S_` variables override them, as `l8s --help` says.
+On Linux, `l8s install` keeps K3s's kubeconfig in l8s's directory. Point kubectl and Helm at it, as this playbook's commands expect:
+
+```bash
+export KUBECONFIG=${XDG_CONFIG_HOME:-$HOME/.config}/l8s/kubeconfig
+```
+
+On Windows, Rancher Desktop sets up kubectl's and Helm's own kubeconfig, so they need nothing more, and l8s's directory is `%APPDATA%\l8s`. There, `config.json` keeps l8s's settings, such as the namespace and release, `lemonade` by default; flags and `L8S_` variables override them, as `l8s --help` says.
 
 ## How it compares with Lemonade on its own
 
