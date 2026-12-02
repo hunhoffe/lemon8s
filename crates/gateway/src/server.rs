@@ -51,6 +51,20 @@ const PING: &[u8] = b"event: ping\ndata: {\"type\": \"ping\"}\n\n";
 /// Requests that may wait for an engine, beyond those it works on, until P5c's queue.
 const ENGINE_WAITING: usize = 32;
 
+/// The paths the gateway serves: each route's, which takes POST, and the model list's, which takes
+/// GET.
+const PATHS: [(&str, Option<Route>); 9] = [
+    ("/v1/chat/completions", Some(Route::ChatCompletions)),
+    ("/v1/responses", Some(Route::Responses)),
+    ("/v1/messages", Some(Route::Messages)),
+    ("/v1/embeddings", Some(Route::Embeddings)),
+    ("/v1/rerank", Some(Route::Rerank)),
+    ("/v1/audio/transcriptions", Some(Route::Transcriptions)),
+    ("/v1/audio/speech", Some(Route::Speech)),
+    ("/v1/images/generations", Some(Route::ImageGenerations)),
+    ("/v1/models", None),
+];
+
 /// Told once whether an engine's answer was whole.
 type End = Box<dyn FnOnce(bool) + Send + Sync>;
 
@@ -201,34 +215,17 @@ impl Gateway {
         B::Error: Into<BoxError>,
     {
         let anthropic = request.uri().path() == "/v1/messages";
-        let route = match (request.method(), request.uri().path()) {
-            (&Method::GET, "/readyz") => {
-                return Ok(match self.control.current() {
-                    Ok(()) => full(StatusCode::OK, "text/plain", "ok"),
-                    Err(_) => full(StatusCode::SERVICE_UNAVAILABLE, "text/plain", "not ready"),
-                });
-            }
-            (&Method::GET, "/v1/models") => None,
-            (&Method::POST, "/v1/chat/completions") => Some(Route::ChatCompletions),
-            (&Method::POST, "/v1/responses") => Some(Route::Responses),
-            (&Method::POST, "/v1/messages") => Some(Route::Messages),
-            (&Method::POST, "/v1/embeddings") => Some(Route::Embeddings),
-            (&Method::POST, "/v1/rerank") => Some(Route::Rerank),
-            (&Method::POST, "/v1/audio/transcriptions") => Some(Route::Transcriptions),
-            (&Method::POST, "/v1/audio/speech") => Some(Route::Speech),
-            (&Method::POST, "/v1/images/generations") => Some(Route::ImageGenerations),
-            (
-                _,
-                "/v1/models"
-                | "/v1/chat/completions"
-                | "/v1/responses"
-                | "/v1/messages"
-                | "/v1/embeddings"
-                | "/v1/rerank"
-                | "/v1/audio/transcriptions"
-                | "/v1/audio/speech"
-                | "/v1/images/generations",
-            ) => {
+        let path = request.uri().path();
+        if request.method() == Method::GET && path == "/readyz" {
+            return Ok(match self.control.current() {
+                Ok(()) => full(StatusCode::OK, "text/plain", "ok"),
+                Err(_) => full(StatusCode::SERVICE_UNAVAILABLE, "text/plain", "not ready"),
+            });
+        }
+        let route = match PATHS.iter().find(|(served, _)| *served == path) {
+            Some((_, None)) if request.method() == Method::GET => None,
+            Some((_, Some(route))) if request.method() == Method::POST => Some(*route),
+            Some(_) => {
                 return Ok(refused(
                     &Refusal::new(
                         StatusCode::METHOD_NOT_ALLOWED,
@@ -238,12 +235,23 @@ impl Gateway {
                     anthropic,
                 ));
             }
-            _ => {
+            None => {
+                let listed: Vec<String> = PATHS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (served, _))| {
+                        if i + 1 == PATHS.len() {
+                            format!("and {served}")
+                        } else {
+                            (*served).to_owned()
+                        }
+                    })
+                    .collect();
                 return Ok(refused(
                     &Refusal::new(
                         StatusCode::NOT_FOUND,
                         "route_not_served",
-                        "the gateway serves /v1/chat/completions, /v1/responses, /v1/messages, /v1/embeddings, /v1/rerank, /v1/audio/transcriptions, /v1/audio/speech, /v1/images/generations, and /v1/models",
+                        format!("the gateway serves {}", listed.join(", ")),
                     ),
                     false,
                 ));
@@ -1367,6 +1375,14 @@ mod tests {
             let body = response.into_body().collect().await.unwrap().to_bytes();
             let refused: Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(refused["error"]["code"], code, "{method} {path}");
+            if status == StatusCode::NOT_FOUND {
+                let message = refused["error"]["message"].as_str().unwrap();
+                assert!(
+                    PATHS.iter().all(|(served, _)| message.contains(served)),
+                    "{message}"
+                );
+                assert!(message.ends_with(", and /v1/models"), "{message}");
+            }
         }
     }
 
