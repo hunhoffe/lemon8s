@@ -18,7 +18,7 @@ use tokio::net::TcpListener;
 use crate::config::Settings;
 use crate::install::Os;
 use crate::people::table;
-use crate::plan::{is_ready, write_private};
+use crate::plan::{is_ready, is_rolled_out, write_private};
 
 /// The `Ready` condition's message when it isn't `True`.
 pub fn condition(status: Option<&ResourceStatus>, kind: &str) -> Result<(), String> {
@@ -80,6 +80,11 @@ pub fn why_not_ready(pod: &Pod) -> Option<String> {
         }
     }
     None
+}
+
+/// Whether `deployment` asks for a replica and has rolled out to all it asks for.
+pub fn is_serving(deployment: &Deployment) -> bool {
+    deployment.spec.replicas.unwrap_or(1) > 0 && is_rolled_out(deployment)
 }
 
 /// Each part's table, and whether every part is ready.
@@ -179,7 +184,7 @@ async fn parts(client: Client, settings: &Settings) -> Result<(String, bool), St
             .and_then(|s| s.ready_replicas)
             .unwrap_or(0);
         let mut why = String::new();
-        if have < want {
+        if !is_serving(&deployment) {
             ready = false;
             let listed = pods
                 .list(&ListParams::default().labels(&pods_selector))
@@ -187,9 +192,9 @@ async fn parts(client: Client, settings: &Settings) -> Result<(String, bool), St
                 .map_err(|e| format!("listing pods: {e}"))?;
             why = listed.iter().find_map(why_not_ready).unwrap_or_else(|| {
                 if want == 0 {
-                    "stopped while models download".to_owned()
+                    "scaled to 0, as while models download".to_owned()
                 } else {
-                    "starting".to_owned()
+                    "rolling out".to_owned()
                 }
             });
         }
@@ -559,6 +564,23 @@ mod tests {
             gateway_url(&named, Os::Linux),
             "https://ai.example.com:13308/v1"
         );
+    }
+
+    #[test]
+    fn a_part_scaled_to_0_or_not_yet_rolled_out_isnt_ready() {
+        let deployment = |replicas: i32, observed: i64| -> Deployment {
+            serde_json::from_value(serde_json::json!({
+                "metadata": {"name": "lemonade", "generation": 4},
+                "spec": {"replicas": replicas, "selector": {}, "template": {}},
+                "status": {"observedGeneration": observed, "replicas": replicas,
+                           "updatedReplicas": replicas, "readyReplicas": replicas,
+                           "availableReplicas": replicas}
+            }))
+            .unwrap()
+        };
+        assert!(is_serving(&deployment(1, 4)));
+        assert!(!is_serving(&deployment(0, 4)));
+        assert!(!is_serving(&deployment(1, 3)));
     }
 
     #[test]
