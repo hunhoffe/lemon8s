@@ -832,20 +832,29 @@ def test_speech_to_text_writes_down_what_was_said(gateway, keys, spoken):
 
 
 @pytest.mark.parametrize(
-    ("path", "field", "value", "code"),
+    ("path", "body", "code"),
     [
-        ("embeddings", "ctx_size", 4096, "operator_field"),
-        ("embeddings", "embd_normalize", 2, "field_not_served"),
-        ("rerank", "llamacpp_args", "--threads 1", "operator_field"),
-        ("audio/speech", "reference_wav_b64", "UklGRg==", "field_not_served"),
-        ("audio/speech", "stream", True, "field_not_served"),
+        ("embeddings", {"input": "a", "ctx_size": 4096}, "operator_field"),
+        ("embeddings", {"input": "a", "embd_normalize": 2}, "field_not_served"),
+        (
+            "rerank",
+            {"query": "q", "documents": ["a"], "llamacpp_args": "--threads 1"},
+            "operator_field",
+        ),
+        (
+            "audio/speech",
+            {"input": SPOKEN, "reference_wav_b64": "UklGRg=="},
+            "field_not_served",
+        ),
+        ("audio/speech", {"input": SPOKEN, "stream": True}, "field_not_served"),
     ],
 )
 def test_the_other_engines_routes_take_only_the_fields_lemonade_lists_for_them(
-    gateway, keys, path, field, value, code
+    gateway, keys, path, body, code
 ):
-    body = {"model": ENGINES[path], "input": SPOKEN, field: value}
-    status, refused, headers = gateway.call(f"/v1/{path}", body, key=keys["finance"])
+    status, refused, headers = gateway.call(
+        f"/v1/{path}", {"model": ENGINES[path], **body}, key=keys["finance"]
+    )
     assert status == 400, refused
     assert refused["error"]["code"] == code, refused
     assert label(headers)["confidentiality"] == ["finance"]
