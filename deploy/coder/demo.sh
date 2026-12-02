@@ -68,7 +68,7 @@ build() {
   esac
 }
 
-echo "== Building the images, which no one publishes yet, and loading them into the cluster"
+echo "== Building the images and loading them into the cluster"
 l8s=l8s
 built=
 if [ -z "$gateway_image" ]; then

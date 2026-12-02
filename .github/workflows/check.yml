@@ -214,21 +214,20 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: The README and the playbook install the chart's version, an alpha no older than the latest release
+      - name: The README and the playbooks use the chart's version, an alpha no older than the latest release
         run: |
           version=$(sed -n 's/^version: //p' deploy/chart/lemonnetes/Chart.yaml)
-          if [[ $version == *-alpha* ]] && ! grep -qF -- "oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version $version " README.md; then
+          if ! grep -qF -- "oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version $version " README.md; then
             echo "::error::The README must install the released chart from ghcr.io with --version $version"
             exit 1
           fi
-          if grep -nF -e 'charts/lemonnetes --version' -e 'lemonade-sdk/lemonnetes/releases/download/' README.md docs/playbooks/*.md |
-            grep -vF -e "--version $version " -e "lemonade-sdk/lemonnetes/releases/download/v$version/"; then
-            echo "::error::The README and the playbook must install the released chart and CLI of version $version, the version in Chart.yaml"
+          if grep -nF -e 'charts/lemonnetes --version' -e 'lemonade-sdk/lemonnetes/releases/download/' -e 'git clone' README.md docs/playbooks/*.md |
+            grep -vF -e "--version $version " -e "lemonade-sdk/lemonnetes/releases/download/v$version/" -e "--branch v$version "; then
+            echo "::error::The README and the playbooks must install the released chart and CLI, and clone the release's tag, of version $version, the version in Chart.yaml"
             exit 1
           fi
           latest=$(git ls-remote --tags --refs origin 'refs/tags/v*' | sed 's|.*refs/tags/v||' | sort -V | tail -n 1)
-          # Until the first release, the chart's version isn't an alpha.
-          if [[ ($version == *-alpha* || -n $latest) && ! $version =~ ^0\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-alpha$ ]]; then
+          if [[ ! $version =~ ^0\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-alpha$ ]]; then
             echo "::error::$version isn't 0.MINOR.PATCH-alpha"
             exit 1
           fi

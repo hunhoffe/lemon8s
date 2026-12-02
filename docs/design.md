@@ -6,7 +6,7 @@ Lemonnetes runs [Lemonade](https://github.com/lemonade-sdk/lemonade), AMD's loca
 - [findings.md](findings.md) gives every measurement with its full conditions and limits.
 - [ROADMAP.md](../ROADMAP.md) covers what comes after the first release.
 
-**Status.** Nothing is released yet. Each choice is marked **on main** (built), **planned** (part of the first release, not built yet), or **after the release** (breadth work that follows right after it).
+**Status.** The first release is 0.1.0-alpha. Each choice is marked **on main** (built), **planned** (not built yet), or **after the release** (breadth work that follows right after it).
 
 **Measurements.** Lemonnetes aims to run on any host Lemonade serves from. Most of its measurements so far come from one Strix Halo: a Ryzen AI Max+ 395 with 128 GB of unified memory and a Radeon 8060S integrated GPU (gfx1151). The Coder trial ran on a second Strix Halo's CPU, and CI runs on the CPU. Each number below names its device, and [findings.md](findings.md) gives its full conditions; numbers published by others name their source.
 
@@ -373,9 +373,5 @@ Under memory pressure, the kernel's OOM killer and the kubelet act alone, and an
 
 - **CI:** every job runs on every pull request, and all are required: lint, schema checks, two renders of the chart, actionlint, shellcheck, and zizmor; Rust `fmt`, `clippy`, tests, `cargo deny`, `cargo about`, and shuttle; the end-to-end tests on every distribution; and an upgrade from main's chart. A weekly Trivy scan reports to the Security tab.
 - **Releases:** versions are `0.MINOR.PATCH-alpha`, marked as alpha everywhere a release shows. The release workflow builds the chart, the gateway's image for amd64 and arm64, and the CLI for Linux, Windows, and macOS, each on amd64 and arm64, twice, and publishes only files that match byte for byte. It attests them with `actions/attest`: provenance for every file, and an SPDX SBOM by Syft for each architecture's image. The packaged chart pins the image by digest. Nothing publishes from main.
-- **What the first release, 0.1.0-alpha, waits for:**
-  - the demo passing in CI on every distribution and on Windows, as `demo.sh` does on every pull request, and on a Strix Halo with Qwen3.6-35B-A3B, through the gateway;
-  - licensing closed: a source offer for the GPL and LGPL code in Lemonnetes's images, the models' licenses, and Coder installed as its own AGPL chart, never bundled;
-  - the alpha banner, with a support statement and a bug form.
 - **Upgrades:** Helm never upgrades CRDs, so every upgrade first applies `crds/` with `kubectl apply --server-side`, as the upgrade job tests.
 - **Restore (planned):** after restoring the cluster's state from a backup, the runbook deletes every Session and reapplies Users, so a restore never brings back a revoked key; people get new keys.

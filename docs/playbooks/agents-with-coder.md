@@ -21,16 +21,16 @@ flowchart LR
 
 The demo takes a host with one of the Kubernetes distributions the README lists, or Windows with Rancher Desktop, to Claude Code answering through the gateway in a Coder workspace. [demo.sh](../../deploy/coder/demo.sh) runs every step, and CI runs the same script on every distribution and on Windows, with a small workspace of its own in place of Claude Code's.
 
-You need `kubectl`, [Helm](https://helm.sh/docs/intro/install/), [jq](https://jqlang.org/download/), `curl`, and `openssl`, and to build the images, Docker on Linux, or Rancher Desktop's `nerdctl` on Windows, where you run the script in Git Bash. On kind and minikube, their own CLI loads the images; on K3s, RKE2, kubeadm, and k0s, `sudo` does.
+You need `kubectl`, [Helm](https://helm.sh/docs/intro/install/), [jq](https://jqlang.org/download/), `curl`, and `openssl`, and to build the images, Docker on Linux, or Rancher Desktop's `nerdctl` on Windows, where you run the script in Git Bash. On kind and minikube, their own CLI loads the images; on K3s, RKE2, kubeadm, and k0s, `sudo` does. Run the script from a clone of the repository at the release's tag, so that it installs the release's chart:
 
 ```bash
-git clone https://github.com/lemonade-sdk/lemonnetes && cd lemonnetes
+git clone --branch v0.1.0-alpha https://github.com/lemonade-sdk/lemonnetes && cd lemonnetes
 deploy/coder/demo.sh --distribution k3s
 ```
 
 Give `--distribution` your distribution: `k3s`, `rke2`, `kubeadm`, `k0s`, `kind`, `minikube`, or `rancher-desktop`. `--release` names the Lemonnetes release the demo installs or adds its gateway and engine to, `lemonade` by default, and the script changes an existing release it didn't install only when you name it there. `--namespace` names that release's namespace, `lemonade` by default. The script keeps its files in `.demo`, the CLIs, the Coder password, and an operator's kubeconfig included, so only you should read them. It can run again after a failure, and continues from what's there. It:
 
-1. Builds the gateway's image, the `l8s` CLI, and the workspace's image, and loads the images into the cluster, since no one publishes them yet. Claude Code's license doesn't allow others to redistribute it, so Lemonnetes never publishes an image with it: the [Dockerfile](../../deploy/coder/claude-code/Dockerfile) downloads Claude Code from npm and checks its SHA-256 when you build.
+1. Builds the gateway's image, the `l8s` CLI, and the workspace's image from the clone, as CI does, and loads the images into the cluster. Claude Code's license doesn't allow others to redistribute it, so Lemonnetes never publishes an image with it: the [Dockerfile](../../deploy/coder/claude-code/Dockerfile) downloads Claude Code from npm and checks its SHA-256 when you build.
 2. Installs Lemonnetes with its gateway, or adds the gateway to the README's install when you pass `--release lemonade`, with the model and engine in [demo.yaml](../../deploy/coder/demo.yaml): Qwen3-0.6B, small enough for any host's CPU, and an engine for keys with no tags. Without an install, it installs Lemonnetes on the CPU; for a GPU, install Lemonnetes as the README does first. It replaces the install's models and engines with the demo's, so run it on a test cluster, or before you declare your own.
 3. Installs PostgreSQL, the `agents` namespace with its NetworkPolicy, and Coder 2.40.0 from its own chart, checked by its SHA-256. [postgres.yaml](../../deploy/coder/postgres.yaml) is one PostgreSQL pod with a 1 GiB volume, for trying it out; for a team, use a managed database or one run by an operator such as [CloudNativePG](https://cloudnative-pg.io), with backups, and put its address in the `coder-db` Secret's `url`.
 4. Copies the gateway's certificate into the `agents` namespace, for workspaces to trust, and gives ana a Lemonnetes User.

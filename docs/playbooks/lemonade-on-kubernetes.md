@@ -36,17 +36,18 @@ On Windows, Lemonnetes runs on the CPU in [Rancher Desktop](https://rancherdeskt
 2. In Git Bash, which comes with Git for Windows, follow the README's steps 2 and 3, but install Lemonnetes with no devices and Lemonade's CPU backend:
 
    ```bash
-   helm install lemonade deploy/chart/lemonnetes --namespace lemonade -f models.yaml --set devices=null --set backend=cpu
+   helm install lemonade oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version 0.1.0-alpha --namespace lemonade -f models.yaml \
+     --set devices=null --set backend=cpu
    ```
 
-The GPU, which WSL2 offers only as `/dev/dxg`, doesn't work there yet, and WSL2 doesn't offer the NPU. The gateway works there too; its step 1 in [Give each person a key](#give-each-person-a-key-through-the-gateway) says how to build it on Windows.
+The GPU, which WSL2 offers only as `/dev/dxg`, doesn't work there yet, and WSL2 doesn't offer the NPU. The gateway works there too, with the CLI for Windows from step 1 of [Give each person a key](#give-each-person-a-key-through-the-gateway).
 
 ## Change a setting
 
 [values.yaml](../../deploy/chart/lemonnetes/values.yaml) lists the settings. Change one with an upgrade, which keeps your other settings and takes the chart's new defaults, then start the port-forward again, because it follows one pod and the pod restarts:
 
 ```bash
-helm -n lemonade upgrade lemonade deploy/chart/lemonnetes --reset-then-reuse-values --set backend=rocm
+helm -n lemonade upgrade lemonade oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version 0.1.0-alpha --reset-then-reuse-values --set backend=rocm
 ```
 
 On ROCm, an engine leaves its GPU local memory for the next process on the GPU to read, which Vulkan engines, with the chart's `radv_clear_lds=true`, don't: [security.md](../security.md#threats) states the risk.
@@ -83,7 +84,7 @@ models:
 ```
 
 ```bash
-helm -n lemonade upgrade lemonade deploy/chart/lemonnetes --reset-then-reuse-values -f models.yaml --timeout 30m
+helm -n lemonade upgrade lemonade oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version 0.1.0-alpha --reset-then-reuse-values -f models.yaml --timeout 30m
 ```
 
 - **Time:** Helm waits for the download, up to its `--timeout`, 5 minutes by default, so give a large model a longer one. `kubectl -n lemonade logs -f job/lemonade-download` shows its progress.
@@ -117,30 +118,11 @@ To serve apps on other machines directly, each person with a key of their own, u
 
 The gateway serves HTTPS on port 13308 to apps on other machines. Each person gets a key of their own, with the tags of data their conversations hold, and each request goes only to an engine that serves exactly those tags, so data of different tags never shares an engine.
 
-1. Build the gateway's image and the `l8s` CLI with Docker, as CI does, and load the image into K3s. Until Lemonnetes's first release publishes the image, build it from this repository:
+1. Download the `l8s` CLI, which issues people's keys, for your computer: [Linux on amd64](https://github.com/lemonade-sdk/lemonnetes/releases/download/v0.1.0-alpha/l8s-linux-amd64) or [arm64](https://github.com/lemonade-sdk/lemonnetes/releases/download/v0.1.0-alpha/l8s-linux-arm64), [macOS on arm64](https://github.com/lemonade-sdk/lemonnetes/releases/download/v0.1.0-alpha/l8s-macos-arm64) or [amd64](https://github.com/lemonade-sdk/lemonnetes/releases/download/v0.1.0-alpha/l8s-macos-amd64), or [Windows on amd64](https://github.com/lemonade-sdk/lemonnetes/releases/download/v0.1.0-alpha/l8s-windows-amd64.exe) or [arm64](https://github.com/lemonade-sdk/lemonnetes/releases/download/v0.1.0-alpha/l8s-windows-arm64.exe). [Verify it](../../.github/RELEASING.md#verify-a-release), then make it executable as `l8s`, the name the later steps use, or `l8s.exe` on Windows. On Linux, on amd64:
 
    ```bash
-   docker build -t l8s-gateway:dev crates
-   docker build --target cli --output . crates
-   docker save l8s-gateway:dev | sudo k3s ctr images import -
-   ```
-
-   Other distributions take an image you built in their own way:
-
-   | Distribution | Load an image you built |
-   | --- | --- |
-   | K3s | `docker save <image> \| sudo k3s ctr images import -` |
-   | RKE2 | `docker save <image> \| sudo /var/lib/rancher/rke2/bin/ctr --address /run/k3s/containerd/containerd.sock -n k8s.io images import -` |
-   | kubeadm, with containerd | `docker save <image> \| sudo ctr -n k8s.io images import -` |
-   | k0s | `docker save <image> \| sudo k0s ctr images import -` |
-   | kind | `kind load docker-image <image>` |
-   | minikube | `minikube image load <image>` |
-
-   On Windows, in Git Bash, Rancher Desktop's `nerdctl` builds both: the image, where its Kubernetes finds it, and the CLI for Windows, `l8s.exe`:
-
-   ```bash
-   nerdctl --namespace k8s.io build -t l8s-gateway:dev crates
-   nerdctl build --target cli-windows --output type=local,dest=. crates
+   curl -fsSLO https://github.com/lemonade-sdk/lemonnetes/releases/download/v0.1.0-alpha/l8s-linux-amd64
+   mv l8s-linux-amd64 l8s && chmod +x l8s
    ```
 
 2. Declare the engines in a values file, each serving one of your [declared models](#declare-models) to one set of tags:
@@ -173,9 +155,10 @@ The gateway serves HTTPS on port 13308 to apps on other machines. Each person ge
 3. Install or upgrade with the gateway, the Node Lemonade runs on, and the addresses apps reach it at, which the certificate must name. Helm installs the custom resource definitions only on a first install, so an upgrade applies them first:
 
    ```bash
-   kubectl apply --server-side --force-conflicts --field-manager=helm -f deploy/chart/lemonnetes/crds/
-   helm -n lemonade upgrade lemonade deploy/chart/lemonnetes --reset-then-reuse-values -f models.yaml -f engines.yaml \
-     --set gateway.enabled=true --set gateway.image=l8s-gateway:dev --set "tls.ipAddresses={<the host's IP address>}" \
+   helm show crds oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version 0.1.0-alpha |
+     kubectl apply --server-side --force-conflicts --field-manager=helm -f -
+   helm -n lemonade upgrade lemonade oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version 0.1.0-alpha --reset-then-reuse-values \
+     -f models.yaml -f engines.yaml --set gateway.enabled=true --set "tls.ipAddresses={<the host's IP address>}" \
      --set "node=$(kubectl -n lemonade get pod -l app.kubernetes.io/component=lemonade -o jsonpath='{.items[0].spec.nodeName}')"
    kubectl -n lemonade rollout status deploy/lemonade-gateway
    ```
@@ -237,8 +220,9 @@ The gateway refuses new requests at once when any of these happens, but doesn't 
 Without the gateway, a namespace admin installs with `--skip-crds`, and the chart then makes nothing cluster-scoped; Helm installs `crds/` only on a first install, never on an upgrade, so upgrading an install made before the gateway needs nothing more. With models, they also set `gateway.apiServer`, as below, which the Jobs that stop and start Lemonade around a download reach. With the gateway, a namespace admin can install without cluster-wide rights, once a cluster admin has applied the custom resource definitions and the chart's cluster-scoped objects. Those include a ClusterRole that lets every namespace admin manage Lemonnetes's objects in their namespace, so each namespace admin is a full Lemonnetes operator there, Users and Sessions included. That grants nothing they don't already have: they can read Lemonade's own key from its Secret. The cluster admin, with the namespace admin's values:
 
 ```bash
-kubectl apply --server-side -f deploy/chart/lemonnetes/crds/
-helm template lemonade deploy/chart/lemonnetes -n lemonade <values> --dry-run=server --show-only templates/cluster.yaml | kubectl apply -f -
+helm show crds oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version 0.1.0-alpha | kubectl apply --server-side -f -
+helm template lemonade oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version 0.1.0-alpha -n lemonade <values> --dry-run=server \
+  --show-only templates/cluster.yaml | kubectl apply -f -
 kubectl get endpointslice -n default kubernetes -o jsonpath='{.endpoints[*].addresses[*]} {.ports[*].port}'
 ```
 
@@ -250,7 +234,7 @@ Without the gateway, apps use the `api-key` in the `lemonade-api-key` Secret; wi
 
 ```bash
 kubectl -n lemonade delete secret lemonade-api-key
-helm -n lemonade upgrade lemonade deploy/chart/lemonnetes --reset-then-reuse-values
+helm -n lemonade upgrade lemonade oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version 0.1.0-alpha --reset-then-reuse-values
 kubectl -n lemonade rollout restart deploy/lemonade
 ```
 
@@ -293,7 +277,8 @@ EOF
 With the Prometheus Operator, as in kube-prometheus-stack, the chart can then create a PodMonitor that sends the key. By default, kube-prometheus-stack picks up only monitors labeled `release=<its release name>`. For a release named kube-prometheus-stack:
 
 ```bash
-helm -n lemonade upgrade lemonade deploy/chart/lemonnetes --reset-then-reuse-values --set metrics.podMonitor.enabled=true --set metrics.podMonitor.labels.release=kube-prometheus-stack
+helm -n lemonade upgrade lemonade oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version 0.1.0-alpha --reset-then-reuse-values \
+  --set metrics.podMonitor.enabled=true --set metrics.podMonitor.labels.release=kube-prometheus-stack
 ```
 
 Prometheus's Targets page then lists `podMonitor/lemonade/lemonade/0` as up, and the query `lemonade_server_up` returns 1.
@@ -304,7 +289,7 @@ Without the Prometheus Operator, admit your scraper with a NetworkPolicy like th
 
 ## Uninstall
 
-`helm -n lemonade uninstall lemonade` removes Lemonnetes and its keys but keeps the models' volume, so a reinstall doesn't download them again. `kubectl -n lemonade delete pvc lemonade-models` removes the volume, and `kubectl -n lemonade delete networkpolicy lemonade-metrics` removes the policy that admits Prometheus, if you made it. Helm doesn't remove its hooks' objects either: the download Job, its ConfigMap and NetworkPolicy, and the ServiceAccount, Role, RoleBinding, and NetworkPolicy of the Jobs that stop and start Lemonade. `kubectl -n lemonade delete job,configmap,networkpolicy,serviceaccount,role,rolebinding -l 'app.kubernetes.io/component in (download,scale)'` removes them. With the gateway, the custom resource definitions, and the Users and keys made from them, stay; `kubectl delete -f deploy/chart/lemonnetes/crds/` removes them all. The certificate apps trust stays too, so they keep working after a reinstall: with cert-manager, the install's CA, which `kubectl -n lemonade delete secret lemonade-gateway-ca` removes; without it, the chart's own certificate, which `kubectl -n lemonade delete secret lemonade-gateway-tls` removes. K3s has its own [uninstall script](https://docs.k3s.io/installation/uninstall).
+`helm -n lemonade uninstall lemonade` removes Lemonnetes and its keys but keeps the models' volume, so a reinstall doesn't download them again. `kubectl -n lemonade delete pvc lemonade-models` removes the volume, and `kubectl -n lemonade delete networkpolicy lemonade-metrics` removes the policy that admits Prometheus, if you made it. Helm doesn't remove its hooks' objects either: the download Job, its ConfigMap and NetworkPolicy, and the ServiceAccount, Role, RoleBinding, and NetworkPolicy of the Jobs that stop and start Lemonade. `kubectl -n lemonade delete job,configmap,networkpolicy,serviceaccount,role,rolebinding -l 'app.kubernetes.io/component in (download,scale)'` removes them. With the gateway, the custom resource definitions, and the Users and keys made from them, stay; `helm show crds oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version 0.1.0-alpha | kubectl delete -f -` removes them all. The certificate apps trust stays too, so they keep working after a reinstall: with cert-manager, the install's CA, which `kubectl -n lemonade delete secret lemonade-gateway-ca` removes; without it, the chart's own certificate, which `kubectl -n lemonade delete secret lemonade-gateway-tls` removes. K3s has its own [uninstall script](https://docs.k3s.io/installation/uninstall).
 
 ## Troubleshooting
 
