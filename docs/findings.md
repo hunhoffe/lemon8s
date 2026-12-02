@@ -25,7 +25,7 @@ Then [What we haven't measured](#what-we-havent-measured).
 **Grades**, from strongest to weakest:
 
 - **Replicated:** randomized blocks of fresh engine starts, with 95% intervals.
-- **One session:** one lab session, one engine start per condition, and the conditions in a fixed order, with no measured run-to-run noise. Differences of a few percent between such numbers aren't resolved, and the same condition's time to first token differed by 7–10% between two sessions on the same day.
+- **One session:** one lab session, one engine start per condition, and the conditions in a fixed order, with no measured run-to-run noise. Differences of a few percent between such numbers aren't resolved, and the same condition's time to first token differed by 7–10% between two sessions on the same day. They carry no correction for multiple comparisons, so one small difference in section 1's 96-row flag sweep isn't an effect.
 - **Prototype:** an earlier private prototype of Lemonnetes, 2026-11-18 to 2026-11-20, mostly from single runs.
 - **Published:** someone else's numbers, under their conditions, named by source.
 - **Derived:** our arithmetic from measured numbers or a model's configuration, not a measurement.
@@ -41,17 +41,19 @@ Then [What we haven't measured](#what-we-havent-measured).
 **Common conditions.** Unless a finding says otherwise:
 
 - Ubuntu 24.04.5 with kernel 7.0.0-43-generic, Mesa RADV 25.2.8, and K3s v1.37.2+k3s1;
-- llama.cpp on Vulkan, at b12109 (the build Lemonade v2026.47.1 pins) or b12233 (the build Lemonade v2026.48.3 pins);
+- llama.cpp on Vulkan, at b12109 (the build Lemonade v2026.47.1 pins) or b12233 (the build Lemonade v2026.48.3 pins); the ROCm builds b12223 and b12644 are releases of Lemonade's llama.cpp fork, not ggml-org's builds of the same numbers;
 - Qwen3-4B-Instruct-2507 or Qwen3-30B-A3B-Instruct-2507, both quantized to Q4_K_M (GGUF files of 2,382 MiB and 17,697 MiB);
 - runs on 2026-11-30, or on 2026-12-01 where marked.
 
 **Statistics.** A number is a median, with its 10th to 90th percentile range or its min–max range in parentheses where given, and with n, the number of requests, runs, or blocks it summarizes. A range in square brackets after a ratio is a 95% interval. "(derived)" marks our arithmetic, with its inputs named.
 
+- A replicated ratio's interval is a t-interval on the per-block log ratios, and section 1's table gives bootstrap intervals over its 10 starts. Holm's correction adjusts p-values, not intervals. Below n = 10, a range is the min–max, and below 1,000 samples, a 99th percentile is given as the maximum.
+
 **Words.** As in [design.md](design.md): a **host** is a computer running Lemonnetes, a **label** is the set of data tags a conversation carries, and an **engine** is one model loaded for one label, running as its own process. A **workstation** is a host that someone also uses day to day, and that person is its **owner**; a **server** is a host nobody uses day to day. Also:
 
 - **GTT** (graphics translation table) memory is system memory that an integrated GPU maps for its own use.
 - **Prefill** is the engine reading the prompt, and **decode** is the engine writing the answer, one token at a time.
-- **TTFT**, the time to first token, is here the engine's own prompt-processing time unless a finding says otherwise.
+- **TTFT**, the time to first token, is here the engine's own prompt-processing time unless a finding says otherwise. Timed at the client, to the first streamed token, it ran 10% higher: 1.113 s against 1.011 s (Lemonade v2026.47.1, Qwen3-4B, prompts of 1,989–1,990 tokens, n = 10, section 2's run with no agents).
 - The **KV cache** is the attention state an engine keeps for every token it has read.
 - A **slot** is one of an engine's parallel request lanes, each with its own KV cache.
 
@@ -114,7 +116,7 @@ Then [What we haven't measured](#what-we-havent-measured).
 
 - **Device:** the Strix Halo's GPU, and one load on the W7900 host.
 - **Evidence:**
-  - Through Lemonade v2026.47.1 at its default context, with the model file already in the page cache, Qwen3-0.6B (0.36 GiB) loaded in 1,573 ms and Qwen3-4B (2.33 GiB) in 6,589 ms (n = 10 each). The 4B's load includes allocating the KV cache for its 262,144-token context.
+  - Through Lemonade v2026.47.1 at its default context, with the model file already in the page cache, Qwen3-0.6B (0.36 GB) loaded in 1,573 ms and Qwen3-4B (2.50 GB) in 6,589 ms (n = 10 each). The 4B's load includes allocating the KV cache for its 262,144-token context.
   - At a fixed 8,192-token context, Qwen3-4B loaded in 2.841 s and 3.443 s (two model names, n = 5 each).
   - Unloading took 2,103 ms (0.6B) and 2,203 ms (4B).
   - A fresh llama-server start, from launch to ready, took 4.3 s for Qwen3-4B on Vulkan and ROCm, and for Qwen3-30B-A3B on ROCm, and 6.4 s for Qwen3-30B-A3B on Vulkan (medians over the fresh starts in the table above).
@@ -130,7 +132,7 @@ Then [What we haven't measured](#what-we-havent-measured).
 
 - **Device:** the Strix Halo's GPU.
 - **Evidence**, with idle decode and prefill against the same build's defaults:
-  - Turning flash attention off cut idle decode 30% on Qwen3-4B (48.9 against 70.1 tok/s) and 19% on Qwen3-30B-A3B (64.5 against 79.4 tok/s).
+  - Turning flash attention off cut idle decode 30% on Qwen3-4B (48.9 against 70.1 tok/s) and 19% on Qwen3-30B-A3B (64.5 against 79.4 tok/s), and idle prefill 46% (1,125 against 2,087 tok/s) and 40% (816 against 1,361 tok/s).
   - `-b 2048 -ub 2048` raised Qwen3-30B-A3B's prefill 25%, from 1,361 to 1,708 tok/s, and cut its time to first token from 1.47 to 1.17 s, with decode unchanged (79.9 tok/s).
   - The thread, priority, poll, and CPU-mask flags moved idle decode by −1.4% to +1.4%.
   - Speculative decoding with a Qwen3-0.6B Q8_0 draft model, at its default draft length, which got 36.3–40.0% of its drafted tokens accepted, made idle decode 30% slower on Qwen3-4B and 47% slower on Qwen3-30B-A3B. With `--spec-draft-n-max 8`, it got 16.4–18.6% accepted, and idle decode fell to 27.1 and 18.5 tok/s, 61% and 77% slower.
@@ -152,6 +154,7 @@ Then [What we haven't measured](#what-we-havent-measured).
   - agents busy in their caches, using 31.6 CPU cores and 0.4 GB/s of memory traffic: 0.740 [0.706, 0.776], with the time to first token 2.28 times as long [2.08, 2.51];
   - agents streaming memory at 113.6 GB/s: 0.506 [0.498, 0.515], with a first token 1.38 times as long [1.27, 1.51];
   - agents repeatedly allocating and filling 64 MiB, at 88.9 GB/s: 0.667 [0.654, 0.679], with a first token 2.01 times as long [1.92, 2.11].
+- **Between those loads, from one session** (n = 5 per point, one engine start, points in a fixed order): with the agents streaming memory for a set share of every 10 ms, decode held at 53.1–54.3 tok/s up to 7.4 GB/s of agent traffic, then fell 0.13–0.17 tok/s per GB/s, to 35.1 tok/s at 113.7 GB/s.
 - **Conditions:**
   - 2026-12-01; llama-server b12109 with Qwen3-4B, `-ngl 99 -c 8192 -np 1`, a 1,995-token prompt, 256 output tokens, greedy sampling, and no prompt cache.
   - The engine alone decoded at 69.7 tok/s, with a first token in 0.983 s.
@@ -159,10 +162,11 @@ Then [What we haven't measured](#what-we-havent-measured).
   - Both pods ran with no CPU requests (Kubernetes' BestEffort class), which gave the engine the lowest CPU weight, 1.
   - 5 randomized blocks of fresh engine starts, 10 requests each. Each fraction is the geometric mean of the per-block ratios, with a 95% interval; with a Holm correction across the 14 effects the run set out to test, every p-value was 0.00097 or lower.
 - **Limits:**
+  - Why agents busy in their caches lengthened the first token more than streaming agents did isn't known; GPU clocks and power weren't logged in these runs.
   - These are stress loads: 48 fully busy vCPUs. Published agent sandboxes use less, with half of tasks under 10.5% and 38% of a core (Ambar, section 5).
   - An engine pod with CPU requests gets a different weight; that setup isn't tested yet.
   - The chip's sustained power limit took effect from the second block on, so the loaded conditions ran at 86–96 W. The conditions within a block share a power state, so the ratios compare like with like.
-  - In an earlier session through Lemonade v2026.47.1, at its default context, the allocate-and-fill load gave 44.0 tok/s (n = 66) against 67.2 tok/s with no agents (n = 10, 7 hours earlier). No busy request overlapped the idle ones' range. The 44.0 pools windows with the owner's session as it was (43.8 tok/s, n = 27) and with its CPU weight raised to 10,000 (44.8 tok/s, n = 14), from section 6.
+  - In an earlier session through Lemonade v2026.47.1, in a privileged pod at its default context of 262,144 tokens, the allocate-and-fill load gave 44.0 tok/s (n = 66) against 67.2 tok/s with no agents (n = 10, 7 hours earlier). No busy request overlapped the idle ones' range. The 44.0 pools windows with the owner's session as it was (43.8 tok/s, n = 27) and with its CPU weight raised to 10,000 (44.8 tok/s, n = 14), from section 6.
   - The agents ran in microVMs. The first release hosts agents in containers, where the same CPU, memory, and power are shared, but containers weren't measured.
   - A discrete GPU has its own memory and power budget, so this may differ there; it isn't measured.
 - **Grade:** replicated.
@@ -186,10 +190,13 @@ Then [What we haven't measured](#what-we-havent-measured).
   - the engine's CPU weight raised from 1 to 10,000, together with a cap of 16 CPUs on the agents: decode 1.229 times as fast [1.204, 1.254], 57.2 tok/s, with the first token in 0.597 of the time [0.575, 0.620]; the agents completed 268 loops a second;
   - the same, plus a memory-bandwidth cap on the agents of 9.125 GB/s on each of the CPU's two L3 domains: decode 1.276 times as fast [1.252, 1.301], 59.3 tok/s, which is 85.1% of the engine alone (derived), with the first token in 0.561 of the time [0.540, 0.583]; the agents completed 69 loops a second;
   - the bandwidth cap alone: decode 1.096 times as fast [1.077, 1.116], 50.8 tok/s; the agents completed 128 loops a second.
-- **Conditions:** as the finding above; every Holm-corrected p-value was 0.00081 or lower.
+- **Other settings, from one session** (n = 5 or 10 per condition):
+  - On top of the CPU weight and cap, a bandwidth cap added only 0.1–2.5 tok/s.
+  - The engine and the agents on separate chiplets, with default weights, gave 55.7 tok/s and a first token in 1.35 s, against 57.2 tok/s and 1.13 s for the CPU weight and cap. Adding an 18.125 GB/s bandwidth cap on the agents' chiplet gave 62.7 tok/s, but a first token in 1.18 s; the next finding explains why.
+- **Conditions:** as the finding above; every Holm-corrected p-value was 0.00081 or lower. Bandwidth caps were set through resctrl, where AMD's values are absolute, in units of 1/8 GB/s per L3 domain.
 - **Limits:**
   - The weight and the CPU cap were always applied together, so their separate shares aren't known.
-  - Both were written by hand into the pods' cgroups, not set through a pod spec.
+  - Both were written by hand into the pods' cgroups, not set through a pod spec, and such writes don't hold: in a later run, systemd most likely reset a hand-written `cpuset.cpus` partway through, and the agents ran unpinned.
   - The CPU cap also cuts the agents' power draw, so not all of the gain comes from the weight.
 - **Grade:** replicated.
 
@@ -202,6 +209,7 @@ Then [What we haven't measured](#what-we-havent-measured).
   - The GPU's clock limit fell to 2,317 MHz, from 2,900 MHz with the engine alone. Decode was 62.9 tok/s and the first token took 1.18 s.
   - Capping the agents' cores at 3,000 MHz cut their power to 16.5 W and raised the GPU's clock limit to 2,858 MHz. Decode rose to 64.9 tok/s, 92.6% of the engine alone at 70.1 tok/s, and the first token took 1.05 s.
   - The agents' work didn't change: 132 loops a second, against 130.
+  - In the same session, the previous finding's CPU weight and cap, with the 9.125 GB/s per-domain cap, held the agents' cores to 12.4 W, and the GPU's clock limit stayed at 2,900 MHz: decode was 59.9 tok/s, with the first token in 1.02 s.
 - **Conditions:** llama-server b12233 with Qwen3-4B and the request settings above; n = 10 per condition; GPU clocks and power read from the GPU driver's metrics every 0.25 s.
 - **Limits:**
   - One session.
@@ -256,10 +264,12 @@ On main, each label gets its own engines, and the prompt cache is shared only wi
   - A second engine on the same model file added 3,645 MiB of GTT for Qwen3-4B and 18,412 MiB for Qwen3-30B-A3B, at an 8,192-token context, and the two engines shared none of it.
   - One Lemonade pod ran a separate engine for each model name once its `max_loaded_models` setting was raised from 1 to 3. At the default of 1, loading a second name unloads the first.
 - **Why the copies can't be shared today:**
-  - Handing the mapped model file to the GPU driver as a host pointer failed with `EPERM` for every file-backed or shareable mapping, and none of the file's 398 tensors met llama.cpp's 4 KiB alignment.
-  - Passing a GPU buffer between processes as a dma-buf did share one 3,072 MiB buffer: the second process added 0.02 MiB of GTT and read the buffer at 234.5 GB/s, against 232.4 GB/s for its own buffer (n = 5). But llama.cpp has no way to load weights from a dma-buf.
+  - Handing the mapped model file to the GPU driver as a host pointer failed with `EPERM` for every file-backed or shareable mapping, and none of the file's 398 tensors met the 4 KiB alignment that Vulkan's host-pointer import needs.
+  - Passing a GPU buffer between processes as a dma-buf did share one 3,072 MiB buffer: the second process added 0.02 MiB of GTT and read the buffer at 234.5 GB/s, against 232.4 GB/s for its own buffer (n = 5). It worked the same between two containers of one pod, and the import stayed valid after the exporting process exited. But llama.cpp has no way to load weights from a dma-buf.
 - **Conditions:** llama.cpp b12109 and Lemonade v2026.47.1; libdrm 2.4.125; one measurement per load.
-- **Limits:** the dma-buf test used a synthetic buffer and a read kernel, not llama.cpp.
+- **Limits:**
+  - The dma-buf test used a synthetic buffer and a read kernel, not llama.cpp.
+  - Whether an importer can write to the shared buffer wasn't tested. In Linux 7.0's source, amdgpu maps a buffer imported through ROCm's path always writable, so keeping a ROCm engine from changing shared weights would need a change in amdgpu.
 - **Grade:** one session.
 
 ### Engines of different labels split the GPU's decode throughput, with no priority between them
@@ -370,10 +380,10 @@ On main, each label gets its own engines, and the prompt cache is shared only wi
 - **Device:** cloud services' datacenter hardware.
 - **Evidence:**
   - In Alibaba's consumer-chat trace, the hit ratio with an unlimited cache was 62%, 80% of reuses came within 10 minutes, and reuse between users was low: "users tend to customize their own system prompts". Its business-API trace reached 54%, with 80% of reuses within 10 seconds.
-  - On Chutes, 99% of reuse came within 15 minutes.
+  - On Chutes, 99% of reuse came within 15 minutes, counted per user and model; the paper doesn't state the period this covers.
   - Anthropic and OpenAI document their prompt caches as shared only within an organization or a workspace. An audit published at ICML 2025 found caches shared across users at seven API providers at the time, OpenAI's text-embedding-3-small API among them, since patched.
 - **Limits:** these are cloud services, not a team. That a cache shared within a label keeps most of this reuse is our inference, not a measurement.
-- **Grade:** published: "KVCache Cache in the Wild" (Alibaba's traces, two weeks); "A Year in LLM Serving" (Chutes); the providers' documentation, read 2026-12-01; Gu et al., "Auditing Prompt Caching in Language Model APIs", ICML 2025.
+- **Grade:** published: "KVCache Cache in the Wild" (Alibaba's traces, two weeks, with results from one representative day of each); "A Year in LLM Serving" (Chutes); the providers' documentation, read 2026-12-01; Gu et al., "Auditing Prompt Caching in Language Model APIs", ICML 2025.
 
 ## 4. What does Kubernetes see, and miss, of a host's GPU and NPU?
 
@@ -385,7 +395,7 @@ On main, each label gets its own engines, and the prompt cache is shared only wi
   - Loading Qwen3-4B at 262,144 tokens added 40,155 MiB of GTT and took 40,482 MiB from the host's available memory.
   - Meanwhile, the pod's `memory.current` rose 158 MiB, and the kubelet's `memory.available`, which its eviction threshold reads, fell 86 MiB.
   - On ROCm's default path, the pod's cgroup saw 651 of 3,781 MiB, and a 2 GiB memory limit didn't stop the engine loading.
-- **Which number to read:** the driver's node-wide `mem_info_gtt_used` gives the true total. The engine's own `drm-total-gtt` read 584 MiB while the memory showed under `drm-resident-gtt` (40,157 MiB), and adding up `drm-resident-gtt` across processes counts a shared buffer twice.
+- **Which number to read:** the driver's node-wide `mem_info_gtt_used` gives the true total. The engine's own `drm-total-gtt` read 584 MiB while the memory showed under `drm-resident-gtt` (40,157 MiB), and adding up `drm-resident-gtt` across processes counts a shared buffer twice. On this GPU, the `vram` keys also count GTT: the same engine showed `drm-total-vram` at 39,574 MiB.
 - **Conditions:** Lemonade v2026.47.1 on Vulkan, one reading before and one 3 s after the load; ROCm: llama.cpp b12644 on TheRock 10.2.0.
 - **Limits:**
   - One reading, one model, and one context size.
@@ -414,6 +424,7 @@ On main, each label gets its own engines, and the prompt cache is shared only wi
   - Two pods read the same 2,382 MiB model file and shared its page cache.
   - The first reader's cgroup was charged 2,388 MiB and the second's 0.4 MiB (n = 5). The second read took 0.076 s, against 0.666 s for the first, which came from the NVMe drive.
   - The kubelet's `memory.available` fell 2,364 MiB after the first read, and was still 2,367 MiB lower after both pods were deleted. The host's available memory didn't fall.
+- **Mechanism:** the kubelet counts a cgroup's working set as `memory.current` minus `inactive_file`, and with the multi-generational LRU, freshly read pages count as active. When the first pod is deleted, its charge moves to the parent slice, not to the pod still using the pages ([Kubernetes issue 43916](https://github.com/kubernetes/kubernetes/issues/43916), open).
 - **Conditions:** two pods with a 64 MiB memory request and a 4 GiB limit; cgroup v2 with the kernel's multi-generational LRU on; the reader mapped the file and touched every 4 KiB page, as llama.cpp's loader does.
 - **Limits:**
   - One file size.
@@ -470,9 +481,12 @@ On main, each label gets its own engines, and the prompt cache is shared only wi
   - The kubelet's `memory.available` fell 4,308 MiB, and a 2 GiB pod limit stopped the engine with an out-of-memory kill during the load.
   - Prefill fell from 2,313 to 2,186 tok/s, and decode from 64.32 to 61.84 tok/s (n = 5).
   - Once, on kernel 7.0.14, a ROCm engine on this path, started outside the test harness, set off a warning in the GPU driver's buffer import; kernel memory was then corrupted, and the host panicked. From the warning's site and the kernel source, the likely cause is a udmabuf bug fixed in Linux 7.2, and not in 7.0's stable releases. The crash wasn't reproduced, and `shmem_enabled` at the time wasn't recorded; about 8 runs at `never` earlier that day were clean.
+- **What it needs:** `/dev/udmabuf` beside `/dev/kfd` and the render node, so the pod needs the `kvm` group as well as `render`; and udmabuf's `size_limit_mb` raised above the largest allocation, since at its default of 64 the model didn't load.
+- **The likely cause of the cost,** from the source, not tested: udmabuf hands the GPU scattered 4 KiB pages, while ROCm's default path allocates contiguous chunks of up to 4 MiB.
 - **Conditions:** llama.cpp b12644 on TheRock 10.2.0, Qwen3-4B with `-ngl 99 -c 8192`, a 1,987-token prompt and 256 output tokens; privileged pods with `/dev/kfd`, the render node, and `/dev/udmabuf`; the kernel's `shmem_enabled` at `never`.
 - **Limits:**
-  - The bug needs 2 MiB pages behind the buffer. From the source and a probe, ROCm gets those only when `shmem_enabled` is `within_size` or `always`.
+  - The bug needs 2 MiB pages behind the buffer. From the source and a probe, ROCm gets those only when `shmem_enabled` is `within_size` or `always`; so on kernel 7.0, the settings that avoid the bug also leave every page at 4 KiB.
+  - The fix is in Linux 7.2 and wasn't marked for the stable releases, which ended at 7.0.14, so only a distribution's backport brings it to a 7.0 kernel.
   - Lemonade 2026.48.3 ships ROCm b12223 on TheRock 10.1.0, which predates this path.
   - A pod without privileged mode wasn't tested.
 - **Grade:** one session.
@@ -574,9 +588,12 @@ On main, each label gets its own engines, and the prompt cache is shared only wi
 - **Evidence:**
   - Ambar measured a median of 396 MB per container for mini-SWE-agent and 635 MB for a DABStep agent, at the end of each task.
   - The median tool call touched 4–6% of that memory, and half of tasks used less than 10.5% and 38% of a CPU core.
-  - In Ambar's busiest fleet hosts, sandboxes reserved 93% and 96% of the host's memory and used 68% and 57%.
+  - On the densest hosts of the sandbox workloads Ambar measured, sandboxes reserved 93% and 96% of the host's memory and used 68% and 57%, and interactive sandboxes waited for their user 66–90% of the time.
+  - Moving idle sandboxes' memory to slower tiers and compressing it fit 5.9 times as many agents per server, with task latency up about 6% (Ambar).
   - AgentSysBench reports a median sandbox peak of "about 0.8 GB" (its wording), and one session that peaked at 28 GB "during compilation and unit tests".
-- **Conditions:** Ambar: 100 SWE-bench Verified tasks and 100 DABStep tasks, with Qwen3-235B-A22B-Instruct on 8 A100 GPUs. AgentSysBench: controlled runs of 10 applications, measurement method not stated.
+- **Conditions:**
+  - Ambar: 100 SWE-bench Verified tasks and 100 DABStep tasks, with Qwen3-235B-A22B-Instruct on 8 A100 GPUs, and eight sandbox workloads of one day each.
+  - AgentSysBench: controlled runs of 10 applications, with sandboxes and the engine on one NVIDIA GPU server, in Docker; measurement method not stated.
 - **Limits:** datacenter setups; neither ran agents on an APU or beside an engine on one chip.
 - **Grade:** published: Can et al., "Ambar: Memory Management for Agentic AI Sandboxes at Scale", arXiv 2611.35212; Chang et al., "From LLM Inference to Agentic Workloads" (AgentSysBench), arXiv 2608.15127.
 
@@ -596,6 +613,8 @@ On main, each label gets its own engines, and the prompt cache is shared only wi
 
 - **Device:** the Strix Halo's CPU for the owner's probe and the agents, and its GPU for the engine.
 - **Mechanism:** the kubelet gives all pods together (`kubepods.slice`) a CPU weight of 1,250, against 100 for the owner's login session (`user.slice`). When the CPU is contended, pods outweigh the owner 12.5 to 1.
+  - The kubelet scales that weight with the node's allocatable CPU, 1,024 shares per CPU. Reserving CPU for the system (`systemReserved.cpu`) brings it below the owner's 100 only at 2.5 allocatable CPUs or fewer (derived).
+  - Upstream: [kubernetes issue 139790](https://github.com/kubernetes/kubernetes/issues/139790), with its fix open on 2026-12-01.
 - **Evidence:**
   - A probe in the owner's session ran a frame loop (sleep 16 ms, then compute for 4 ms) beside 48 busy agents and an engine decoding without pause.
   - Over 5 randomized blocks, 66.4% of frames finished more than 1 ms late, with a median of 2.10 ms late and a 99th percentile of 4.43 ms.
@@ -622,10 +641,13 @@ On main, each label gets its own engines, and the prompt cache is shared only wi
     - consecutive model calls came 1.2 s apart at the median within a turn (95th percentile 37 s), and 172 s apart across turns (95th percentile 4,500 s);
     - tool calls took 166 ms at the median and 79 s at the 99th percentile;
     - the median turn had 1.15 model calls in flight at once (90th percentile 1.4), and 93% of tool batches held one call.
+  - FreeInference: subagents appeared in 6.8% of sessions, and 79.5% of fan-outs spawned one child.
 - **Conditions:**
   - FreeInference: a provider's trace of human-driven coding-agent sessions on a public inference service, 3.5 months, 13 agent harnesses.
   - TraceLab: 43 developers' own Claude Code and Codex logs, 4,265 sessions.
-  - Copilot: the first week of June 2026, 13.5 million sessions, US regions only.
+  - Copilot: the first week of June 2026, 13.5 million sessions, US regions only, from the paper's first version, which this page cites throughout; its second version's June–July sample gives similar figures, such as 1.17 model calls in flight per turn.
+  - Kim et al.: Llama-3.1-8B on one A100 40 GB and Llama-3.1-70B on 8 A100s, on vLLM 0.6.6, with HotpotQA, WebShop, MATH, and HumanEval agents.
+  - Yuan et al.: Claude Code on self-hosted Qwen3.6-27B and Gemma4-31B, on vLLM 0.20.0 with tensor parallelism 2 on 2 H100 NVL GPUs.
 - **Limits:** no study reports one team's arrival pattern, or how many requests one person has in flight.
 - **Grade:** published:
   - Nixon et al., "From Requests to Sessions" (FreeInference), Zenodo, 2026-11-03;
@@ -642,7 +664,9 @@ On main, each label gets its own engines, and the prompt cache is shared only wi
   - On one public day of Copilot's data (2026-06-04, 55,143 sessions), we computed a median of 56,210 prompt tokens (47,205 cached), 175 output tokens, and 11 calls per session.
   - FreeInference's median request had 122.1K input tokens, of which 493 weren't cached, and 222 output tokens.
   - In TraceLab, 95.7% of input tokens were read from the providers' prompt caches.
-  - When FreeInference's requests were replayed through a simulated cache, keeping entries 15 minutes left 58.6% more new prefill than a cache that never evicts; 30 minutes left 34% more, and 1 hour 21% more.
+  - When FreeInference's requests were replayed through a simulated cache, keeping entries 15 minutes left 58.6% more new prefill than a cache that never evicts; 30 minutes left 34% more, 1 hour 21% more, and 1 day about 1% more; 1 hour took 2.1 times the storage of 15 minutes.
+  - FreeInference's hit rate by the gap before a request: 97.2% after a tool ran, 84% after the user was idle, and 19% after more than an hour.
+  - In Copilot, compaction happened in 7.8% of sessions, which held 44.2% of tokens, and the next call lost a median 66.1% of its hit rate.
 - **Limits:** the hit rates are under the providers' cache retention of 5 minutes to 1 hour, so they understate the reuse a session offers.
 - **Grade:** published (as above), plus our computation from Copilot's public data (GitHub Copilot Coding Agent Traces, Azure Public Dataset).
 
@@ -662,11 +686,13 @@ On main, each label gets its own engines, and the prompt cache is shared only wi
 - **Evidence:**
   - BurstGPT's ChatGPT conversation service averaged 0.016 requests a second over 231 days, at a provider with over 3,000 users across its conversation and API services. We computed this from BurstGPT's v2.0 release; the paper's 0.019 matches only the release's first, 61-day file.
   - In the release's one file with conversation IDs (110 days, 55,920 conversations), 75.4% of conversations had four requests or fewer, 131 s apart at the median.
-  - The median prompt was 448 tokens (ChatGPT) and 654 (GPT-4), and the median answer 168 and 319.
+  - In the conversation logs, the median prompt was 448 tokens (ChatGPT) and 654 (GPT-4), and the median answer 168 and 319. In the API logs, the median prompt was 229 and 568 tokens, and the median answer 12 and 44.
   - Chat requests ran at 4.1 an hour at 06:00 and 203.1 an hour at 16:00 (our computation, BurstGPT).
+  - Copilot's coding-agent activity peaked in the daytime at 4–5 times its overnight baseline (US regions). In one week of Azure's traces (May 2024), conversation peaked at 1.7 times its average and 3.3 times its low, and coding at 2.8 and 34.6 times (DynamoLLM).
   - The busiest 20% of users consumed 69.4% of tokens in one hospital's employee chatbot (InternalGPT), and 61.9% in a health system's (Scout).
+  - Adoption: at InternalGPT, 13.6% of about 15,800 employees asked for access, and 52.8% of those used it. GWDG's Chat AI had 400–500 daily active users on workdays, of 9,000 registered by June 2024.
 - **Limits:** no public trace comes from a self-hosted team of tens to hundreds of people, and none reports how many requests one person has in flight.
-- **Grade:** published (BurstGPT, InternalGPT, and Scout), plus our computation from BurstGPT's public data.
+- **Grade:** published (BurstGPT, DynamoLLM, InternalGPT, Scout, and Chat AI, arXiv 2407.00110v2), plus our computation from BurstGPT's public data.
 
 ## 8. What does Lemonnetes add, or cost, compared with running Lemonade alone?
 
@@ -686,6 +712,7 @@ On main, each label gets its own engines, and the prompt cache is shared only wi
   - The prototype's gateway, with control in its process, held 24 MiB resident at idle. In another run, serving two engines, it idled at 15.5m of CPU and 24.1 MiB over 60 s.
   - The K3s server process held 860 MiB, at 8% of one core averaged since it started. With containerd and its per-pod shims, K3s held 1.4 GiB in total, as the source rounds it.
   - For scale, an idle Lemonade server (v2026.48.3, CPU only, no model loaded) held 26 MiB resident and used 0.05% of the CPU.
+  - Monitoring, in a later prototype run on two hosts (2026-11-20, one idle sample of working-set memory): kube-prometheus-stack 93.4.1 with the Perses dashboard chart 0.24.0 held 253 MiB across both hosts, Prometheus 92 MiB of it, and restricted Pod Security admitted every pod.
 - **Conditions:** K3s v1.37.2+k3s1 with the prototype installed and its engine idle, 2026-11-19; resident memory per process from `ps`; one sample each. The idle Lemonade sample came from a second Strix Halo.
 - **Limits:**
   - One sample each, at idle; resident memory, not proportional set size.
@@ -713,14 +740,14 @@ On main, each label gets its own engines, and the prompt cache is shared only wi
   - NPUs: one functional test, with no speed measurement, and no test that an NPU engine per label keeps labels apart.
   - CPU-only hosts: the end-to-end tests run on the CPU, and one trial ran on a shared host's CPU, but nothing is benchmarked.
   - Windows hosts, where Rancher Desktop's K3s gives pods no GPU.
-- **The gateway's added latency on the GPU path.**
+- **The gateway's added latency on the GPU path,** and its capacity: concurrent streams and TLS handshakes.
 - **Agent workspaces on a Strix Halo:** a workspace's memory, CPU use, and start time, Coder's own footprint beside the engines, and Claude Code in a workspace, through the gateway, on the GPU.
 - **Real agents beside an engine:** every agent load here is synthetic.
-- **How many people one host serves:** no public trace gives a team's arrivals or how many requests one person has in flight, and we measured one request at a time per engine.
+- **How many people one host serves:** no public trace gives a team's arrivals or how many requests one person has in flight, and we measured one request at a time per engine. Nor chat's time between tokens while agents re-read their prompts. Public traces with prefix hashes, such as FreeInference's, would allow a replay.
 - **Models larger than Qwen3-30B-A3B,** except Qwen3.6-35B-A3B and gpt-oss-120b in the Claude Code tasks, and a GTT cap raised above 62.5 GiB.
 - **The cost of an engine per label** against one engine serving several labels' conversations together.
 - **The cache-off cost at 64K and 128K tokens:** the run is in progress.
-- **A workstation owner's real applications,** and their use of the GPU beside the engines.
+- **A workstation owner's real applications,** such as a browser, a video call, and a build, and their use of the GPU beside the engines; and the host's wall power, noise, and heat.
 - **The settings Kubernetes would produce from pod requests,** instead of CPU weights written by hand.
 - **Variation between days.**
 - **Partial-prompt probes** of the prompt cache's timing.

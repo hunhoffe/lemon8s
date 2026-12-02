@@ -16,7 +16,7 @@ Each engine, a label and a model, becomes its own pod, which Kubernetes places b
 
 ### If the GPU can be shared across pods: a Lemonade per engine pod
 
-Each engine pod runs its own Lemonade with one engine. Separation between labels then rests on pod isolation, the same as for any two pods, and each engine gets its own Lemonade key. squat/generic-device-plugin also hands out `/dev/kvm` for [microVM agents](firecracker-agents.md#devkvm-for-the-pod), so Lemonnetes builds one plugin instead of two.
+Each engine pod runs its own Lemonade with one engine, offline, with `max_loaded_models: 1` and the engine's fixed `ctx_size`. Separation between labels then rests on pod isolation, the same as for any two pods, and each engine gets its own Lemonade key. The plugin's `count`, 1 by default, caps how many pods share the device, so it's set at or above the most engines a host fits. squat/generic-device-plugin also hands out `/dev/kvm` for [microVM agents](firecracker-agents.md#devkvm-for-the-pod), so Lemonnetes builds one plugin instead of two.
 
 ### If not: engine pods that load into a shared Lemonade
 
@@ -29,9 +29,24 @@ One Lemonade per GPU holds the device, as a DaemonSet per trust group ([several 
 
 Control joins each ready engine pod to the Lemonade on its host, and the gateway dials that Lemonade directly, with no extra hop. The shared Lemonade runs with `max_loaded_models: -1` and its own idle eviction off, requests no GPU memory itself, and requests and limits host memory as the sum of its engines' host memory, since the engines run in its container. The engine pods keep the GPU-memory requests. Labels in one trust group still share the Lemonade process in this design, so the trust problem above remains within a group.
 
+It has other costs:
+
+- A spill lands in Lemonade's container and ends every engine on the host, unless the kubelet sets `singleProcessOOMKill: true`.
+- Engine pods' CPU requests go to their shell loops, not to llama-server.
+- Adding a model restarts every Lemonade in the trust group ([several hosts](several-hosts.md#models-as-images)).
+- The DaemonSet rolls with `maxSurge: 0`, since a surge pod can't get the GPU, and `maxUnavailable: 100%`, since a lower one stalls whenever a host sleeps.
+
+Each trust group's Lemonade loading engines on demand would be simpler, but gives up placement by GPU memory and scaling each engine to zero.
+
 ### Scale to zero
 
-KEDA, Kubernetes' event-driven autoscaler, reads the gateway's demand for each engine, running plus waiting requests, through its `metrics-api` trigger every 2 seconds, with `minReplicaCount: 0` and a cooldown of 300 seconds. A gauge of running requests alone would scale a busy engine to zero. [The queue's hold](queue-by-band.md#admission) covers the wait from zero: scheduling, then loading a model already on the host. KEDA is a documented, pinned prerequisite, like cert-manager; without it, engines stay at one replica.
+KEDA, Kubernetes' event-driven autoscaler, reads the gateway's demand for each engine, running plus waiting requests, through its `metrics-api` trigger every 2 seconds, with `minReplicaCount: 0` and a cooldown of 300 seconds. A gauge of running requests alone would scale a busy engine to zero. [The queue's hold](queue-by-band.md#admission) covers the wait from zero: scheduling, then loading a model already on the host. It doesn't cover a pull: a 17.4 GB pull from a peer took 158 s on 1 GbE ([several hosts](several-hosts.md#the-evidence)). KEDA is a documented, pinned prerequisite, like cert-manager; without it, engines stay at one replica.
+
+Kubernetes decides what holds GPU memory, by the engine pods' requests, so Lemonade's own eviction (`auto_evict`) stays off in both designs, and KEDA alone scales idle engines.
+
+### Engines on a host that sleeps or loses a tag
+
+Engine pods tolerate `unreachable` and `not-ready` for about 30 s, against the default 300 s. A host that loses a tag keeps its engines, since affinity is `IgnoredDuringExecution`, so the descheduler evicts them. Every engine pod is owned by a Deployment, since a bare pod can stay Failed after a kubelet restart ([several hosts](several-hosts.md#the-evidence)).
 
 ### Engines nobody claims
 
@@ -50,6 +65,10 @@ Scaling from zero isn't measured, and the test of sharing the GPU across pods ha
 ## Open questions
 
 - The GPU-sharing test's result, which picks the design.
+- Readiness with a Lemonade per engine pod, since `/live` missed a stopped engine for 37.1 s in one measurement ([live cuts](live-cuts.md#open-questions)).
+- How the shared Lemonade's memory request follows its engines as they scale to and from zero.
+- A first request to a host without the model's image: pre-pull a label's images on every host trusted for it, or hold longer while a pull runs.
+- While KEDA is down, nothing scales from zero.
 - KEDA claims the cluster's only `external.metrics.k8s.io` APIService, which clashes with any other external-metrics server.
 - KEDA's real delay from zero at a 2-second polling interval, against the hold.
 - Whether Lemonade's CLI can address the Lemonade on its own host and pin a model, or the loop needs `curl`.
