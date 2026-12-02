@@ -79,6 +79,8 @@ The [Run Lemonade on Kubernetes](docs/playbooks/lemonade-on-kubernetes.md) playb
 
 [Host agents with Coder](docs/playbooks/agents-with-coder.md) runs Claude Code for each person on the cluster, with every model call going through the gateway.
 
+[Run the demo](docs/playbooks/run-the-demo.md) takes bare hosts to the demo: a chat in Open WebUI, Claude Code using the shared code runner and fixing an issue, and a dashboard of the hosts and the gateway.
+
 ## Learn more
 
 - [How Lemonnetes works, and why](docs/design.md): each piece of the first release, the reason for it, and the measurement behind it.
