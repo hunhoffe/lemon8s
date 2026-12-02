@@ -602,18 +602,19 @@ jobs:
         env:
           KIND_CLUSTER_NAME: l8s
         run: |
-          block() {
-            awk -v heading="$2" -v n="$3" '/^## /{on = $0 == heading} on && /^   ```$/{code = 0} on && code{print substr($0, 4)}
-              on && /^   ```bash$/{found++; code = n == 0 || found == n}' "$1"
+          # A step's bash blocks: a numbered step's, all numbered steps' with "all", or the section's own with "flat".
+          step() {
+            awk -v heading="$2" -v n="$3" '/^## /{on = $0 == heading} on && /^[0-9]+\. /{s = $1 + 0}
+              on && code && /^ *```$/{code = 0; next} on && code{print substr($0, indent + 1)}
+              on && /^ *```bash$/{indent = index($0, "`") - 1; code = n == "flat" ? indent == 0 : indent == 3 && (n == "all" || s == n)}' "$1"
           }
           demo=docs/playbooks/run-the-demo.md
           script=$RUNNER_TEMP/run-the-demo.sh
           {
-            block "$demo" "## Set it up" 1
-            block "$demo" "## Set it up" 2
-            block docs/playbooks/lemonade-on-kubernetes.md "## Give keys shared tools" 1
-            block "$demo" "## Set it up" 3
-            block docs/playbooks/connect-apps.md "## Open WebUI" 0
+            step "$demo" "## On one host" flat
+            step docs/playbooks/lemonade-on-kubernetes.md "## Give keys shared tools" 1
+            step "$demo" "## Set it up" 3
+            step docs/playbooks/connect-apps.md "## Open WebUI" all
           } > "$script"
           install='./l8s install --chart deploy/chart/lemonnetes --model Qwen3.6-35B-A3B --gateway-image l8s-gateway:dev --image-archive gateway.tar'
           agents='deploy/coder/demo.sh --distribution k3s --release lemonade'
