@@ -14,7 +14,7 @@ terraform {
 variable "image" {
   type        = string
   description = "The workspace image, built from deploy/coder/claude-code."
-  default     = "lemon8s-claude-code:dev"
+  default     = "l8s-claude-code:dev"
 }
 
 variable "model" {
@@ -35,7 +35,7 @@ variable "max_output_tokens" {
 
 variable "gateway" {
   type        = string
-  description = "The lemon8s gateway's address, https://RELEASE.NAMESPACE.svc:PORT for its chart's release."
+  description = "The Lemonnetes gateway's address, https://RELEASE.NAMESPACE.svc:PORT for its chart's release."
   default     = "https://lemonade.lemonade.svc:13308"
 }
 
@@ -50,7 +50,7 @@ locals {
   }
   claude_code = {
     ANTHROPIC_BASE_URL                       = var.gateway
-    NODE_EXTRA_CA_CERTS                      = "/etc/lemon8s/ca.crt"
+    NODE_EXTRA_CA_CERTS                      = "/etc/l8s/ca.crt"
     ANTHROPIC_MODEL                          = var.model
     ANTHROPIC_DEFAULT_OPUS_MODEL             = var.model
     ANTHROPIC_DEFAULT_SONNET_MODEL           = var.model
@@ -151,7 +151,7 @@ resource "kubernetes_deployment_v1" "main" {
             name = "ANTHROPIC_AUTH_TOKEN"
             value_from {
               secret_key_ref {
-                name = "lemon8s-key-${data.coder_workspace_owner.me.id}"
+                name = "l8s-key-${data.coder_workspace_owner.me.id}"
                 key  = "key"
               }
             }
@@ -178,8 +178,8 @@ resource "kubernetes_deployment_v1" "main" {
             mount_path = "/home/coder"
           }
           volume_mount {
-            name       = "lemon8s-ca"
-            mount_path = "/etc/lemon8s"
+            name       = "l8s-ca"
+            mount_path = "/etc/l8s"
             read_only  = true
           }
         }
@@ -190,9 +190,9 @@ resource "kubernetes_deployment_v1" "main" {
           }
         }
         volume {
-          name = "lemon8s-ca"
+          name = "l8s-ca"
           config_map {
-            name = "lemon8s-ca"
+            name = "l8s-ca"
           }
         }
       }

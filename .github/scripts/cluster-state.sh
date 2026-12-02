@@ -17,7 +17,7 @@ kubectl -n agents describe pods
 cat .demo/port-forward.log
 case "$flavor" in
   k3s) sudo journalctl -u k3s --no-pager | tail -n 200 ;;
-  kind) kind export logs "$RUNNER_TEMP/kind-logs" --name lemon8s && tail -n 200 "$RUNNER_TEMP"/kind-logs/*/kubelet.log ;;
+  kind) kind export logs "$RUNNER_TEMP/kind-logs" --name l8s && tail -n 200 "$RUNNER_TEMP"/kind-logs/*/kubelet.log ;;
   k0s) docker logs --tail 200 k0s ;;
   minikube) minikube logs --length 200 ;;
   rke2) sudo journalctl -u rke2-server --no-pager | tail -n 200 ;;

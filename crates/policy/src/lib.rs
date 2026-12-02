@@ -1,4 +1,4 @@
-//! lemon8s's tag rules: who may use a session, and which engines may serve it. A label is a set
+//! Lemonnetes's tag rules: who may use a session, and which engines may serve it. A label is a set
 //! of tags, and the empty label is public data.
 
 #![cfg_attr(

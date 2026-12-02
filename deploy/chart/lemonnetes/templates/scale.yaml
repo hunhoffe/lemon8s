@@ -1,11 +1,11 @@
 {{- /* Lemonade and the download Job take turns: these Jobs stop Lemonade before a download, so the
 download's pod can hold its devices, and start it again after. */}}
-{{- define "lemon8s.scaleJob" -}}
+{{- define "l8s.scaleJob" -}}
 {{- $root := index . 0 }}
 {{- $replicas := index . 1 }}
 {{- with $root }}
 {{- $selector := list }}
-{{- range $key, $value := include "lemon8s.selectorLabels" . | fromYaml }}
+{{- range $key, $value := include "l8s.selectorLabels" . | fromYaml }}
 {{- $selector = append $selector (printf "%s=%s" $key $value) }}
 {{- end }}
 apiVersion: batch/v1
@@ -13,8 +13,8 @@ kind: Job
 metadata:
   name: {{ .Release.Name }}-{{ ternary "stop" "start" (eq $replicas 0) }}
   labels:
-    {{- include "lemon8s.scaleSelectorLabels" . | nindent 4 }}
-    {{- include "lemon8s.chartLabels" . | nindent 4 }}
+    {{- include "l8s.scaleSelectorLabels" . | nindent 4 }}
+    {{- include "l8s.chartLabels" . | nindent 4 }}
   annotations:
     helm.sh/hook: {{ ternary "pre-upgrade,pre-rollback" "post-install,post-upgrade,post-rollback" (eq $replicas 0) }}
     helm.sh/hook-weight: {{ ternary "-10" "10" (eq $replicas 0) | quote }}
@@ -24,7 +24,7 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "lemon8s.scaleSelectorLabels" . | nindent 8 }}
+        {{- include "l8s.scaleSelectorLabels" . | nindent 8 }}
     spec:
       restartPolicy: Never
       serviceAccountName: {{ .Release.Name }}-scale
@@ -35,7 +35,7 @@ spec:
         runAsGroup: 10001
         seccompProfile:
           type: RuntimeDefault
-      {{- with include "lemon8s.placement" . }}
+      {{- with include "l8s.placement" . }}
       {{- . | nindent 6 }}
       {{- end }}
       containers:
@@ -63,12 +63,12 @@ spec:
                 perl -MJSON::PP -0777 -ne 'exit !!@{decode_json($_)->{items}}'; do
                 sleep 1
               done
-              echo "lemon8s: Lemonade stopped for the download"
+              echo "l8s: Lemonade stopped for the download"
               {{- else }}
-              echo "lemon8s: Lemonade started again"
+              echo "l8s: Lemonade started again"
               {{- end }}
           securityContext:
-            {{- include "lemon8s.containerSecurityContext" . | nindent 12 }}
+            {{- include "l8s.containerSecurityContext" . | nindent 12 }}
 {{- end }}
 {{- end }}
 {{- if .Values.models }}
@@ -77,8 +77,8 @@ kind: ServiceAccount
 metadata:
   name: {{ .Release.Name }}-scale
   labels:
-    {{- include "lemon8s.scaleSelectorLabels" . | nindent 4 }}
-    {{- include "lemon8s.chartLabels" . | nindent 4 }}
+    {{- include "l8s.scaleSelectorLabels" . | nindent 4 }}
+    {{- include "l8s.chartLabels" . | nindent 4 }}
   annotations:
     helm.sh/hook: post-install,pre-upgrade,pre-rollback
     helm.sh/hook-weight: "-20"
@@ -89,8 +89,8 @@ kind: Role
 metadata:
   name: {{ .Release.Name }}-scale
   labels:
-    {{- include "lemon8s.scaleSelectorLabels" . | nindent 4 }}
-    {{- include "lemon8s.chartLabels" . | nindent 4 }}
+    {{- include "l8s.scaleSelectorLabels" . | nindent 4 }}
+    {{- include "l8s.chartLabels" . | nindent 4 }}
   annotations:
     helm.sh/hook: post-install,pre-upgrade,pre-rollback
     helm.sh/hook-weight: "-20"
@@ -114,8 +114,8 @@ kind: RoleBinding
 metadata:
   name: {{ .Release.Name }}-scale
   labels:
-    {{- include "lemon8s.scaleSelectorLabels" . | nindent 4 }}
-    {{- include "lemon8s.chartLabels" . | nindent 4 }}
+    {{- include "l8s.scaleSelectorLabels" . | nindent 4 }}
+    {{- include "l8s.chartLabels" . | nindent 4 }}
   annotations:
     helm.sh/hook: post-install,pre-upgrade,pre-rollback
     helm.sh/hook-weight: "-20"
@@ -134,8 +134,8 @@ kind: NetworkPolicy
 metadata:
   name: {{ .Release.Name }}-scale
   labels:
-    {{- include "lemon8s.scaleSelectorLabels" . | nindent 4 }}
-    {{- include "lemon8s.chartLabels" . | nindent 4 }}
+    {{- include "l8s.scaleSelectorLabels" . | nindent 4 }}
+    {{- include "l8s.chartLabels" . | nindent 4 }}
   annotations:
     helm.sh/hook: post-install,pre-upgrade,pre-rollback
     helm.sh/hook-weight: "-20"
@@ -143,14 +143,14 @@ metadata:
 spec:
   podSelector:
     matchLabels:
-      {{- include "lemon8s.scaleSelectorLabels" . | nindent 6 }}
+      {{- include "l8s.scaleSelectorLabels" . | nindent 6 }}
   policyTypes:
     - Ingress
     - Egress
   egress:
-    {{- include "lemon8s.apiServerEgress" . | nindent 4 }}
+    {{- include "l8s.apiServerEgress" . | nindent 4 }}
 ---
-{{ include "lemon8s.scaleJob" (list . 0) }}
+{{ include "l8s.scaleJob" (list . 0) }}
 ---
-{{ include "lemon8s.scaleJob" (list . 1) }}
+{{ include "l8s.scaleJob" (list . 1) }}
 {{- end }}

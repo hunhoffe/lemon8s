@@ -4,23 +4,23 @@ save the certificate apps must trust:
 
   kubectl -n {{ .Release.Namespace }} rollout status deploy/{{ .Release.Name }}-gateway
   kubectl -n {{ .Release.Namespace }} get service {{ .Release.Name }}
-  kubectl -n {{ .Release.Namespace }} get secret {{ include "lemon8s.tlsSecret" . }} -o jsonpath='{.data.ca\.crt}' | base64 -d > lemon8s-ca.pem
+  kubectl -n {{ .Release.Namespace }} get secret {{ include "l8s.tlsSecret" . }} -o jsonpath='{.data.ca\.crt}' | base64 -d > l8s-ca.pem
 
-Give each person a User with their clearance, then, as a member of lemon8s:operators, a key:
+Give each person a User with their clearance, then, as a member of l8s:operators, a key:
 
-  lemon8s -n {{ .Release.Namespace }} session create --user ana --label finance
+  l8s -n {{ .Release.Namespace }} session create --user ana --label finance
 
 The address apps use must be in tls.ipAddresses or tls.dnsNames, or the certificate won't match
 it. Apps connect with OPENAI_BASE_URL=https://<address>:{{ .Values.service.port }}/v1 and the key
-as OPENAI_API_KEY, trusting lemon8s-ca.pem for this URL only; the playbook shows how, per app.
-{{- $source := include "lemon8s.tlsSource" . }}
+as OPENAI_API_KEY, trusting l8s-ca.pem for this URL only; the playbook shows how, per app.
+{{- $source := include "l8s.tlsSource" . }}
 {{- if eq $source "chart" }}
 
-lemon8s-ca.pem is the gateway's own self-signed certificate. When its names or addresses change,
+l8s-ca.pem is the gateway's own self-signed certificate. When its names or addresses change,
 or every two years or so, the chart makes a new one, and apps must trust it again.
 {{- else if eq $source "cert-manager" }}
 
-lemon8s-ca.pem is a CA that may vouch only for the gateway's names and addresses. When they
+l8s-ca.pem is a CA that may vouch only for the gateway's names and addresses. When they
 change, cert-manager makes a new CA, and apps must trust it again.
 {{- end }}
 {{- else }}
@@ -40,4 +40,4 @@ and the model's name:
 The port-forward ends when the pod restarts, such as after an upgrade, so start it again then.
 {{- end }}
 To change a setting, reach Lemonade from another computer, or troubleshoot, see
-https://github.com/lemonade-sdk/lemon8s/blob/main/docs/playbooks/lemonade-on-kubernetes.md
+https://github.com/lemonade-sdk/lemonnetes/blob/main/docs/playbooks/lemonade-on-kubernetes.md

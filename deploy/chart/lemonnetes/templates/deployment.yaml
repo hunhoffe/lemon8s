@@ -1,4 +1,4 @@
-{{- $devices := include "lemon8s.devices" . | fromJson }}
+{{- $devices := include "l8s.devices" . | fromJson }}
 {{- $limits := mergeOverwrite (deepCopy ((.Values.resources).limits | default dict)) $devices }}
 {{- $requests := deepCopy ((.Values.resources).requests | default dict) }}
 {{- /* With the gateway, a memory request keeps Lemonade from being the first pod a node short of
@@ -11,7 +11,7 @@ kind: Deployment
 metadata:
   name: {{ .Release.Name }}
   labels:
-    {{- include "lemon8s.labels" . | nindent 4 }}
+    {{- include "l8s.labels" . | nindent 4 }}
 spec:
   {{- /* With models, Helm leaves the count to the Jobs that stop and start Lemonade around a download, and a first install
   starts it after its download. Without models, no Job starts it again, even after a failed download, so Helm does. */}}
@@ -24,25 +24,25 @@ spec:
     type: Recreate
   selector:
     matchLabels:
-      {{- include "lemon8s.selectorLabels" . | nindent 6 }}
+      {{- include "l8s.selectorLabels" . | nindent 6 }}
   template:
     metadata:
       labels:
-        {{- include "lemon8s.selectorLabels" . | nindent 8 }}
+        {{- include "l8s.selectorLabels" . | nindent 8 }}
       annotations:
         checksum/defaults: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
       securityContext:
-        {{- include "lemon8s.podSecurityContext" . | nindent 8 }}
-        {{- with include "lemon8s.deviceGroups" . }}
+        {{- include "l8s.podSecurityContext" . | nindent 8 }}
+        {{- with include "l8s.deviceGroups" . }}
         {{- . | nindent 8 }}
         {{- end }}
       {{- if and .Values.gateway.image .Values.priority }}
-      priorityClassName: {{ include "lemon8s.priorityClass" . }}
+      priorityClassName: {{ include "l8s.priorityClass" . }}
       {{- end }}
-      {{- with include "lemon8s.placement" . }}
+      {{- with include "l8s.placement" . }}
       {{- . | nindent 6 }}
       {{- end }}
       {{- if .Values.models }}
@@ -55,22 +55,22 @@ spec:
             - |
               set -eu
               trap 'exit 0' TERM
-              echo "lemon8s: waiting for revision {{ .Release.Revision }}'s download; kubectl -n {{ .Release.Namespace }} logs job/{{ .Release.Name }}-download shows it"
-              until [ "$(cat /var/lib/lemonade/lemon8s-download 2>/dev/null)" = {{ .Release.Revision }} ]; do sleep 2; done
-              {{- include "lemon8s.offline" . | nindent 14 }}
+              echo "l8s: waiting for revision {{ .Release.Revision }}'s download; kubectl -n {{ .Release.Namespace }} logs job/{{ .Release.Name }}-download shows it"
+              until [ "$(cat /var/lib/lemonade/l8s-download 2>/dev/null)" = {{ .Release.Revision }} ]; do sleep 2; done
+              {{- include "l8s.offline" . | nindent 14 }}
               lemond --host 127.0.0.1 --port 13305 --no-broadcast &
               curl -q -sf --retry 60 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:13305/live ||
-                { echo "lemon8s: Lemonade didn't start"; exit 1; }
-              {{- include "lemon8s.checkPins" . | nindent 14 }}
+                { echo "l8s: Lemonade didn't start"; exit 1; }
+              {{- include "l8s.checkPins" . | nindent 14 }}
           env:
             - name: HOME
               value: /var/lib/lemonade
             - name: LEMONADE_DEFAULTS_PATH
               value: /etc/lemonade/defaults.json
           securityContext:
-            {{- include "lemon8s.containerSecurityContext" . | nindent 12 }}
+            {{- include "l8s.containerSecurityContext" . | nindent 12 }}
           volumeMounts:
-            {{- include "lemon8s.servingVolumeMounts" . | nindent 12 }}
+            {{- include "l8s.servingVolumeMounts" . | nindent 12 }}
       {{- end }}
       containers:
         - name: lemonade
@@ -80,10 +80,10 @@ spec:
             - -c
             - |
               set -eu
-              {{- include "lemon8s.offline" . | nindent 14 }}
+              {{- include "l8s.offline" . | nindent 14 }}
               exec lemond --host 0.0.0.0 --no-broadcast
           env:
-            {{- include "lemon8s.env" . | nindent 12 }}
+            {{- include "l8s.env" . | nindent 12 }}
             - name: LEMONADE_ADMIN_API_KEY
               valueFrom:
                 secretKeyRef:
@@ -110,7 +110,7 @@ spec:
             timeoutSeconds: 10
             failureThreshold: 30
           securityContext:
-            {{- include "lemon8s.containerSecurityContext" . | nindent 12 }}
+            {{- include "l8s.containerSecurityContext" . | nindent 12 }}
           {{- if or $requests $limits }}
           resources:
             {{- with $requests }}
@@ -123,7 +123,7 @@ spec:
             {{- end }}
           {{- end }}
           volumeMounts:
-            {{- include "lemon8s.servingVolumeMounts" . | nindent 12 }}
+            {{- include "l8s.servingVolumeMounts" . | nindent 12 }}
       volumes:
         - name: data
           persistentVolumeClaim:

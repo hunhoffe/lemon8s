@@ -808,11 +808,11 @@ impl Control {
     /// How many `User`s the cache holds, for the gateway's metrics, or `None` while the caches
     /// can't be decided from: export nothing then, so a restart doesn't read as a drop.
     /// Revocation is deletion, so a sharp drop is what a wrong namespace or a mistaken delete
-    /// looks like. As `lemon8s_users`, a Prometheus rule catches it, even across restarts:
+    /// looks like. As `l8s_users`, a Prometheus rule catches it, even across restarts:
     ///
     /// ```yaml
-    /// - alert: Lemon8sMassRevocation
-    ///   expr: max_over_time(lemon8s_users[10m]) - lemon8s_users > lemon8s_users
+    /// - alert: L8sMassRevocation
+    ///   expr: max_over_time(l8s_users[10m]) - l8s_users > l8s_users
     ///   annotations:
     ///     summary: More users were deleted within 10 minutes than remain.
     /// ```
@@ -820,7 +820,7 @@ impl Control {
         self.current().ok().map(|()| self.inner.stores.users.len())
     }
 
-    /// How many sessions the cache holds, as `users` counts `User`s: `lemon8s_sessions`.
+    /// How many sessions the cache holds, as `users` counts `User`s: `l8s_sessions`.
     pub fn sessions(&self) -> Option<usize> {
         self.current()
             .ok()
@@ -921,7 +921,7 @@ impl Control {
     }
 }
 
-/// One audit line, `lemon8s.decision` on target `audit`, written before the reply. It names
+/// One audit line, `l8s.decision` on target `audit`, written before the reply. It names
 /// people and sessions by UID, never by name, and carries no content.
 #[derive(Default)]
 struct Audit<'a> {
@@ -968,16 +968,16 @@ impl<'a> Audit<'a> {
             target: "audit",
             tracing::Level::INFO,
             {
-                event.name = "lemon8s.decision",
-                lemon8s.action = self.action,
-                lemon8s.decision = if outcome.is_ok() { "allow" } else { "forbid" },
-                lemon8s.reason = outcome.err().map(Denial::reason),
+                event.name = "l8s.decision",
+                l8s.action = self.action,
+                l8s.decision = if outcome.is_ok() { "allow" } else { "forbid" },
+                l8s.reason = outcome.err().map(Denial::reason),
                 user.id = self.user,
                 gen_ai.conversation.id = self.session,
-                lemon8s.label = self.label,
-                lemon8s.request = self.request,
+                l8s.label = self.label,
+                l8s.request = self.request,
                 gen_ai.request.model = self.model,
-                lemon8s.deployment = self.deployment,
+                l8s.deployment = self.deployment,
                 k8s.node.name = self.node,
             }
         );

@@ -16,7 +16,7 @@ Each engine, a label and a model, becomes its own pod, which Kubernetes places b
 
 ### If the GPU can be shared across pods: a Lemonade per engine pod
 
-Each engine pod runs its own Lemonade with one engine. Separation between labels then rests on pod isolation, the same as for any two pods, and each engine gets its own Lemonade key. squat/generic-device-plugin also hands out `/dev/kvm` for [microVM agents](firecracker-agents.md#devkvm-for-the-pod), so lemon8s builds one plugin instead of two.
+Each engine pod runs its own Lemonade with one engine. Separation between labels then rests on pod isolation, the same as for any two pods, and each engine gets its own Lemonade key. squat/generic-device-plugin also hands out `/dev/kvm` for [microVM agents](firecracker-agents.md#devkvm-for-the-pod), so Lemonnetes builds one plugin instead of two.
 
 ### If not: engine pods that load into a shared Lemonade
 

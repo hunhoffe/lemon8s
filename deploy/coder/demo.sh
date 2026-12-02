@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The agents demo that docs/playbooks/agents-with-coder.md describes: lemon8s with its gateway, Coder, and
+# The agents demo that docs/playbooks/agents-with-coder.md describes: Lemonnetes with its gateway, Coder, and
 # a workspace whose agent answers through the gateway. Run it from the repository's root; it keeps its
 # files, keys and CLIs included, in .demo.
 set -euo pipefail
@@ -37,13 +37,13 @@ if [ ! -f "$workspace/Dockerfile" ] || [ ! -f "$workspace/check.sh" ]; then
   exit 2
 fi
 if [ -z "$named" ] && helm -n "$namespace" status "$release" >/dev/null 2>&1 &&
-  [ -z "$(helm -n "$namespace" list --selector lemon8s.io/demo=true --filter "^$release\$" -q)" ]; then
+  [ -z "$(helm -n "$namespace" list --selector l8s.io/demo=true --filter "^$release\$" -q)" ]; then
   echo "Release $release in namespace $namespace isn't the demo's, so the script leaves it alone: pass --release $release" \
     "to add the demo's gateway and engine to it, or another --release and --namespace to install the demo beside it" >&2
   exit 2
 fi
 
-# Git Bash on Windows would otherwise rewrite paths meant for the workspace, such as /etc/lemon8s.
+# Git Bash on Windows would otherwise rewrite paths meant for the workspace, such as /etc/l8s.
 export MSYS_NO_PATHCONV=1
 export CODER_CONFIG_DIR=$PWD/.demo/coder-config
 # Coder's CLI keeps its session in the OS keyring on macOS and Windows; keep it in .demo everywhere.
@@ -69,34 +69,34 @@ build() {
 }
 
 echo "== Building the images, which no one publishes yet, and loading them into the cluster"
-lemon8s=lemon8s
+l8s=l8s
 built=
 if [ -z "$gateway_image" ]; then
   built=yes
-  gateway_image="lemon8s-gateway:dev"
+  gateway_image="l8s-gateway:dev"
   build "$gateway_image" crates
   if [ "$distribution" = rancher-desktop ]; then
     nerdctl build --target cli-windows --output type=local,dest=.demo/bin crates
   else
     docker build --target cli --output type=local,dest=.demo/bin crates
   fi
-  lemon8s=.demo/bin/lemon8s
+  l8s=.demo/bin/l8s
 fi
-workspace_image="lemon8s-$(basename "$workspace"):dev"
+workspace_image="l8s-$(basename "$workspace"):dev"
 build "$workspace_image" "$workspace"
 
-echo "== lemon8s with its gateway, and an engine for agents"
-kubectl apply --server-side --force-conflicts --field-manager=helm -f deploy/chart/lemon8s/crds/
+echo "== Lemonnetes with its gateway, and an engine for agents"
+kubectl apply --server-side --force-conflicts --field-manager=helm -f deploy/chart/lemonnetes/crds/
 first=()
 if ! helm -n "$namespace" status "$release" >/dev/null 2>&1; then
   kubectl create namespace "$namespace" --dry-run=client -o yaml | kubectl apply -f -
   kubectl label namespace "$namespace" pod-security.kubernetes.io/enforce=restricted --overwrite
-  first=(--labels lemon8s.io/demo=true --set devices=null --set backend=cpu --set service.type=ClusterIP)
+  first=(--labels l8s.io/demo=true --set devices=null --set backend=cpu --set service.type=ClusterIP)
 fi
 selector=app.kubernetes.io/instance=$release,app.kubernetes.io/component=lemonade
 node=$(kubectl -n "$namespace" get pod -l "$selector" -o jsonpath='{.items[0].spec.nodeName}' 2>/dev/null || true)
 [ -n "$node" ] || node=$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')
-helm upgrade --install "$release" deploy/chart/lemon8s --namespace "$namespace" --timeout 30m --reset-then-reuse-values "${first[@]}" \
+helm upgrade --install "$release" deploy/chart/lemonnetes --namespace "$namespace" --timeout 30m --reset-then-reuse-values "${first[@]}" \
   -f deploy/coder/demo.yaml --set gateway.image="$gateway_image" --set node="$node"
 if [ -n "$built" ]; then
   # An image built again keeps its tag, so the gateway restarts to run it.
@@ -130,12 +130,12 @@ helm upgrade --install coder .demo/coder-chart.tgz --namespace coder -f deploy/c
 kubectl -n coder rollout status deploy/postgres --timeout=5m
 kubectl -n coder rollout status deploy/coder --timeout=5m
 
-echo "== The gateway's certificate for workspaces, and a lemon8s User for ana"
+echo "== The gateway's certificate for workspaces, and a Lemonnetes User for ana"
 tls=$(kubectl -n "$namespace" get deploy "$release-gateway" -o jsonpath='{.spec.template.spec.volumes[?(@.name=="tls")].secret.secretName}')
-kubectl -n "$namespace" get secret "$tls" -o jsonpath='{.data.ca\.crt}' | base64 -d > .demo/lemon8s-ca.pem
-kubectl -n agents create configmap lemon8s-ca --from-file=ca.crt=.demo/lemon8s-ca.pem --dry-run=client -o yaml | kubectl apply -f -
-kubectl -n "$namespace" get users.lemon8s.io ana >/dev/null 2>&1 || kubectl -n "$namespace" apply -f - <<'EOF'
-apiVersion: lemon8s.io/v1alpha1
+kubectl -n "$namespace" get secret "$tls" -o jsonpath='{.data.ca\.crt}' | base64 -d > .demo/l8s-ca.pem
+kubectl -n agents create configmap l8s-ca --from-file=ca.crt=.demo/l8s-ca.pem --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n "$namespace" get users.l8s.io ana >/dev/null 2>&1 || kubectl -n "$namespace" apply -f - <<'EOF'
+apiVersion: l8s.io/v1alpha1
 kind: User
 metadata: {name: ana}
 spec: {clearance: []}
@@ -179,24 +179,24 @@ else
 fi
 ana_id=$("$coder" users show ana -o json | jq -b -e -r .id)
 # A key works only at the gateway in the namespace that issued it, so a run for another namespace issues another.
-issuer=$(kubectl -n agents get secret "lemon8s-key-$ana_id" -o jsonpath='{.metadata.annotations.lemon8s\.io/namespace}' 2>/dev/null || true)
+issuer=$(kubectl -n agents get secret "l8s-key-$ana_id" -o jsonpath='{.metadata.annotations.l8s\.io/namespace}' 2>/dev/null || true)
 if [ "$issuer" != "$namespace" ]; then
   (umask 077 && kubectl config view --raw -o json |
-    jq -b '.users[].user += {"as": "lemon8s-demo", "as-groups": ["lemon8s:operators"]}' > .demo/operator.json)
+    jq -b '.users[].user += {"as": "l8s-demo", "as-groups": ["l8s:operators"]}' > .demo/operator.json)
   if [ -n "$issuer" ] && kubectl get namespace "$issuer" >/dev/null 2>&1; then
     # Its Session may be gone already: expired, closed by hand, or closed by a run that stopped before the new key.
-    old=$(kubectl -n agents get secret "lemon8s-key-$ana_id" -o jsonpath='{.data.key}' | base64 -d | sha256sum | cut -d' ' -f1)
+    old=$(kubectl -n agents get secret "l8s-key-$ana_id" -o jsonpath='{.data.key}' | base64 -d | sha256sum | cut -d' ' -f1)
     session=$(kubectl -n "$issuer" get session "$old" --ignore-not-found -o name)
     if [ -n "$session" ]; then
-      KUBECONFIG=.demo/operator.json "$lemon8s" -n "$issuer" session close "$old"
+      KUBECONFIG=.demo/operator.json "$l8s" -n "$issuer" session close "$old"
     else
       echo "The old key's Session in $issuer was already gone"
     fi
   fi
-  key=$(KUBECONFIG=.demo/operator.json "$lemon8s" -n "$namespace" session create --user ana --expires 30d)
-  kubectl -n agents delete secret "lemon8s-key-$ana_id" --ignore-not-found
-  printf '%s' "$key" | jq -R -b --arg name "lemon8s-key-$ana_id" --arg namespace "$namespace" '{apiVersion: "v1", kind: "Secret",
-    metadata: {name: $name, annotations: {"lemon8s.io/namespace": $namespace}}, stringData: {key: .}}' | kubectl -n agents create -f -
+  key=$(KUBECONFIG=.demo/operator.json "$l8s" -n "$namespace" session create --user ana --expires 30d)
+  kubectl -n agents delete secret "l8s-key-$ana_id" --ignore-not-found
+  printf '%s' "$key" | jq -R -b --arg name "l8s-key-$ana_id" --arg namespace "$namespace" '{apiVersion: "v1", kind: "Secret",
+    metadata: {name: $name, annotations: {"l8s.io/namespace": $namespace}}, stringData: {key: .}}' | kubectl -n agents create -f -
 fi
 "$coder" templates push claude-code -d deploy/coder/template --variable image="$workspace_image" \
   --variable model="$(jq -b -r .model <<< "$engine")" --variable context_tokens="$(jq -b -r .ctxSize <<< "$engine")" \
@@ -226,7 +226,7 @@ fi
 echo "== demo's agent's answer through the gateway, and what the workspace reaches"
 "$coder" ssh demo -- sh -s < "$workspace/check.sh"
 lemonade=$(kubectl -n "$namespace" get pod -l "$selector" -o jsonpath='{.items[0].status.podIP}')
-gateway=$("$coder" ssh demo -- "curl -s -m 5 --cacert /etc/lemon8s/ca.crt -o /dev/null -w '%{http_code}' $gateway_url/readyz || true")
+gateway=$("$coder" ssh demo -- "curl -s -m 5 --cacert /etc/l8s/ca.crt -o /dev/null -w '%{http_code}' $gateway_url/readyz || true")
 internet=$("$coder" ssh demo -- "curl -s -m 5 -o /dev/null -w '%{http_code}' https://github.com || true")
 direct=$("$coder" ssh demo -- "curl -s -m 5 -o /dev/null -w '%{http_code}' http://$lemonade:13305/live || true")
 echo "From the workspace, the gateway answers $gateway, the internet $internet, and Lemonade's pod $direct, where 000 is no answer."

@@ -1,20 +1,20 @@
-{{- define "lemon8s.selectorLabels" -}}
-app.kubernetes.io/name: lemon8s
+{{- define "l8s.selectorLabels" -}}
+app.kubernetes.io/name: l8s
 app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/component: lemonade
 {{- end }}
 
-{{- define "lemon8s.chartLabels" -}}
+{{- define "l8s.chartLabels" -}}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version | replace "+" "_" }}
 {{- end }}
 
-{{- define "lemon8s.labels" -}}
-{{ include "lemon8s.selectorLabels" . }}
-{{ include "lemon8s.chartLabels" . }}
+{{- define "l8s.labels" -}}
+{{ include "l8s.selectorLabels" . }}
+{{ include "l8s.chartLabels" . }}
 {{- end }}
 
-{{- define "lemon8s.containerSecurityContext" -}}
+{{- define "l8s.containerSecurityContext" -}}
 allowPrivilegeEscalation: false
 readOnlyRootFilesystem: true
 capabilities:
@@ -22,7 +22,7 @@ capabilities:
     - ALL
 {{- end }}
 
-{{- define "lemon8s.podSecurityContext" -}}
+{{- define "l8s.podSecurityContext" -}}
 runAsNonRoot: true
 runAsUser: 10001
 runAsGroup: 10001
@@ -33,7 +33,7 @@ seccompProfile:
 {{- end }}
 
 {{- /* The devices with a count, as JSON, which Lemonade's pod and the download Job's both request. */}}
-{{- define "lemon8s.devices" -}}
+{{- define "l8s.devices" -}}
 {{- $devices := dict }}
 {{- range $name, $count := .Values.devices }}
 {{- if $count }}
@@ -43,8 +43,8 @@ seccompProfile:
 {{- toJson $devices }}
 {{- end }}
 
-{{- define "lemon8s.deviceGroups" -}}
-{{- if include "lemon8s.devices" . | fromJson }}
+{{- define "l8s.deviceGroups" -}}
+{{- if include "l8s.devices" . | fromJson }}
 {{- with required "Set deviceGroups to the host groups that may open the devices, such as --set \"deviceGroups={$(getent group render | cut -d: -f3)}\", or --set-json 'deviceGroups=[]' if they need none" .Values.deviceGroups }}
 supplementalGroups:
   {{- toYaml . | nindent 2 }}
@@ -53,7 +53,7 @@ supplementalGroups:
 {{- end }}
 
 {{- /* Where Lemonade's pod runs, and the download Job's pod beside it, on the node that holds the volume. */}}
-{{- define "lemon8s.placement" -}}
+{{- define "l8s.placement" -}}
 {{- with .Values.nodeSelector }}
 nodeSelector:
   {{- toYaml . | nindent 2 }}
@@ -82,7 +82,7 @@ affinity:
 {{- end }}
 {{- end }}
 
-{{- define "lemon8s.clusterDNS" -}}
+{{- define "l8s.clusterDNS" -}}
 - to:
     - namespaceSelector:
         matchLabels:
@@ -97,21 +97,21 @@ affinity:
       protocol: TCP
 {{- end }}
 
-{{- define "lemon8s.downloadSelectorLabels" -}}
-app.kubernetes.io/name: lemon8s
+{{- define "l8s.downloadSelectorLabels" -}}
+app.kubernetes.io/name: l8s
 app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/component: download
 {{- end }}
 
-{{- define "lemon8s.scaleSelectorLabels" -}}
-app.kubernetes.io/name: lemon8s
+{{- define "l8s.scaleSelectorLabels" -}}
+app.kubernetes.io/name: l8s
 app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/component: scale
 {{- end }}
 
 {{- /* Egress to the API server: its addresses and ports from values, or else from the default
 namespace's kubernetes EndpointSlice. */}}
-{{- define "lemon8s.apiServerEgress" -}}
+{{- define "l8s.apiServerEgress" -}}
 {{- $cidrs := .Values.gateway.apiServer.cidrs | default list }}
 {{- $ports := .Values.gateway.apiServer.ports | default list }}
 {{- if not (and $cidrs $ports) }}
@@ -141,7 +141,7 @@ namespace's kubernetes EndpointSlice. */}}
     {{- end }}
 {{- end }}
 
-{{- define "lemon8s.env" -}}
+{{- define "l8s.env" -}}
 - name: HOME
   value: /var/lib/lemonade
 - name: LEMONADE_DEFAULTS_PATH
@@ -153,7 +153,7 @@ namespace's kubernetes EndpointSlice. */}}
       key: api-key
 {{- end }}
 
-{{- define "lemon8s.volumeMounts" -}}
+{{- define "l8s.volumeMounts" -}}
 - name: data
   mountPath: /var/lib/lemonade
 - name: defaults
@@ -168,7 +168,7 @@ namespace's kubernetes EndpointSlice. */}}
 {{- /* Lemonade's pod reads the volume, which only the download Job writes, so an engine it runs can't
 change the builds, models, or record the next Job and the next start use; it writes only its
 settings and model definitions, under .config. */}}
-{{- define "lemon8s.servingVolumeMounts" -}}
+{{- define "l8s.servingVolumeMounts" -}}
 - name: data
   mountPath: /var/lib/lemonade
   readOnly: true
@@ -184,27 +184,27 @@ settings and model definitions, under .config. */}}
   mountPath: /tmp
 {{- end }}
 
-{{- define "lemon8s.gatewaySelectorLabels" -}}
-app.kubernetes.io/name: lemon8s
+{{- define "l8s.gatewaySelectorLabels" -}}
+app.kubernetes.io/name: l8s
 app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/component: gateway
 {{- end }}
 
-{{- define "lemon8s.gatewayLabels" -}}
-{{ include "lemon8s.gatewaySelectorLabels" . }}
-{{ include "lemon8s.chartLabels" . }}
+{{- define "l8s.gatewayLabels" -}}
+{{ include "l8s.gatewaySelectorLabels" . }}
+{{ include "l8s.chartLabels" . }}
 {{- end }}
 
 {{- /* A Model's source, checkpoints, and approvals can't change, nor can any of a ModelDeployment,
 whose Service is the release's, so their names carry a hash of the rest: changing one in values makes
 new objects in place of the old, and no live object changes its label. */}}
-{{- define "lemon8s.modelObject" -}}
+{{- define "l8s.modelObject" -}}
 {{- $root := index . 0 }}
 {{- $name := index . 1 }}
 {{- $fixed := "" }}
 {{- range $root.Values.models }}
 {{- if eq .name $name }}
-{{- $fixed = toJson (dict "name" $name "source" (.source | default "huggingface") "checkpoints" .checkpoints "approvedFor" (include "lemon8s.approvedFor" (list $root $name) | fromJsonArray)) }}
+{{- $fixed = toJson (dict "name" $name "source" (.source | default "huggingface") "checkpoints" .checkpoints "approvedFor" (include "l8s.approvedFor" (list $root $name) | fromJsonArray)) }}
 {{- end }}
 {{- end }}
 {{- printf "%s-%s" $root.Release.Name (regexReplaceAll "[^a-z0-9.-]+" (lower $name) "-") | trunc 244 | trimSuffix "-" | trimSuffix "." }}-{{ sha256sum $fixed | trunc 8 }}
@@ -212,7 +212,7 @@ new objects in place of the old, and no live object changes its label. */}}
 
 {{- /* The tags a model in values is approved for, as JSON: its approvedFor if set, even empty,
 otherwise every tag its engines serve. */}}
-{{- define "lemon8s.approvedFor" -}}
+{{- define "l8s.approvedFor" -}}
 {{- $root := index . 0 }}
 {{- $name := index . 1 }}
 {{- $approved := list }}
@@ -235,15 +235,15 @@ otherwise every tag its engines serve. */}}
 
 {{- /* An engine's name also carries its label, its tags and its model's approvals, so a new label
 makes a new engine, and data of one label never reaches an engine that held another's. */}}
-{{- define "lemon8s.deploymentObject" -}}
+{{- define "l8s.deploymentObject" -}}
 {{- $root := index . 0 }}
 {{- $engine := index . 1 }}
-{{- $model := include "lemon8s.modelObject" (list $root $engine.model) }}
-{{- $label := list ($engine.tags | default list | uniq | sortAlpha) (include "lemon8s.approvedFor" (list $root $engine.model) | fromJsonArray) | toJson }}
+{{- $model := include "l8s.modelObject" (list $root $engine.model) }}
+{{- $label := list ($engine.tags | default list | uniq | sortAlpha) (include "l8s.approvedFor" (list $root $engine.model) | fromJsonArray) | toJson }}
 {{- printf "%s-%s-%s" $root.Release.Name $engine.name (sha256sum (printf "%s/%s/%s" $root.Values.node $model $label) | trunc 8) }}
 {{- end }}
 
-{{- define "lemon8s.tlsSource" -}}
+{{- define "l8s.tlsSource" -}}
 {{- $source := .Values.tls.source | default "auto" }}
 {{- $certManager := .Capabilities.APIVersions.Has "cert-manager.io/v1" }}
 {{- if eq $source "auto" }}
@@ -261,22 +261,22 @@ makes a new engine, and data of one label never reaches an engine that held anot
 {{- $source }}
 {{- end }}
 
-{{- define "lemon8s.tlsSecret" -}}
-{{- ternary .Values.tls.existingSecret (printf "%s-gateway-tls" .Release.Name) (eq (include "lemon8s.tlsSource" .) "existing") }}
+{{- define "l8s.tlsSecret" -}}
+{{- ternary .Values.tls.existingSecret (printf "%s-gateway-tls" .Release.Name) (eq (include "l8s.tlsSource" .) "existing") }}
 {{- end }}
 
-{{- define "lemon8s.clusterName" -}}
-{{- printf "lemon8s-%s-%s" .Release.Namespace .Release.Name | trunc 63 | trimSuffix "-" }}
+{{- define "l8s.clusterName" -}}
+{{- printf "l8s-%s-%s" .Release.Namespace .Release.Name | trunc 63 | trimSuffix "-" }}
 {{- end }}
 
 {{/* A PriorityClass's value is immutable, so its name carries the value. */}}
-{{- define "lemon8s.priorityClass" -}}
-{{- printf "%s-%d" (include "lemon8s.clusterName" .) (int .Values.priority) }}
+{{- define "l8s.priorityClass" -}}
+{{- printf "%s-%d" (include "l8s.clusterName" .) (int .Values.priority) }}
 {{- end }}
 
 {{- /* Lemonade's settings, and the files the download Job reads, as JSON: each model and engine
 in Lemonade's JSON, and each role's pins, for sha256sum -c. */}}
-{{- define "lemon8s.files" -}}
+{{- define "l8s.files" -}}
 {{- if hasKey (.Values.settings | default dict) "port" }}
 {{- fail "settings.port would move Lemonade off the port the pod serves; set service.port instead" }}
 {{- end }}
@@ -360,7 +360,7 @@ in Lemonade's JSON, and each role's pins, for sha256sum -c. */}}
 {{- $_ := set $options "ctx_size" (mul $engine.ctxSize $.Values.engineParallel) }}
 {{- $_ := set $options $argsOption (join " " (compact (list $args $cache $slots))) }}
 {{- end }}
-{{- $definition := dict "model_name" (printf "user.%s" (include "lemon8s.deploymentObject" (list $ $engine))) "recipe" $model.recipe "checkpoints" $checkpoints "recipe_options" $options }}
+{{- $definition := dict "model_name" (printf "user.%s" (include "l8s.deploymentObject" (list $ $engine))) "recipe" $model.recipe "checkpoints" $checkpoints "recipe_options" $options }}
 {{- with $model.source }}
 {{- $_ := set $definition "source" . }}
 {{- end }}
@@ -379,14 +379,14 @@ in Lemonade's JSON, and each role's pins, for sha256sum -c. */}}
 offline goes, leaving the one its defaults file sets, and so do the catalog URLs, telemetry, and
 cloud providers, which reach the network whatever offline says. A file that isn't a JSON object
 stays for Lemonade, which sets it aside and starts from its defaults. */}}
-{{- define "lemon8s.offline" -}}
+{{- define "l8s.offline" -}}
 config=$HOME/.config/lemonade/config.json
 [ ! -e "$config" ] || perl -MJSON::PP -0777 -i -pe '$c = eval { decode_json($_) }; if (ref $c eq "HASH") { delete @$c{qw(offline model_catalogs telemetry cloud_providers)}; $_ = JSON::PP->new->pretty->canonical->encode($c) }' "$config"
 {{- end }}
 
 {{- /* Checks each llama.cpp role's files, as the Lemonade on 127.0.0.1:13305 resolves them, against
 its pins: in the download Job, and in Lemonade's pod before Lemonade starts. */}}
-{{- define "lemon8s.checkPins" -}}
+{{- define "l8s.checkPins" -}}
 while read -r id role pins; do
   listed=$(curl -q -sf "http://127.0.0.1:13305/v1/models/$id/files?include_paths=true" |
     grep -o "\"exists\":true,\"name\":\"[^\"]*\",\"path\":\"[^\"]*\",\"role\":\"$role\"" | sed 's/.*"path":"\([^"]*\)".*/\1/')
@@ -394,12 +394,12 @@ while read -r id role pins; do
   found=$(printf '%s\n' "$listed" | sed "s|^$root/||" | sort)
   pinned=$(sed 's/^[0-9a-f]*  //' "/etc/lemonade/$pins" | sort)
   [ -n "$root" ] && [ "$found" = "$pinned" ] || {
-    echo "lemon8s: $id's $role files are" $found "but its pins list" $pinned
+    echo "l8s: $id's $role files are" $found "but its pins list" $pinned
     exit 2
   }
   cd "$root"
   sha256sum --strict --quiet -c "/etc/lemonade/$pins" || {
-    echo "lemon8s: $id differs from its pins. Check them; each upgrade downloads a file that differs from its pin again."
+    echo "l8s: $id differs from its pins. Check them; each upgrade downloads a file that differs from its pin again."
     exit 2
   }
 done < /etc/lemonade/models.txt

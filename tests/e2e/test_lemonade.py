@@ -1,4 +1,4 @@
-"""Lemonade on a lemon8s install: the keys, the backend, the GPU, and an answer."""
+"""Lemonade on a Lemonnetes install: the keys, the backend, the GPU, and an answer."""
 
 import pytest
 

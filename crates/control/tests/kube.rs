@@ -1,9 +1,9 @@
 //! Control on a real API server; ignored by default. Run with
 //!
-//!     LEMON8S_KUBECONFIG=<a test cluster's kubeconfig> cargo test -p control --test kube -- --ignored
+//!     L8S_KUBECONFIG=<a test cluster's kubeconfig> cargo test -p control --test kube -- --ignored
 //!
 //! Applies control's CRDs from the code (server-side apply), and each test works in its own new
-//! namespace `lemon8s-test-*`, deleted at the end. The first Ready node stands in for the
+//! namespace `l8s-test-*`, deleted at the end. The first Ready node stands in for the
 //! deployments' node and runs each engine as a pause pod behind a real Service, made ready or not
 //! through a readiness gate, so the `EndpointSlice` controller writes what control reads.
 
@@ -52,11 +52,11 @@ const ADMISSION: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/admission.js
 /// The namespace `rbac.json` and `admission.json` name, wherever an install's namespace goes.
 const INSTALL_NAMESPACE: &str = "lemonade";
 /// Control's `ServiceAccount` in `rbac.json`.
-const CONTROL_ACCOUNT: &str = "lemon8s-control";
+const CONTROL_ACCOUNT: &str = "l8s-control";
 /// The group `rbac.json` and `admission.json` let create sessions, and no one else.
-const OPERATORS: &str = "lemon8s:operators";
-const READY_GATE: &str = "lemon8s.io/test-ready";
-const HOLD: &str = "lemon8s.io/test-hold";
+const OPERATORS: &str = "l8s:operators";
+const READY_GATE: &str = "l8s.io/test-ready";
+const HOLD: &str = "l8s.io/test-hold";
 const READY: [(&str, &str, &str); 2] = [
     ("Accepted", "True", "Applied"),
     ("Ready", "True", "EngineReady"),
@@ -71,8 +71,8 @@ struct Cluster {
 }
 
 async fn test_config() -> Config {
-    let path = std::env::var("LEMON8S_KUBECONFIG")
-        .expect("set LEMON8S_KUBECONFIG to the test cluster's kubeconfig");
+    let path = std::env::var("L8S_KUBECONFIG")
+        .expect("set L8S_KUBECONFIG to the test cluster's kubeconfig");
     Config::from_custom_kubeconfig(
         Kubeconfig::read_from(&path).unwrap(),
         &KubeConfigOptions::default(),
@@ -116,7 +116,7 @@ impl Cluster {
             let name = definition.name_any();
             crds.patch(
                 &name,
-                &PatchParams::apply("lemon8s-control-test").force(),
+                &PatchParams::apply("l8s-control-test").force(),
                 &Patch::Apply(definition),
             )
             .await
@@ -130,7 +130,7 @@ impl Cluster {
         }
         let mut suffix = [0u8; 4];
         SystemRandom::new().fill(&mut suffix).unwrap();
-        let namespace = format!("lemon8s-test-{}", hex::encode(suffix));
+        let namespace = format!("l8s-test-{}", hex::encode(suffix));
         Api::<Namespace>::all(client.clone())
             .create(
                 &PostParams::default(),
@@ -223,7 +223,7 @@ impl Cluster {
             };
             api.patch(
                 &object.name_any(),
-                &PatchParams::apply("lemon8s-control-test").force(),
+                &PatchParams::apply("l8s-control-test").force(),
                 &Patch::Apply(&object),
             )
             .await
@@ -242,7 +242,7 @@ impl Cluster {
             &serde_json::from_value::<Service>(json!({
                 "metadata": {"name": name},
                 "spec": {
-                    "selector": {"lemon8s.io/test-engine": name},
+                    "selector": {"l8s.io/test-engine": name},
                     "ports": [{"port": 8080}],
                 },
             }))
@@ -251,7 +251,7 @@ impl Cluster {
         .await;
         self.create(
             &serde_json::from_value::<Pod>(json!({
-                "metadata": {"name": name, "labels": {"lemon8s.io/test-engine": name}},
+                "metadata": {"name": name, "labels": {"l8s.io/test-engine": name}},
                 "spec": {
                     "nodeName": self.node,
                     "readinessGates": [{"conditionType": READY_GATE}],
@@ -530,7 +530,7 @@ async fn until_cut(control: &Control, changes: &mut watch::Receiver<u64>) -> Vec
 }
 
 #[tokio::test]
-#[ignore = "needs a Kubernetes API server (LEMON8S_KUBECONFIG)"]
+#[ignore = "needs a Kubernetes API server (L8S_KUBECONFIG)"]
 async fn the_api_server_enforces_the_crd_rules() {
     let cluster = Cluster::connect().await;
 
@@ -601,7 +601,7 @@ async fn the_api_server_enforces_the_crd_rules() {
 }
 
 #[tokio::test]
-#[ignore = "needs a Kubernetes API server (LEMON8S_KUBECONFIG)"]
+#[ignore = "needs a Kubernetes API server (L8S_KUBECONFIG)"]
 async fn the_api_server_enforces_the_model_rules() {
     let cluster = Cluster::connect().await;
     let models = cluster.api::<Model>();
@@ -637,7 +637,7 @@ async fn the_api_server_enforces_the_model_rules() {
         ),
     ] {
         let object = json!({
-            "apiVersion": "lemon8s.io/v1alpha1",
+            "apiVersion": "l8s.io/v1alpha1",
             "kind": "Model",
             "metadata": {"name": "refused"},
             "spec": {"name": MODEL, "recipe": "llamacpp", "checkpoints": checkpoints,
@@ -654,7 +654,7 @@ async fn the_api_server_enforces_the_model_rules() {
         assert!(message.contains(refused), "{refused}: {message}");
     }
     let unpinned = json!({
-        "apiVersion": "lemon8s.io/v1alpha1",
+        "apiVersion": "l8s.io/v1alpha1",
         "kind": "Model",
         "metadata": {"name": "unpinned"},
         "spec": {"name": "Qwen3-0.6B-vLLM", "recipe": "vllm", "approvedFor": [],
@@ -707,7 +707,7 @@ async fn the_api_server_enforces_the_model_rules() {
 }
 
 #[tokio::test]
-#[ignore = "needs a Kubernetes API server (LEMON8S_KUBECONFIG)"]
+#[ignore = "needs a Kubernetes API server (L8S_KUBECONFIG)"]
 async fn tags_are_a_set_so_their_order_is_no_change_and_none_repeats() {
     let cluster = Cluster::connect().await;
     cluster
@@ -768,7 +768,7 @@ async fn tags_are_a_set_so_their_order_is_no_change_and_none_repeats() {
 }
 
 #[tokio::test]
-#[ignore = "needs a Kubernetes API server (LEMON8S_KUBECONFIG)"]
+#[ignore = "needs a Kubernetes API server (L8S_KUBECONFIG)"]
 async fn sessions_live_in_kubernetes_and_go_with_their_user() {
     let cluster = Cluster::connect().await;
     cluster.until_collector_tracks_sessions().await;
@@ -806,7 +806,7 @@ async fn sessions_live_in_kubernetes_and_go_with_their_user() {
 }
 
 #[tokio::test]
-#[ignore = "needs a Kubernetes API server (LEMON8S_KUBECONFIG)"]
+#[ignore = "needs a Kubernetes API server (L8S_KUBECONFIG)"]
 async fn a_watch_cut_off_lists_everything_again_once_it_reconnects() {
     let cluster = Cluster::connect().await;
     let relay = Relay::to(&cluster).await;
@@ -827,7 +827,7 @@ async fn a_watch_cut_off_lists_everything_again_once_it_reconnects() {
 }
 
 #[tokio::test]
-#[ignore = "needs a Kubernetes API server (LEMON8S_KUBECONFIG)"]
+#[ignore = "needs a Kubernetes API server (L8S_KUBECONFIG)"]
 async fn a_stalled_api_server_fails_control_closed_in_time_and_a_quiet_one_never() {
     let cluster = Cluster::connect().await;
     let relay = Relay::to(&cluster).await;
@@ -866,7 +866,7 @@ async fn a_stalled_api_server_fails_control_closed_in_time_and_a_quiet_one_never
 }
 
 #[tokio::test]
-#[ignore = "needs a Kubernetes API server (LEMON8S_KUBECONFIG)"]
+#[ignore = "needs a Kubernetes API server (L8S_KUBECONFIG)"]
 async fn a_deleted_model_deployment_cuts_the_stream() {
     let cluster = Cluster::connect().await;
     let [_, bob] = cluster.configure(true).await;
@@ -891,7 +891,7 @@ async fn a_deleted_model_deployment_cuts_the_stream() {
 }
 
 #[tokio::test]
-#[ignore = "needs a Kubernetes API server (LEMON8S_KUBECONFIG)"]
+#[ignore = "needs a Kubernetes API server (L8S_KUBECONFIG)"]
 async fn a_session_expires_cuts_its_stream_and_is_swept() {
     let cluster = Cluster::connect().await;
     let [_, bob] = cluster.configure(true).await;
@@ -924,7 +924,7 @@ async fn a_session_expires_cuts_its_stream_and_is_swept() {
 }
 
 #[tokio::test]
-#[ignore = "needs a Kubernetes API server (LEMON8S_KUBECONFIG)"]
+#[ignore = "needs a Kubernetes API server (L8S_KUBECONFIG)"]
 async fn a_user_or_session_being_deleted_is_refused_at_once() {
     let cluster = Cluster::connect().await;
     let [alice, bob] = cluster.configure(true).await;
@@ -980,7 +980,7 @@ async fn a_user_or_session_being_deleted_is_refused_at_once() {
 }
 
 #[tokio::test]
-#[ignore = "needs a Kubernetes API server (LEMON8S_KUBECONFIG)"]
+#[ignore = "needs a Kubernetes API server (L8S_KUBECONFIG)"]
 async fn an_engine_is_ready_only_while_its_pod_is_and_its_status_says_so() {
     let cluster = Cluster::connect().await;
     let (_control, _running) = cluster.control(cluster.config.clone()).await;
@@ -1001,7 +1001,7 @@ async fn an_engine_is_ready_only_while_its_pod_is_and_its_status_says_so() {
             DEPLOYMENT,
             &PatchParams::apply("another-writer"),
             &Patch::Apply(json!({
-                "apiVersion": "lemon8s.io/v1alpha1",
+                "apiVersion": "l8s.io/v1alpha1",
                 "kind": "ModelDeployment",
                 "status": {"conditions": [{
                     "type": "Scheduled", "status": "True", "reason": "Placed", "message": "",
@@ -1046,7 +1046,7 @@ async fn an_engine_is_ready_only_while_its_pod_is_and_its_status_says_so() {
 }
 
 #[tokio::test]
-#[ignore = "needs a Kubernetes API server (LEMON8S_KUBECONFIG)"]
+#[ignore = "needs a Kubernetes API server (L8S_KUBECONFIG)"]
 async fn an_engine_whose_service_has_a_slice_on_another_node_from_any_writer_is_not_ready() {
     let cluster = Cluster::connect().await;
     let (_control, _running) = cluster.control(cluster.config.clone()).await;
@@ -1084,7 +1084,7 @@ async fn an_engine_whose_service_has_a_slice_on_another_node_from_any_writer_is_
 }
 
 #[tokio::test]
-#[ignore = "needs a Kubernetes API server (LEMON8S_KUBECONFIG)"]
+#[ignore = "needs a Kubernetes API server (L8S_KUBECONFIG)"]
 async fn control_sweeps_ended_sessions_on_its_rbac() {
     let cluster = Cluster::connect().await;
     let installed = cluster.apply(RBAC).await;
@@ -1122,7 +1122,7 @@ async fn control_sweeps_ended_sessions_on_its_rbac() {
 }
 
 #[tokio::test]
-#[ignore = "needs a Kubernetes API server (LEMON8S_KUBECONFIG)"]
+#[ignore = "needs a Kubernetes API server (L8S_KUBECONFIG)"]
 async fn control_runs_on_its_rbac_alone() {
     let cluster = Cluster::connect().await;
     let installed = cluster.apply(RBAC).await;
@@ -1215,7 +1215,7 @@ async fn control_runs_on_its_rbac_alone() {
 }
 
 #[tokio::test]
-#[ignore = "needs a Kubernetes API server (LEMON8S_KUBECONFIG)"]
+#[ignore = "needs a Kubernetes API server (L8S_KUBECONFIG)"]
 async fn only_operators_create_sessions_each_with_one_user_owner() {
     let cluster = Cluster::connect().await;
     let mut installed = cluster.apply(RBAC).await;
@@ -1236,7 +1236,7 @@ async fn only_operators_create_sessions_each_with_one_user_owner() {
         .create(
             &serde_json::from_value::<Role>(json!({
                 "metadata": {"name": "session-writer"},
-                "rules": [{"apiGroups": ["lemon8s.io"], "resources": ["sessions"], "verbs": ["create"]}],
+                "rules": [{"apiGroups": ["l8s.io"], "resources": ["sessions"], "verbs": ["create"]}],
             }))
             .unwrap(),
         )
@@ -1262,7 +1262,7 @@ async fn only_operators_create_sessions_each_with_one_user_owner() {
         let (code, message) = cluster.until_admission_refuses(refused, &bob).await;
         assert_eq!(code, 403, "{who}");
         assert!(
-            message.contains("only lemon8s:operators create sessions"),
+            message.contains("only l8s:operators create sessions"),
             "{who}: {message}"
         );
     }
@@ -1321,7 +1321,7 @@ async fn only_operators_create_sessions_each_with_one_user_owner() {
 }
 
 #[tokio::test]
-#[ignore = "needs a Kubernetes API server (LEMON8S_KUBECONFIG)"]
+#[ignore = "needs a Kubernetes API server (L8S_KUBECONFIG)"]
 async fn a_sessions_owner_never_changes_though_it_can_be_removed() {
     let cluster = Cluster::connect().await;
     cluster.until_collector_tracks_sessions().await;

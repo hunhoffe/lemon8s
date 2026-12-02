@@ -1,11 +1,11 @@
 name: Bug report
-description: Something in lemon8s doesn't work as its docs say.
+description: Something in Lemonnetes doesn't work as its docs say.
 labels: [bug]
 body:
   - type: markdown
     attributes:
       value: |
-        lemon8s is an experimental prototype, and only `main` is supported: fixes land there, and earlier commits aren't patched. Report a vulnerability privately, as [SECURITY.md](https://github.com/lemonade-sdk/lemon8s/blob/main/.github/SECURITY.md) describes, never here. Ask questions on [Lemonade's Discord](https://discord.gg/5xXzkMu8Zk).
+        Lemonnetes is an experimental prototype, and only `main` is supported: fixes land there, and earlier commits aren't patched. Report a vulnerability privately, as [SECURITY.md](https://github.com/lemonade-sdk/lemonnetes/blob/main/.github/SECURITY.md) describes, never here. Ask questions on [Lemonade's Discord](https://discord.gg/5xXzkMu8Zk).
   - type: textarea
     id: happened
     attributes:

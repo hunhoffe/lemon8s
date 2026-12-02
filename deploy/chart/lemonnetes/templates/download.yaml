@@ -1,6 +1,6 @@
 {{- if .Values.models }}
-{{- $files := include "lemon8s.files" . | fromJson }}
-{{- $devices := include "lemon8s.devices" . | fromJson }}
+{{- $files := include "l8s.files" . | fromJson }}
+{{- $devices := include "l8s.devices" . | fromJson }}
 {{- $limits := mergeOverwrite (deepCopy ((.Values.resources).limits | default dict)) $devices }}
 {{- $requests := (.Values.resources).requests | default dict }}
 {{- /* Each recipe and the backend a model sets in its recipeOptions, or none for the recipe's default. */}}
@@ -14,8 +14,8 @@ kind: ConfigMap
 metadata:
   name: {{ .Release.Name }}-download
   labels:
-    {{- include "lemon8s.downloadSelectorLabels" . | nindent 4 }}
-    {{- include "lemon8s.chartLabels" . | nindent 4 }}
+    {{- include "l8s.downloadSelectorLabels" . | nindent 4 }}
+    {{- include "l8s.chartLabels" . | nindent 4 }}
   annotations:
     helm.sh/hook: post-install,pre-upgrade,pre-rollback
     helm.sh/hook-weight: "-5"
@@ -28,8 +28,8 @@ kind: NetworkPolicy
 metadata:
   name: {{ .Release.Name }}-download
   labels:
-    {{- include "lemon8s.downloadSelectorLabels" . | nindent 4 }}
-    {{- include "lemon8s.chartLabels" . | nindent 4 }}
+    {{- include "l8s.downloadSelectorLabels" . | nindent 4 }}
+    {{- include "l8s.chartLabels" . | nindent 4 }}
   annotations:
     helm.sh/hook: post-install,pre-upgrade,pre-rollback
     helm.sh/hook-weight: "-5"
@@ -37,13 +37,13 @@ metadata:
 spec:
   podSelector:
     matchLabels:
-      {{- include "lemon8s.downloadSelectorLabels" . | nindent 6 }}
+      {{- include "l8s.downloadSelectorLabels" . | nindent 6 }}
   policyTypes:
     - Ingress
     - Egress
   # Cluster DNS, and HTTPS anywhere, where Hugging Face and GitHub serve models and engine builds.
   egress:
-    {{- include "lemon8s.clusterDNS" . | nindent 4 }}
+    {{- include "l8s.clusterDNS" . | nindent 4 }}
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0
@@ -58,8 +58,8 @@ kind: Job
 metadata:
   name: {{ .Release.Name }}-download
   labels:
-    {{- include "lemon8s.downloadSelectorLabels" . | nindent 4 }}
-    {{- include "lemon8s.chartLabels" . | nindent 4 }}
+    {{- include "l8s.downloadSelectorLabels" . | nindent 4 }}
+    {{- include "l8s.chartLabels" . | nindent 4 }}
   annotations:
     helm.sh/hook: post-install,pre-upgrade,pre-rollback
     helm.sh/hook-weight: "0"
@@ -76,17 +76,17 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "lemon8s.downloadSelectorLabels" . | nindent 8 }}
+        {{- include "l8s.downloadSelectorLabels" . | nindent 8 }}
     spec:
       restartPolicy: Never
       automountServiceAccountToken: false
       enableServiceLinks: false
       securityContext:
-        {{- include "lemon8s.podSecurityContext" . | nindent 8 }}
-        {{- with include "lemon8s.deviceGroups" . }}
+        {{- include "l8s.podSecurityContext" . | nindent 8 }}
+        {{- with include "l8s.deviceGroups" . }}
         {{- . | nindent 8 }}
         {{- end }}
-      {{- with include "lemon8s.placement" . }}
+      {{- with include "l8s.placement" . }}
       {{- . | nindent 6 }}
       {{- end }}
       containers:
@@ -97,7 +97,7 @@ spec:
             - -c
             - |
               set -eu
-              rm -f /var/lib/lemonade/lemon8s-download
+              rm -f /var/lib/lemonade/l8s-download
               {{- /* Settings saved through Lemonade's pod, which can write them, stay out of this Job, which reaches the internet. */}}
               config=$HOME/.config/lemonade/config.json
               [ ! -e "$config" ] || mv "$config" "$config.serving"
@@ -105,7 +105,7 @@ spec:
               trap 'exit 1' TERM INT
               lemond --host 127.0.0.1 --port 13305 --no-broadcast &
               curl -q -sf --retry 60 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:13305/live ||
-                { echo "lemon8s: Lemonade didn't start"; exit 1; }
+                { echo "l8s: Lemonade didn't start"; exit 1; }
               {{- /* Before the imports: importing an flm model runs FastFlowLM's own download, from its build. */}}
               for build in {{ $builds | uniq | sortAlpha | join " " }}; do
                 recipe=${build%%:*}
@@ -113,21 +113,21 @@ spec:
                 [ -n "$backend" ] || backend=$(curl -q -sf http://127.0.0.1:13305/api/v1/system-info |
                   RECIPE=$recipe perl -MJSON::PP -0777 -ne 'print decode_json($_)->{recipes}{$ENV{RECIPE}}{default_backend} // ""')
                 lemonade backends install "$recipe:$backend" || {
-                  echo "lemon8s: Lemonade didn't install $recipe's build ${backend:-for any of this pod's devices}"
+                  echo "l8s: Lemonade didn't install $recipe's build ${backend:-for any of this pod's devices}"
                   exit 1
                 }
               done
               {{- /* Only this Job can delete from the volume, so it deletes the models and engines it recorded at its last success that values no longer declare. */}}
               declared=$(cat /etc/lemonade/model-*.json /etc/lemonade/engine-*.json 2>/dev/null | sed -n 's/.*"model_name": "\(.*\)".*/\1/p')
-              [ ! -e /var/lib/lemonade/lemon8s/models ] || while read -r id; do
+              [ ! -e /var/lib/lemonade/l8s/models ] || while read -r id; do
                 printf '%s\n' "$declared" | grep -qxF "$id" || lemonade delete "$id" ||
-                  echo "lemon8s: $id stays on the volume, for the reason Lemonade gives above"
-              done < /var/lib/lemonade/lemon8s/models
+                  echo "l8s: $id stays on the volume, for the reason Lemonade gives above"
+              done < /var/lib/lemonade/l8s/models
               {{- /* Until this run succeeds, the record also names what it may register, so a later run can still delete those. */}}
-              mkdir -p /var/lib/lemonade/lemon8s
-              { [ ! -e /var/lib/lemonade/lemon8s/models ] || cat /var/lib/lemonade/lemon8s/models; printf '%s\n' "$declared"; } |
-                sort -u > /var/lib/lemonade/lemon8s/models.new
-              mv /var/lib/lemonade/lemon8s/models.new /var/lib/lemonade/lemon8s/models
+              mkdir -p /var/lib/lemonade/l8s
+              { [ ! -e /var/lib/lemonade/l8s/models ] || cat /var/lib/lemonade/l8s/models; printf '%s\n' "$declared"; } |
+                sort -u > /var/lib/lemonade/l8s/models.new
+              mv /var/lib/lemonade/l8s/models.new /var/lib/lemonade/l8s/models
               {{- /* Lemonade keeps a file any other model it knows uses, so a file that differs from its pin goes here instead, and the import downloads it again. */}}
               while read -r id role pins; do
                 listed=$(curl -q -sf "http://127.0.0.1:13305/v1/models/$id/files?include_paths=true" |
@@ -137,28 +137,28 @@ spec:
               done < /etc/lemonade/models.txt
               for model in /etc/lemonade/model-*.json; do
                 lemonade import "$model" || {
-                  echo "lemon8s: $(sed -n 's/.*"model_name": "\(.*\)".*/\1/p' "$model") didn't import, for the reason Lemonade gives above. Check its entry in models (see Declare models in the playbook)."
+                  echo "l8s: $(sed -n 's/.*"model_name": "\(.*\)".*/\1/p' "$model") didn't import, for the reason Lemonade gives above. Check its entry in models (see Declare models in the playbook)."
                   exit 1
                 }
               done
-              {{- include "lemon8s.checkPins" . | nindent 14 }}
+              {{- include "l8s.checkPins" . | nindent 14 }}
               for engine in /etc/lemonade/engine-*.json; do
                 [ -e "$engine" ] || continue
                 lemonade import "$engine" || {
-                  echo "lemon8s: engine $(sed -n 's/.*"model_name": "user\.\(.*\)".*/\1/p' "$engine") didn't import, for the reason Lemonade gives above. Check its entry in engines, and its model's in models."
+                  echo "l8s: engine $(sed -n 's/.*"model_name": "user\.\(.*\)".*/\1/p' "$engine") didn't import, for the reason Lemonade gives above. Check its entry in engines, and its model's in models."
                   exit 1
                 }
               done
-              printf '%s\n' "$declared" > /var/lib/lemonade/lemon8s/models.new
-              mv /var/lib/lemonade/lemon8s/models.new /var/lib/lemonade/lemon8s/models
-              echo {{ .Release.Revision }} > /var/lib/lemonade/lemon8s-download
+              printf '%s\n' "$declared" > /var/lib/lemonade/l8s/models.new
+              mv /var/lib/lemonade/l8s/models.new /var/lib/lemonade/l8s/models
+              echo {{ .Release.Revision }} > /var/lib/lemonade/l8s-download
           env:
             - name: HOME
               value: /var/lib/lemonade
             - name: LEMONADE_DEFAULTS_PATH
               value: /etc/lemonade/download.json
           securityContext:
-            {{- include "lemon8s.containerSecurityContext" . | nindent 12 }}
+            {{- include "l8s.containerSecurityContext" . | nindent 12 }}
           {{- if or $requests $limits }}
           resources:
             {{- with $requests }}
@@ -171,7 +171,7 @@ spec:
             {{- end }}
           {{- end }}
           volumeMounts:
-            {{- include "lemon8s.volumeMounts" . | nindent 12 }}
+            {{- include "l8s.volumeMounts" . | nindent 12 }}
       volumes:
         - name: data
           persistentVolumeClaim:

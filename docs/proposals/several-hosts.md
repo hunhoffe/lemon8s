@@ -18,15 +18,15 @@ Several hosts form one Kubernetes cluster behind one gateway. Each host joins an
 
 ### Labels only an admin can set
 
-Kubernetes' NodeRestriction admission stops a node from setting labels under `node-restriction.kubernetes.io/` on itself, so only an admin can. lemon8s keeps its placement facts there:
+Kubernetes' NodeRestriction admission stops a node from setting labels under `node-restriction.kubernetes.io/` on itself, so only an admin can. Lemonnetes keeps its placement facts there:
 
 | Label | Meaning |
 | --- | --- |
-| `node-restriction.kubernetes.io/lemon8s-admitted` | The host is admitted |
-| `node-restriction.kubernetes.io/lemon8s-tag-<tag>` | The host may serve `<tag>`; an engine needs every tag of its label |
-| `node-restriction.kubernetes.io/lemon8s-trust-group` | The host's trust group, the set of hosts that may serve the same tags |
-| `node-restriction.kubernetes.io/lemon8s-owner` | The workstation's owner, a User |
-| `node-restriction.kubernetes.io/lemon8s-always-on` | A server: may run agents, and may serve tagged work with no owner |
+| `node-restriction.kubernetes.io/l8s-admitted` | The host is admitted |
+| `node-restriction.kubernetes.io/l8s-tag-<tag>` | The host may serve `<tag>`; an engine needs every tag of its label |
+| `node-restriction.kubernetes.io/l8s-trust-group` | The host's trust group, the set of hosts that may serve the same tags |
+| `node-restriction.kubernetes.io/l8s-owner` | The workstation's owner, a User |
+| `node-restriction.kubernetes.io/l8s-always-on` | A server: may run agents, and may serve tagged work with no owner |
 
 ModelDeployments place engines with a `nodeSelector` over these labels only; a rule on the CRD requires every key to start with `node-restriction.kubernetes.io/`.
 
@@ -36,25 +36,25 @@ Each workstation has an owner label naming a User. An admission policy, with Use
 
 ### Joining
 
-- **`lemon8s node token`**, run by an admin from any computer with kubectl, creates a bootstrap token that expires in 30 minutes. Its output bundles the registry's CA.
-- **`lemon8s join`**, on the host:
+- **`l8s node token`**, run by an admin from any computer with kubectl, creates a bootstrap token that expires in 30 minutes. Its output bundles the registry's CA.
+- **`l8s join`**, on the host:
   1. reads the token from standard input or a file, never the command line;
   2. lists the privileged components that will run on the host, which make cluster admins root there, and names the escape risk: an escape from an engine or agent on the host could reach the owner's home directory, SSH keys, and VPN credentials. The owner accepts, or the join stops;
   3. writes the conformance facts (below) and sysctl drop-ins (`kernel.yama.ptrace_scope` of 1 or more, and KSM off), and refuses a clock offset over 1 s;
   4. writes containerd's registry configuration;
-  5. runs K3s's install script, pinned by SHA-256, at the cluster's exact version, with `--with-node-id` and the taint `lemon8s.io/unadmitted:NoSchedule`;
+  5. runs K3s's install script, pinned by SHA-256, at the cluster's exact version, with `--with-node-id` and the taint `l8s.io/unadmitted:NoSchedule`;
   6. deletes its token.
 
-An admission policy requires that taint on every new Node, so nothing lands on a host until an admin admits it. Another refuses pods created by nodes themselves (static pods) in every lemon8s namespace, with a test that fails when a lemon8s namespace is missing from the list; it isn't cluster-wide, which would refuse kubeadm's and RKE2's own control-plane static pods.
+An admission policy requires that taint on every new Node, so nothing lands on a host until an admin admits it. Another refuses pods created by nodes themselves (static pods) in every Lemonnetes namespace, with a test that fails when a Lemonnetes namespace is missing from the list; it isn't cluster-wide, which would refuse kubeadm's and RKE2's own control-plane static pods.
 
 ### Conformance
 
-Node Feature Discovery's built-in sources (kernel, kconfig, swap, SMT, RDT, and the OS release), plus a feature file the join writes (ptrace scope, KSM, time sync, and GPU memory), become labels, and NodeFeatureRules taint a host until it conforms. `k3s check-config` covers the kernel's configuration. Each kind of host has its own expected values. lemon8s writes no pass-or-fail code of its own.
+Node Feature Discovery's built-in sources (kernel, kconfig, swap, SMT, RDT, and the OS release), plus a feature file the join writes (ptrace scope, KSM, time sync, and GPU memory), become labels, and NodeFeatureRules taint a host until it conforms. `k3s check-config` covers the kernel's configuration. Each kind of host has its own expected values. Lemonnetes writes no pass-or-fail code of its own.
 
 ### Pausing and leaving
 
-- **Pause:** the owner says "not now". The host is cordoned and its engine pods drained, freeing GPU memory; if a node's own credential can't do that, the owner sets a `lemon8s.io/paused` label, and a privileged controller drains that host's engine pods. Engines' affinity requires the label absent, but that only keeps new engine pods off: Kubernetes doesn't evict running pods when a node label changes (`IgnoredDuringExecution`). `shutdownGracePeriod` stays at 5 s or less.
-- **`lemon8s leave`:** refuses while local volumes are bound; deletes its own Node with its own credential (an admission policy limits that right to the node's own object); runs K3s's uninstall script; wipes pod logs and containerd's state; and rotates its trust group's Lemonade key, since the departed host knew it. It reboots to clear GPU memory only once a test shows that a reboot clears it on a Strix Halo.
+- **Pause:** the owner says "not now". The host is cordoned and its engine pods drained, freeing GPU memory; if a node's own credential can't do that, the owner sets an `l8s.io/paused` label, and a privileged controller drains that host's engine pods. Engines' affinity requires the label absent, but that only keeps new engine pods off: Kubernetes doesn't evict running pods when a node label changes (`IgnoredDuringExecution`). `shutdownGracePeriod` stays at 5 s or less.
+- **`l8s leave`:** refuses while local volumes are bound; deletes its own Node with its own credential (an admission policy limits that right to the node's own object); runs K3s's uninstall script; wipes pod logs and containerd's state; and rotates its trust group's Lemonade key, since the departed host knew it. It reboots to clear GPU memory only once a test shows that a reboot clears it on a Strix Halo.
 
 ### Where everything runs
 

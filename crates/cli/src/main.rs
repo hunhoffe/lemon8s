@@ -1,4 +1,4 @@
-//! `lemon8s`, for operators in the `lemon8s:operators` group: issue and close people's keys under
+//! `l8s`, for operators in the `l8s:operators` group: issue and close people's keys under
 //! your own kubeconfig, and print the custom resource definitions.
 
 #![cfg_attr(
@@ -31,13 +31,13 @@ use kube::{Api, Client, Resource};
 const CLOCK_SKEW_MARGIN: SignedDuration = SignedDuration::from_mins(5);
 /// The gateway's setting for the longest a key works, which the chart sets from
 /// `sessions.maxLifetimeDays`.
-const MAX_DAYS: &str = "LEMON8S_MAX_SESSION_DAYS";
+const MAX_DAYS: &str = "L8S_MAX_SESSION_DAYS";
 
 #[derive(Parser)]
 #[command(
-    name = "lemon8s",
+    name = "l8s",
     version,
-    about = "Issue and close people's keys to a lemon8s install"
+    about = "Issue and close people's keys to a Lemonnetes install"
 )]
 struct Cli {
     /// The install's namespace; your kubeconfig's by default.
@@ -58,7 +58,7 @@ enum Command {
 
 #[derive(Subcommand)]
 enum SessionCommand {
-    /// Issue a key to a User, and print it once: lemon8s keeps only its SHA-256.
+    /// Issue a key to a User, and print it once: Lemonnetes keeps only its SHA-256.
     Create {
         /// The User's name.
         #[arg(long)]
@@ -114,13 +114,13 @@ async fn max_days(client: Client, namespace: &str) -> Result<i64, String> {
     let listed = gateways
         .list(
             &ListParams::default()
-                .labels("app.kubernetes.io/name=lemon8s,app.kubernetes.io/component=gateway"),
+                .labels("app.kubernetes.io/name=l8s,app.kubernetes.io/component=gateway"),
         )
         .await
         .map_err(|e| format!("finding the gateway in {namespace}: {e}"))?;
     let [gateway] = listed.items.as_slice() else {
         return Err(format!(
-            "{namespace} has {} lemon8s gateways, not one",
+            "{namespace} has {} Lemonnetes gateways, not one",
             listed.items.len()
         ));
     };
@@ -145,7 +145,7 @@ async fn main() -> ExitCode {
     match run(cli).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("lemon8s: {error}");
+            eprintln!("l8s: {error}");
             ExitCode::FAILURE
         }
     }

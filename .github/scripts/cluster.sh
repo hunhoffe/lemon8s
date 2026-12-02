@@ -27,7 +27,7 @@ case "$flavor" in
     fetch https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64 \
       aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d "$bin/kind"
     chmod +x "$bin/kind"
-    kind create cluster --name lemon8s --wait 5m --retain \
+    kind create cluster --name l8s --wait 5m --retain \
       --image kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0
     ;;
   k0s)

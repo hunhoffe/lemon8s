@@ -1,6 +1,6 @@
 # Host agents with Coder
 
-lemon8s can host each person's AI agent on the cluster, with the sandbox it works in, so the agent's calls to a model go only to your own engines. [Coder](https://coder.com), an open-source platform for development workspaces, runs the sandboxes: each person gets a workspace, a pod with [Claude Code](https://code.claude.com) and a home folder that stays across restarts, which they open in the browser or over SSH. Claude Code sends every request to the lemon8s gateway, with the person's own key, and the gateway sends it to the engine for that key's tags. The files are in [deploy/coder](../../deploy/coder).
+Lemonnetes can host each person's AI agent on the cluster, with the sandbox it works in, so the agent's calls to a model go only to your own engines. [Coder](https://coder.com), an open-source platform for development workspaces, runs the sandboxes: each person gets a workspace, a pod with [Claude Code](https://code.claude.com) and a home folder that stays across restarts, which they open in the browser or over SSH. Claude Code sends every request to the Lemonnetes gateway, with the person's own key, and the gateway sends it to the engine for that key's tags. The files are in [deploy/coder](../../deploy/coder).
 
 ## What it gives a team
 
@@ -8,7 +8,7 @@ lemon8s can host each person's AI agent on the cluster, with the sandbox it work
 flowchart LR
   person["A person, in the browser or with coder ssh"] --> coder["Coder"]
   coder -->|"starts and connects to"| workspace["Their workspace in the agents namespace: Claude Code, non-root, no Kubernetes token"]
-  workspace -->|"HTTPS, with their key"| gateway["lemon8s gateway"]
+  workspace -->|"HTTPS, with their key"| gateway["Lemonnetes gateway"]
   gateway --> lemonade["Lemonade and its engines"]
   workspace -.-x|"blocked"| other["The internet, Lemonade directly, other pods"]
 ```
@@ -24,22 +24,22 @@ The demo takes a host with one of the Kubernetes distributions the README lists,
 You need `kubectl`, [Helm](https://helm.sh/docs/intro/install/), [jq](https://jqlang.org/download/), `curl`, and `openssl`, and to build the images, Docker on Linux, or Rancher Desktop's `nerdctl` on Windows, where you run the script in Git Bash. On kind and minikube, their own CLI loads the images; on K3s, RKE2, kubeadm, and k0s, `sudo` does.
 
 ```bash
-git clone https://github.com/lemonade-sdk/lemonetes && cd lemonetes
+git clone https://github.com/lemonade-sdk/lemonnetes && cd lemonnetes
 deploy/coder/demo.sh --distribution k3s
 ```
 
-Give `--distribution` your distribution: `k3s`, `rke2`, `kubeadm`, `k0s`, `kind`, `minikube`, or `rancher-desktop`. `--release` names the lemon8s release the demo installs or adds its gateway and engine to, `lemonade` by default, and the script changes an existing release it didn't install only when you name it there. `--namespace` names that release's namespace, `lemonade` by default. The script keeps its files in `.demo`, the CLIs, the Coder password, and an operator's kubeconfig included, so only you should read them. It can run again after a failure, and continues from what's there. It:
+Give `--distribution` your distribution: `k3s`, `rke2`, `kubeadm`, `k0s`, `kind`, `minikube`, or `rancher-desktop`. `--release` names the Lemonnetes release the demo installs or adds its gateway and engine to, `lemonade` by default, and the script changes an existing release it didn't install only when you name it there. `--namespace` names that release's namespace, `lemonade` by default. The script keeps its files in `.demo`, the CLIs, the Coder password, and an operator's kubeconfig included, so only you should read them. It can run again after a failure, and continues from what's there. It:
 
-1. Builds the gateway's image, the `lemon8s` CLI, and the workspace's image, and loads the images into the cluster, since no one publishes them yet. Claude Code's license doesn't allow others to redistribute it, so lemon8s never publishes an image with it: the [Dockerfile](../../deploy/coder/claude-code/Dockerfile) downloads Claude Code from npm and checks its SHA-256 when you build.
-2. Installs lemon8s with its gateway, or adds the gateway to the README's install when you pass `--release lemonade`, with the model and engine in [demo.yaml](../../deploy/coder/demo.yaml): Qwen3-0.6B, small enough for any host's CPU, and an engine for keys with no tags. Without an install, it installs lemon8s on the CPU; for a GPU, install lemon8s as the README does first. It replaces the install's models and engines with the demo's, so run it on a test cluster, or before you declare your own.
+1. Builds the gateway's image, the `l8s` CLI, and the workspace's image, and loads the images into the cluster, since no one publishes them yet. Claude Code's license doesn't allow others to redistribute it, so Lemonnetes never publishes an image with it: the [Dockerfile](../../deploy/coder/claude-code/Dockerfile) downloads Claude Code from npm and checks its SHA-256 when you build.
+2. Installs Lemonnetes with its gateway, or adds the gateway to the README's install when you pass `--release lemonade`, with the model and engine in [demo.yaml](../../deploy/coder/demo.yaml): Qwen3-0.6B, small enough for any host's CPU, and an engine for keys with no tags. Without an install, it installs Lemonnetes on the CPU; for a GPU, install Lemonnetes as the README does first. It replaces the install's models and engines with the demo's, so run it on a test cluster, or before you declare your own.
 3. Installs PostgreSQL, the `agents` namespace with its NetworkPolicy, and Coder 2.40.0 from its own chart, checked by its SHA-256. [postgres.yaml](../../deploy/coder/postgres.yaml) is one PostgreSQL pod with a 1 GiB volume, for trying it out; for a team, use a managed database or one run by an operator such as [CloudNativePG](https://cloudnative-pg.io), with backups, and put its address in the `coder-db` Secret's `url`.
-4. Copies the gateway's certificate into the `agents` namespace, for workspaces to trust, and gives ana a lemon8s User.
+4. Copies the gateway's certificate into the `agents` namespace, for workspaces to trust, and gives ana a Lemonnetes User.
 5. Forwards Coder to a free port on 127.0.0.1 that `kubectl` picks and holds, where no other program can answer in Coder's place, downloads Coder's CLI from Coder through the Kubernetes API, makes ana Coder's first user, who administers it, issues ana's key straight into the Secret ana's workspaces read, named for ana's Coder user ID, and pushes the [template](../../deploy/coder/template/main.tf) with the gateway's address, the engine's model, and its context, `ctxSize`. Claude Code doesn't know a local model's context: without the template's `context_tokens`, it assumes 1,000,000 tokens.
 6. Creates ana's workspace, `demo`, asks Claude Code to reply "pong", and checks that the workspace reaches the gateway, but not the internet or Lemonade's pod.
 
 Then sign in to Coder's dashboard, at the address the script prints, as `ana@example.com`, with the password in `.demo/coder-password`, and open Claude Code in the `demo` workspace. The port-forward runs in the background until the host restarts or you end it. Each run of the script starts a new one, on a new port, and adds its process ID to `.demo/port-forward.pid`. To reach the dashboard from another computer, forward the port over SSH, as the playbook's [Reach it from another computer](lemonade-on-kubernetes.md#reach-it-from-another-computer) does. To serve it to a team, give Coder an HTTPS address of its own, as Coder's [Kubernetes guide](https://coder.com/docs/install/kubernetes) shows.
 
-Qwen3-0.6B answers, but it's too small for real work. On a host with a GPU, use Qwen3.6-35B-A3B: on a Strix Halo's GPU, it passed 15 of 15 small Claude Code tasks, as many as any of the five models measured ([findings](../findings.md#on-a-strix-halos-gpu-qwen36-35b-a3b-and-gpt-oss-120b-each-passed-15-of-15-claude-code-tasks-and-recalled-a-planted-code-after-compaction)). gpt-oss-120b also passed 15 of 15, but loaded, it left 3.0 GiB of the 62.5 GiB of GTT free for anything else on the host, so Qwen3.6-35B-A3B stays the recommendation. Install lemon8s on the GPU as the README does, then put these entries in place of `models` and `engines` in `demo.yaml`, and run the script again with `--release lemonade`, which downloads the model's 23.3 GB within its 30-minute timeout:
+Qwen3-0.6B answers, but it's too small for real work. On a host with a GPU, use Qwen3.6-35B-A3B: on a Strix Halo's GPU, it passed 15 of 15 small Claude Code tasks, as many as any of the five models measured ([findings](../findings.md#on-a-strix-halos-gpu-qwen36-35b-a3b-and-gpt-oss-120b-each-passed-15-of-15-claude-code-tasks-and-recalled-a-planted-code-after-compaction)). gpt-oss-120b also passed 15 of 15, but loaded, it left 3.0 GiB of the 62.5 GiB of GTT free for anything else on the host, so Qwen3.6-35B-A3B stays the recommendation. Install Lemonnetes on the GPU as the README does, then put these entries in place of `models` and `engines` in `demo.yaml`, and run the script again with `--release lemonade`, which downloads the model's 23.3 GB within its 30-minute timeout:
 
 ```yaml
 models:
@@ -74,12 +74,12 @@ export CODER_CONFIG_DIR=$PWD/.demo/coder-config CODER_USE_KEYRING=false PATH=$PW
 ```
 
 1. Add them to Coder, in the dashboard's **Admin settings**, **Users**, or with `coder users create --username lee --email lee@example.com`, which prints their password.
-2. Give them a lemon8s User, with the tags they're cleared for, as the playbook's [gateway steps](lemonade-on-kubernetes.md#give-each-person-a-key-through-the-gateway) do, then issue their key straight into the Secret their workspaces read, named for their Coder user ID, which stays theirs when usernames change:
+2. Give them a Lemonnetes User, with the tags they're cleared for, as the playbook's [gateway steps](lemonade-on-kubernetes.md#give-each-person-a-key-through-the-gateway) do, then issue their key straight into the Secret their workspaces read, named for their Coder user ID, which stays theirs when usernames change:
 
    ```bash
    id=$(coder users show lee -o json | jq -b -r .id)
-   KUBECONFIG=.demo/operator.json lemon8s -n lemonade session create --user lee --expires 30d |
-     kubectl -n agents create secret generic "lemon8s-key-$id" --from-file=key=/dev/stdin
+   KUBECONFIG=.demo/operator.json l8s -n lemonade session create --user lee --expires 30d |
+     kubectl -n agents create secret generic "l8s-key-$id" --from-file=key=/dev/stdin
    ```
 
    The key goes through a pipe, so it never shows in a process list as an argument would. On Windows, where kubectl can't open `/dev/stdin`, `demo.sh` shows a way that works everywhere.
@@ -91,11 +91,11 @@ A key lasts at most `sessions.maxLifetimeDays`, 30 days by default. To give them
 
 ```bash
 id=$(coder users show lee -o json | jq -b -r .id)
-kubectl -n agents get secret "lemon8s-key-$id" -o jsonpath='{.data.key}' | base64 -d | KUBECONFIG=.demo/operator.json lemon8s -n lemonade session close
-kubectl -n agents delete secret "lemon8s-key-$id"
+kubectl -n agents get secret "l8s-key-$id" -o jsonpath='{.data.key}' | base64 -d | KUBECONFIG=.demo/operator.json l8s -n lemonade session close
+kubectl -n agents delete secret "l8s-key-$id"
 ```
 
-When the gateway's certificate changes, as the playbook's gateway step 3 says, copy it into the `lemon8s-ca` ConfigMap again, as `demo.sh` does, and restart the workspaces.
+When the gateway's certificate changes, as the playbook's gateway step 3 says, copy it into the `l8s-ca` ConfigMap again, as `demo.sh` does, and restart the workspaces.
 
 ## Open Claude Code
 
@@ -107,7 +107,7 @@ When the gateway's certificate changes, as the playbook's gateway step 3 says, c
 
 ## Add another agent
 
-An agent is an image and the variables that point it at the gateway. Build its image as [deploy/coder/claude-code](../../deploy/coder/claude-code/Dockerfile) does, with a user whose uid is 1000 and whose home is `/home/coder`. An agent that speaks OpenAI's API takes the gateway's `/v1/chat/completions` or `/v1/responses` at `https://lemonade.lemonade.svc:13308/v1`, with the key from the same Secret, and the CA from `/etc/lemon8s/ca.crt` the way that agent takes one, for the gateway only. Then either:
+An agent is an image and the variables that point it at the gateway. Build its image as [deploy/coder/claude-code](../../deploy/coder/claude-code/Dockerfile) does, with a user whose uid is 1000 and whose home is `/home/coder`. An agent that speaks OpenAI's API takes the gateway's `/v1/chat/completions` or `/v1/responses` at `https://lemonade.lemonade.svc:13308/v1`, with the key from the same Secret, and the CA from `/etc/l8s/ca.crt` the way that agent takes one, for the gateway only. Then either:
 
 - **A template of its own:** copy [deploy/coder/template](../../deploy/coder/template) with the new image and variables, and push it under another name; each person picks one when they create a workspace.
 - **One image with both:** build an image with both agents, and add a `coder_app` for the new one to the template, beside Claude Code's.
@@ -127,15 +127,15 @@ Coder's registry modules that install an agent when the workspace starts need th
 
 ## Uninstall
 
-`helm -n coder uninstall coder`, then `kubectl delete namespace coder agents`, removes Coder, its database, and every workspace, with their volumes, keys, and CA. The keys still work at the gateway until you close them, or delete their Users. End the port-forwards to Coder, one per run of the script, whose process IDs are in `.demo/port-forward.pid`: an ID whose port-forward already ended may belong to another program by now, so check that it's `kubectl` first. Then remove `.demo`. The playbook's [Uninstall](lemonade-on-kubernetes.md#uninstall) removes lemon8s.
+`helm -n coder uninstall coder`, then `kubectl delete namespace coder agents`, removes Coder, its database, and every workspace, with their volumes, keys, and CA. The keys still work at the gateway until you close them, or delete their Users. End the port-forwards to Coder, one per run of the script, whose process IDs are in `.demo/port-forward.pid`: an ID whose port-forward already ended may belong to another program by now, so check that it's `kubectl` first. Then remove `.demo`. The playbook's [Uninstall](lemonade-on-kubernetes.md#uninstall) removes Lemonnetes.
 
 ## Troubleshooting
 
-**A workspace never connects.** `kubectl -n agents describe pod` shows why. `CreateContainerConfigError`, with `secret "lemon8s-key-<id>" not found` among its events, means the person whose Coder user ID that is has no key yet: issue one, as in [Give a person an agent](#give-a-person-an-agent). `ErrImagePull` or `ImagePullBackOff` means the image isn't on the node: run the demo's script again with your distribution. `FailedScheduling`, with `Insufficient cpu` or `Insufficient memory`, means the node has no room left for it: `kubectl describe node` shows what its pods request. `demo.sh` waits 5 minutes for the agent, then shows the pod.
+**A workspace never connects.** `kubectl -n agents describe pod` shows why. `CreateContainerConfigError`, with `secret "l8s-key-<id>" not found` among its events, means the person whose Coder user ID that is has no key yet: issue one, as in [Give a person an agent](#give-a-person-an-agent). `ErrImagePull` or `ImagePullBackOff` means the image isn't on the node: run the demo's script again with your distribution. `FailedScheduling`, with `Insufficient cpu` or `Insufficient memory`, means the node has no room left for it: `kubectl describe node` shows what its pods request. `demo.sh` waits 5 minutes for the agent, then shows the pod.
 
 **`demo.sh` stops.** The lines before it say which step failed: fix that, and run the script again, which continues from what's there.
 
-**Claude Code says "SSL certificate verification failed".** The `lemon8s-ca` ConfigMap is missing or holds an old certificate. Copy the certificate into it again, as `demo.sh` does, and restart the workspace.
+**Claude Code says "SSL certificate verification failed".** The `l8s-ca` ConfigMap is missing or holds an old certificate. Copy the certificate into it again, as `demo.sh` does, and restart the workspace.
 
 **Claude Code says "Not logged in · Please run /login".** The gateway refused the key, with a 401: it was closed or expired, or its User was deleted. Claude Code retries for about three minutes before it says so. Issue a new key into the person's Secret, as in [Give a person an agent](#give-a-person-an-agent), and restart their workspace.
 

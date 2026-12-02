@@ -51,7 +51,7 @@ async fn a_request_ends_once_and_only_its_end_is_audited() {
 
     let actions: Vec<String> = captured.audit()[after_cut..]
         .iter()
-        .map(|line| line["lemon8s.action"].as_str().unwrap().to_owned())
+        .map(|line| line["l8s.action"].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(
         actions,
@@ -74,11 +74,11 @@ async fn a_request_ends_once_and_only_its_end_is_audited() {
     let audit = captured.audit();
     let failed = audit.last().unwrap();
     for (field, value) in [
-        ("lemon8s.action", "request_failed"),
+        ("l8s.action", "request_failed"),
         ("user.id", bob.uid().unwrap().as_str()),
         ("gen_ai.conversation.id", "session-key-b"),
     ] {
         assert_eq!(failed[field], value, "{field} in {failed}");
     }
-    assert_eq!(failed["lemon8s.request"], bobs);
+    assert_eq!(failed["l8s.request"], bobs);
 }

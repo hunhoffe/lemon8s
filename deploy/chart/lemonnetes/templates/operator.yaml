@@ -1,5 +1,5 @@
 {{- if .Values.gateway.image }}
-# What `lemon8s session` needs: members of the lemon8s:operators group issue, list, and close
+# What `l8s session` needs: members of the l8s:operators group issue, list, and close
 # keys, within the maximum lifetime the gateway's Deployment sets. Bind your operators to the
 # group in your cluster's authentication.
 apiVersion: rbac.authorization.k8s.io/v1
@@ -7,12 +7,12 @@ kind: Role
 metadata:
   name: {{ .Release.Name }}-operator
   labels:
-    {{- include "lemon8s.gatewayLabels" . | nindent 4 }}
+    {{- include "l8s.gatewayLabels" . | nindent 4 }}
 rules:
-  - apiGroups: ["lemon8s.io"]
+  - apiGroups: ["l8s.io"]
     resources: ["sessions"]
     verbs: ["create", "delete", "get", "list"]
-  - apiGroups: ["lemon8s.io"]
+  - apiGroups: ["l8s.io"]
     resources: ["users"]
     verbs: ["get"]
   - apiGroups: ["apps"]
@@ -24,7 +24,7 @@ kind: RoleBinding
 metadata:
   name: {{ .Release.Name }}-operator
   labels:
-    {{- include "lemon8s.gatewayLabels" . | nindent 4 }}
+    {{- include "l8s.gatewayLabels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
@@ -32,5 +32,5 @@ roleRef:
 subjects:
   - apiGroup: rbac.authorization.k8s.io
     kind: Group
-    name: lemon8s:operators
+    name: l8s:operators
 {{- end }}

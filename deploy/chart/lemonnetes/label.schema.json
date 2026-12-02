@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "Lemon8s-Label",
-  "description": "The data label on every answer from lemon8s's gateway once it knows the key's session, refusals included, in its Lemon8s-Label header, shaped like the MCP _meta data-label convention. Answers to a missing or invalid key, and to paths the gateway doesn't serve, carry none. It ships with the chart, and version changes when its shape does.",
+  "title": "L8s-Label",
+  "description": "The data label on every answer from Lemonnetes's gateway once it knows the key's session, refusals included, in its L8s-Label header, shaped like the MCP _meta data-label convention. Answers to a missing or invalid key, and to paths the gateway doesn't serve, carry none. It ships with the chart, and version changes when its shape does.",
   "type": "object",
   "additionalProperties": false,
   "required": ["version", "confidentiality", "integrity"],

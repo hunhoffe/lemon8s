@@ -5,7 +5,7 @@ on:
     - cron: "43 4 * * 3"
   push:
     branches: [main]
-    paths: [deploy/chart/lemon8s/values.yaml]
+    paths: [deploy/chart/lemonnetes/values.yaml]
   workflow_dispatch:
 
 permissions: {}
@@ -29,7 +29,7 @@ jobs:
 
       - name: HIGH and CRITICAL vulnerabilities with a fix, by Trivy
         run: |
-          image=$(grep -oE '[a-z0-9][a-z0-9./_-]*:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}' deploy/chart/lemon8s/values.yaml) ||
+          image=$(grep -oE '[a-z0-9][a-z0-9./_-]*:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}' deploy/chart/lemonnetes/values.yaml) ||
             { echo "values.yaml pins no image by digest" >&2; exit 1; }
           # Never trivy-action, setup-trivy, or Trivy 0.69.4 to 0.69.6, which were compromised.
           docker run --rm -v "$RUNNER_TEMP:/out" \

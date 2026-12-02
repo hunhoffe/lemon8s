@@ -5,7 +5,7 @@
       "apiVersion": "admissionregistration.k8s.io/v1",
       "kind": "ValidatingAdmissionPolicy",
       "metadata": {
-        "name": "lemon8s-sessions"
+        "name": "l8s-sessions"
       },
       "spec": {
         "failurePolicy": "Fail",
@@ -13,7 +13,7 @@
           "resourceRules": [
             {
               "apiGroups": [
-                "lemon8s.io"
+                "l8s.io"
               ],
               "apiVersions": [
                 "*"
@@ -30,12 +30,12 @@
         },
         "validations": [
           {
-            "expression": "request.operation != 'CREATE' || 'lemon8s:operators' in request.userInfo.groups",
-            "message": "only lemon8s:operators create sessions",
+            "expression": "request.operation != 'CREATE' || 'l8s:operators' in request.userInfo.groups",
+            "message": "only l8s:operators create sessions",
             "reason": "Forbidden"
           },
           {
-            "expression": "request.operation != 'CREATE' || (has(object.metadata.ownerReferences) && size(object.metadata.ownerReferences) == 1 && object.metadata.ownerReferences[0].kind == 'User' && object.metadata.ownerReferences[0].apiVersion.startsWith('lemon8s.io/'))",
+            "expression": "request.operation != 'CREATE' || (has(object.metadata.ownerReferences) && size(object.metadata.ownerReferences) == 1 && object.metadata.ownerReferences[0].kind == 'User' && object.metadata.ownerReferences[0].apiVersion.startsWith('l8s.io/'))",
             "message": "a session has exactly one owner, its User",
             "reason": "Forbidden"
           },
@@ -51,7 +51,7 @@
       "apiVersion": "admissionregistration.k8s.io/v1",
       "kind": "ValidatingAdmissionPolicyBinding",
       "metadata": {
-        "name": "lemon8s-sessions-lemonade"
+        "name": "l8s-sessions-lemonade"
       },
       "spec": {
         "matchResources": {
@@ -61,7 +61,7 @@
             }
           }
         },
-        "policyName": "lemon8s-sessions",
+        "policyName": "l8s-sessions",
         "validationActions": [
           "Deny"
         ]

@@ -24,7 +24,7 @@ engines:
     ctxSize: 8192
 node: node-a
 gateway:
-  image: ghcr.io/example/lemon8s-gateway:dev
+  image: ghcr.io/example/l8s-gateway:dev
   resources:
     requests:
       cpu: 100m
@@ -34,7 +34,7 @@ gateway:
 tls:
   source: existing
   existingSecret: gateway-cert
-  dnsNames: [lemon8s.example.com]
+  dnsNames: [l8s.example.com]
   ipAddresses: [192.0.2.10]
 sessions:
   maxLifetimeDays: 7

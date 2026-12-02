@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     paths:
-      - deploy/chart/lemon8s/Chart.yaml
+      - deploy/chart/lemonnetes/Chart.yaml
   release:
     types: [published]
 
@@ -46,11 +46,11 @@ jobs:
       - name: Package the chart
         id: package
         run: |
-          version=$(sed -n 's/^version: //p' deploy/chart/lemon8s/Chart.yaml)
+          version=$(sed -n 's/^version: //p' deploy/chart/lemonnetes/Chart.yaml)
           # The commit's time, not the checkout's, so that a rebuild at the tag matches the draft's archive byte for byte.
           epoch=$(git log -1 --format=%ct)
-          SOURCE_DATE_EPOCH=$epoch helm package deploy/chart/lemon8s -d "$RUNNER_TEMP/chart"
-          helm show chart "$RUNNER_TEMP/chart/lemon8s-$version.tgz"
+          SOURCE_DATE_EPOCH=$epoch helm package deploy/chart/lemonnetes -d "$RUNNER_TEMP/chart"
+          helm show chart "$RUNNER_TEMP/chart/lemonnetes-$version.tgz"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "epoch=$epoch" >> "$GITHUB_OUTPUT"
 
@@ -62,7 +62,12 @@ jobs:
           VERSION: ${{ steps.package.outputs.version }}
         run: |
           git fetch --no-tags --depth=1 origin "$BEFORE"
-          previous=$(git show FETCH_HEAD:deploy/chart/lemon8s/Chart.yaml | sed -n 's/^version: //p')
+          chart=deploy/chart/lemonnetes/Chart.yaml
+          if ! git cat-file -e "FETCH_HEAD:$chart" 2>/dev/null; then
+            echo "::notice::This drafts nothing: the previous commit has no $chart."
+            exit 0
+          fi
+          previous=$(git show "FETCH_HEAD:$chart" | sed -n 's/^version: //p')
           if [[ $VERSION != "$previous" && $VERSION == *-alpha ]] &&
             ! git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null; then
             echo "draft=true" >> "$GITHUB_OUTPUT"
@@ -77,17 +82,17 @@ jobs:
         run: |
           cat > "$RUNNER_TEMP/chart/notes.md" <<EOF
           > [!WARNING]
-          > **Alpha.** lemon8s is an experimental prototype. Expect breaking changes, and don't rely on it.
+          > **Alpha.** Lemonnetes is an experimental prototype. Expect breaking changes, and don't rely on it.
 
-          Pull this release and [verify it](https://github.com/lemonade-sdk/lemon8s/blob/v$VERSION/.github/RELEASING.md#verify-a-release), with the [GitHub CLI](https://cli.github.com) signed in by \`gh auth login\`:
+          Pull this release and [verify it](https://github.com/lemonade-sdk/lemonnetes/blob/v$VERSION/.github/RELEASING.md#verify-a-release), with the [GitHub CLI](https://cli.github.com) signed in by \`gh auth login\`:
 
           \`\`\`bash
-          helm pull oci://ghcr.io/lemonade-sdk/charts/lemon8s --version $VERSION
-          gh attestation verify lemon8s-$VERSION.tgz --repo lemonade-sdk/lemon8s \\
-            --signer-workflow lemonade-sdk/lemon8s/.github/workflows/release.yml --source-ref refs/tags/v$VERSION
+          helm pull oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version $VERSION
+          gh attestation verify lemonnetes-$VERSION.tgz --repo lemonade-sdk/lemonnetes \\
+            --signer-workflow lemonade-sdk/lemonnetes/.github/workflows/release.yml --source-ref refs/tags/v$VERSION
           \`\`\`
 
-          Then install the file you verified with the README's [Try it](https://github.com/lemonade-sdk/lemon8s/blob/v$VERSION/README.md#try-it) steps, with \`lemon8s-$VERSION.tgz\` in place of \`oci://ghcr.io/lemonade-sdk/charts/lemon8s --version $VERSION\`.
+          Then install the file you verified with the README's [Try it](https://github.com/lemonade-sdk/lemonnetes/blob/v$VERSION/README.md#try-it) steps, with \`lemonnetes-$VERSION.tgz\` in place of \`oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version $VERSION\`.
           EOF
           cat "$RUNNER_TEMP/chart/notes.md" >> "$GITHUB_STEP_SUMMARY"
 
@@ -116,12 +121,12 @@ jobs:
           esac
           if ! gh release view "$TAG" --json isPrerelease,body,assets \
             --jq '.isPrerelease and (.body | startswith("> [!WARNING]")) and (.assets | length == 1)' | grep -qx true; then
-            echo "::error::$TAG must stay a pre-release with its alpha warning first and only lemon8s-$VERSION.tgz attached; fix the release, then re-run this job"
+            echo "::error::$TAG must stay a pre-release with its alpha warning first and only lemonnetes-$VERSION.tgz attached; fix the release, then re-run this job"
             exit 1
           fi
-          gh release download "$TAG" --pattern "lemon8s-$VERSION.tgz" --dir "$RUNNER_TEMP/released"
-          if ! cmp "$RUNNER_TEMP/released/lemon8s-$VERSION.tgz" "$RUNNER_TEMP/chart/lemon8s-$VERSION.tgz"; then
-            echo "::error::The release's lemon8s-$VERSION.tgz isn't the chart packaged from $TAG"
+          gh release download "$TAG" --pattern "lemonnetes-$VERSION.tgz" --dir "$RUNNER_TEMP/released"
+          if ! cmp "$RUNNER_TEMP/released/lemonnetes-$VERSION.tgz" "$RUNNER_TEMP/chart/lemonnetes-$VERSION.tgz"; then
+            echo "::error::The release's lemonnetes-$VERSION.tgz isn't the chart packaged from $TAG"
             exit 1
           fi
 
@@ -133,7 +138,7 @@ jobs:
   draft:
     name: Draft the release
     needs: package
-    if: github.event_name == 'push' && needs.package.outputs.draft == 'true' && github.repository == 'lemonade-sdk/lemon8s'
+    if: github.event_name == 'push' && needs.package.outputs.draft == 'true' && github.repository == 'lemonade-sdk/lemonnetes'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     concurrency:
@@ -157,14 +162,14 @@ jobs:
             exit 1
           fi
           previous=$(gh release list --exclude-drafts --limit 1 --json tagName --jq '.[].tagName')
-          gh release create "v$VERSION" "$RUNNER_TEMP/chart/lemon8s-$VERSION.tgz" --draft --prerelease \
-            --target "$GITHUB_SHA" --title "lemon8s $VERSION" --notes-file "$RUNNER_TEMP/chart/notes.md" \
+          gh release create "v$VERSION" "$RUNNER_TEMP/chart/lemonnetes-$VERSION.tgz" --draft --prerelease \
+            --target "$GITHUB_SHA" --title "Lemonnetes $VERSION" --notes-file "$RUNNER_TEMP/chart/notes.md" \
             --generate-notes ${previous:+--notes-start-tag "$previous"}
 
   publish:
     name: Push the chart to ghcr.io and attest it
     needs: package
-    if: github.event_name == 'release' && github.repository == 'lemonade-sdk/lemon8s'
+    if: github.event_name == 'release' && github.repository == 'lemonade-sdk/lemonnetes'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: release
@@ -187,7 +192,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.package.outputs.version }}
         run: |
-          chart=$RUNNER_TEMP/chart/lemon8s-$VERSION.tgz
+          chart=$RUNNER_TEMP/chart/lemonnetes-$VERSION.tgz
           # helm push records the archive's modification time, so a re-run pushes the same manifest.
           touch -d "@$EPOCH" "$chart"
           helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GH_TOKEN"
@@ -202,10 +207,10 @@ jobs:
       - name: Attest the chart's archive
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: ${{ runner.temp }}/chart/lemon8s-${{ needs.package.outputs.version }}.tgz
+          subject-path: ${{ runner.temp }}/chart/lemonnetes-${{ needs.package.outputs.version }}.tgz
 
       - name: Attest the chart on ghcr.io
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-name: ghcr.io/lemonade-sdk/charts/lemon8s
+          subject-name: ghcr.io/lemonade-sdk/charts/lemonnetes
           subject-digest: ${{ steps.push.outputs.digest }}

@@ -14,7 +14,7 @@ release:
   namespace: lemonade
 set:
   devices: null
-  gateway.image: lemon8s-gateway:test
+  gateway.image: l8s-gateway:test
   gateway.apiServer.cidrs: [192.0.2.1/32]
   gateway.apiServer.ports: [6443]
   node: node-a
@@ -91,7 +91,7 @@ tests:
             - from:
                 - podSelector:
                     matchLabels:
-                      app.kubernetes.io/name: lemon8s
+                      app.kubernetes.io/name: l8s
                       app.kubernetes.io/instance: lemonade
                       app.kubernetes.io/component: gateway
               ports:
@@ -103,16 +103,16 @@ tests:
     asserts:
       - contains:
           path: spec.template.spec.containers[0].env
-          content: {name: LEMON8S_MAX_SESSION_DAYS, value: "30"}
+          content: {name: L8S_MAX_SESSION_DAYS, value: "30"}
       - contains:
           path: spec.template.spec.containers[0].env
-          content: {name: LEMON8S_IDLE_TIMEOUT_SECONDS, value: "60"}
+          content: {name: L8S_IDLE_TIMEOUT_SECONDS, value: "60"}
       - contains:
           path: spec.template.spec.containers[0].env
-          content: {name: LEMON8S_CONNECTIONS_PER_SOURCE, value: "64"}
+          content: {name: L8S_CONNECTIONS_PER_SOURCE, value: "64"}
       - contains:
           path: spec.template.spec.containers[0].env
-          content: {name: LEMON8S_ENGINE_PARALLEL, value: "4"}
+          content: {name: L8S_ENGINE_PARALLEL, value: "4"}
 
   - it: admits other pods to the gateway's TLS port alone, and lets it reach only DNS, Lemonade, and the API server
     template: networkpolicy.yaml
@@ -166,12 +166,12 @@ tests:
             name: other-gateway
             namespace: lemonade
             labels:
-              app.kubernetes.io/name: lemon8s
+              app.kubernetes.io/name: l8s
               app.kubernetes.io/component: gateway
               app.kubernetes.io/instance: other
     asserts:
       - failedTemplate:
-          errorPattern: "lemonade already runs a lemon8s gateway, release other"
+          errorPattern: "lemonade already runs a Lemonnetes gateway, release other"
 
 
   - it: gives each engine exactly its tags, on the declared Node
@@ -550,7 +550,7 @@ tests:
       - failedTemplate:
           errorPattern: "engine other serves Missing, which models doesn't list"
 
-  - it: lets only lemon8s:operators create sessions, in this namespace
+  - it: lets only l8s:operators create sessions, in this namespace
     template: cluster.yaml
     asserts:
       - isKind:
@@ -562,10 +562,10 @@ tests:
         documentIndex: 4
       - matchRegex:
           path: spec.validations[0].expression
-          pattern: "'lemon8s:operators' in request.userInfo.groups"
+          pattern: "'l8s:operators' in request.userInfo.groups"
         documentIndex: 3
 
-  - it: lets namespace admins manage lemon8s's objects, as they do Kubernetes' own
+  - it: lets namespace admins manage Lemonnetes's objects, as they do Kubernetes' own
     template: cluster.yaml
     documentIndex: 2
     asserts:
@@ -574,7 +574,7 @@ tests:
           value: "true"
       - equal:
           path: rules[0].apiGroups
-          value: [lemon8s.io]
+          value: [l8s.io]
 
   - it: leaves the cluster-scoped objects to a cluster admin when told to
     template: cluster.yaml
@@ -584,17 +584,17 @@ tests:
       - hasDocuments:
           count: 0
 
-  - it: grants lemon8s:operators what lemon8s session needs
+  - it: grants l8s:operators what l8s session needs
     template: operator.yaml
     documentIndex: 0
     asserts:
       - equal:
           path: rules
           value:
-            - apiGroups: [lemon8s.io]
+            - apiGroups: [l8s.io]
               resources: [sessions]
               verbs: [create, delete, get, list]
-            - apiGroups: [lemon8s.io]
+            - apiGroups: [l8s.io]
               resources: [users]
               verbs: [get]
             - apiGroups: [apps]
@@ -617,7 +617,7 @@ tests:
           path: metadata.annotations["helm.sh/resource-policy"]
           value: keep
       - equal:
-          path: metadata.annotations["lemon8s.io/names"]
+          path: metadata.annotations["l8s.io/names"]
           value: b0aa735e8a616fda2a3ae480acf28935ac9f872bc110ce006aadcdbcf47190ad
 
   - it: keeps its self-signed certificate across upgrades while its names stay the same
@@ -637,8 +637,8 @@ tests:
             name: lemonade-gateway-tls
             namespace: lemonade
             annotations:
-              lemon8s.io/names: b0aa735e8a616fda2a3ae480acf28935ac9f872bc110ce006aadcdbcf47190ad
-              lemon8s.io/renew-after: "4102444800"
+              l8s.io/names: b0aa735e8a616fda2a3ae480acf28935ac9f872bc110ce006aadcdbcf47190ad
+              l8s.io/renew-after: "4102444800"
           data:
             tls.crt: a2VwdA==
             tls.key: a2VwdC1rZXk=
@@ -647,7 +647,7 @@ tests:
           metadata:
             name: lemonade
             namespace: lemonade
-            labels: {app.kubernetes.io/name: lemon8s, app.kubernetes.io/component: lemonade}
+            labels: {app.kubernetes.io/name: l8s, app.kubernetes.io/component: lemonade}
     asserts:
       - equal:
           path: data["tls.crt"]
@@ -656,7 +656,7 @@ tests:
           path: data["ca.crt"]
           value: a2VwdA==
       - equal:
-          path: metadata.annotations["lemon8s.io/renew-after"]
+          path: metadata.annotations["l8s.io/renew-after"]
           value: "4102444800"
 
   - it: makes a new self-signed certificate when its names change, or as it nears its end
@@ -676,8 +676,8 @@ tests:
             name: lemonade-gateway-tls
             namespace: lemonade
             annotations:
-              lemon8s.io/names: b0aa735e8a616fda2a3ae480acf28935ac9f872bc110ce006aadcdbcf47190ad
-              lemon8s.io/renew-after: "1"
+              l8s.io/names: b0aa735e8a616fda2a3ae480acf28935ac9f872bc110ce006aadcdbcf47190ad
+              l8s.io/renew-after: "1"
           data:
             tls.crt: a2VwdA==
             tls.key: a2VwdC1rZXk=
@@ -686,7 +686,7 @@ tests:
           metadata:
             name: lemonade
             namespace: lemonade
-            labels: {app.kubernetes.io/name: lemon8s, app.kubernetes.io/component: lemonade}
+            labels: {app.kubernetes.io/name: l8s, app.kubernetes.io/component: lemonade}
     set:
       tls.ipAddresses: [192.0.2.10]
     asserts:
@@ -721,13 +721,13 @@ tests:
       apiVersions:
         - cert-manager.io/v1
     set:
-      tls.dnsNames: [lemon8s.example.com]
+      tls.dnsNames: [l8s.example.com]
     asserts:
       - hasDocuments:
           count: 4
       - equal:
           path: spec.dnsNames
-          value: [lemonade, lemonade.lemonade, lemonade.lemonade.svc, localhost, lemon8s.example.com]
+          value: [lemonade, lemonade.lemonade, lemonade.lemonade.svc, localhost, l8s.example.com]
         documentIndex: 3
       - equal:
           path: spec.secretName
@@ -738,7 +738,7 @@ tests:
           value:
             critical: true
             permitted:
-              dnsDomains: [lemonade, lemonade.lemonade, lemonade.lemonade.svc, localhost, lemon8s.example.com]
+              dnsDomains: [lemonade, lemonade.lemonade, lemonade.lemonade.svc, localhost, l8s.example.com]
               ipRanges: [127.0.0.1/32]
         documentIndex: 1
 
@@ -790,7 +790,7 @@ tests:
           value: {cpu: "1", memory: 1Gi}
       - equal:
           path: spec.template.spec.priorityClassName
-          value: lemon8s-lemonade-lemonade-100000
+          value: l8s-lemonade-lemonade-100000
 
   - it: makes the PriorityClass the gateway and Lemonade share, which never preempts
     template: cluster.yaml
@@ -806,7 +806,7 @@ tests:
           value: Never
       - equal:
           path: metadata.name
-          value: lemon8s-lemonade-lemonade-100000
+          value: l8s-lemonade-lemonade-100000
 
   - it: names a changed priority's PriorityClass anew, since a PriorityClass's value can't change
     set:
@@ -814,7 +814,7 @@ tests:
     asserts:
       - equal:
           path: metadata.name
-          value: lemon8s-lemonade-lemonade-5000
+          value: l8s-lemonade-lemonade-5000
         template: cluster.yaml
         documentIndex: 5
       - equal:
@@ -824,6 +824,6 @@ tests:
         documentIndex: 5
       - equal:
           path: spec.template.spec.priorityClassName
-          value: lemon8s-lemonade-lemonade-5000
+          value: l8s-lemonade-lemonade-5000
         template: gateway.yaml
         documentIndex: 3

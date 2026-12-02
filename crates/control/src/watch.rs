@@ -29,7 +29,7 @@ use crate::control::{CONDITION_TYPES, Control, Stores};
 use crate::crd::{Model, ModelDeployment, Session, User};
 use crate::sync::Mutex;
 
-const FIELD_MANAGER: &str = "lemon8s-control";
+const FIELD_MANAGER: &str = "l8s-control";
 /// Every Service's `EndpointSlices`, whoever keeps them: kube-proxy routes over all of them.
 const SERVICE_SLICES: &str = "kubernetes.io/service-name";
 /// The first retry of a failed status write; each further failure doubles it, up to `MAX_RETRY`.
@@ -115,7 +115,7 @@ async fn mirror<K>(
                 Err(error) => {
                     tracing::event!(
                         tracing::Level::WARN,
-                        { lemon8s.kind = %K::kind(&()), error.r#type = watch_failure(error) },
+                        { l8s.kind = %K::kind(&()), error.r#type = watch_failure(error) },
                         "a watch failed"
                     );
                     break;
@@ -152,7 +152,7 @@ where
         };
         tracing::event!(
             tracing::Level::WARN,
-            { lemon8s.kind = %K::kind(&()), error.r#type = failure },
+            { l8s.kind = %K::kind(&()), error.r#type = failure },
             "the API server didn't answer"
         );
         control.failed(&K::kind(&()));
@@ -300,7 +300,7 @@ impl Control {
                     match result {
                         Err(controller::Error::QueueError(error)) => tracing::event!(
                             tracing::Level::WARN,
-                            { lemon8s.kind = "ModelDeployment", error.r#type = watch_failure(&error) },
+                            { l8s.kind = "ModelDeployment", error.r#type = watch_failure(&error) },
                             "a watch failed"
                         ),
                         Err(controller::Error::RunnerError(error)) => tracing::event!(
@@ -398,7 +398,7 @@ fn error_policy(
     };
     tracing::event!(
         tracing::Level::WARN,
-        { error.r#type = api_failure(error), k8s.object.uid = uid, lemon8s.failures = failures },
+        { error.r#type = api_failure(error), k8s.object.uid = uid, l8s.failures = failures },
         "writing a ModelDeployment's status failed"
     );
     let retry = FIRST_RETRY.saturating_mul(1 << failures.saturating_sub(1).min(16));
@@ -563,7 +563,7 @@ mod tests {
             kube::Error::Api(Box::new(Status {
                 code: 403,
                 reason: "Forbidden".to_owned(),
-                message: r#"users.lemon8s.io "alice" is forbidden: User "system:serviceaccount:lemonade:lemon8s-control" cannot list resource"#.to_owned(),
+                message: r#"users.l8s.io "alice" is forbidden: User "system:serviceaccount:lemonade:l8s-control" cannot list resource"#.to_owned(),
                 ..Status::default()
             }))
         };

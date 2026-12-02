@@ -4,7 +4,7 @@ Status: on the roadmap, as [cloud models for public data](../../ROADMAP.md#cloud
 
 ## The problem
 
-Some teams want models that lemon8s doesn't run:
+Some teams want models that Lemonnetes doesn't run:
 
 - a cloud model for public work, such as a frontier model for a hard question with no sensitive data in it;
 - an outside endpoint they already trust for some labels, such as a company-approved cloud tenant, another team's servers, or Lemonade running natively on a Windows host for a Windows-only recipe such as Ryzen AI LLM, since pods on Windows get no NPU.
@@ -32,7 +32,7 @@ The gateway calls providers itself, with hyper and rustls, starting with OpenAI'
 
 - it verifies the provider's certificate, against the system's roots or a CA bundle on the resource;
 - it rebuilds the body from the route's allowlist, with the model renamed and llama.cpp's fields left out;
-- it sends only `Authorization` (the provider's key), `Content-Type`, and `Accept`, plus `Host` and `Content-Length`, which HTTP requires. No client header, label header, lemon8s key, or person, Session, or request identifier leaves;
+- it sends only `Authorization` (the provider's key), `Content-Type`, and `Accept`, plus `Host` and `Content-Length`, which HTTP requires. No client header, label header, Lemonnetes key, or person, Session, or request identifier leaves;
 - on OpenAI models whose docs give `prompt_cache_key` separate cache accounting (GPT-5.6 and later, marked per model on the resource), it sends a per-Session key, an HMAC of the Session's ID, so cache hits stay within one Session. OpenAI documents separate keys as helping "prevent cache-hit probing across users"; whether that fully isolates hits isn't tested.
 
 A provider is a destination with its own admission, under the queue's caps per person. A failed connection, a 429, or a 503 holds it out for its `Retry-After`, or 10 seconds. While it's held out, its models get a 503 at once, and its waiting requests count against its own cap, never the queue's global bound, so an outage of the internet link removes only its models and local engines keep serving.
@@ -41,7 +41,7 @@ A provider is a destination with its own admission, under the queue's caps per p
 
 One Secret in the release's namespace holds the team's shared key for each provider, and optional personal keys that override it for one person. A missing personal key falls back to the shared key: the credential changes, never the destination. The gateway mounts the Secret read-only, without `subPath`, and rereads it, so adding a key causes no restart of the front door. Control decides on metadata only, and the gateway's ServiceAccount has no rights on Secrets.
 
-`lemon8s provider add` reads the key from standard input, writes the Secret, and creates the resource, with no option for tags. `lemon8s provider key set <provider> --user <person>` adds or replaces a personal key the same way. The operator sees each personal key, as with lemon8s's own keys until [keys are encrypted to each person](../../ROADMAP.md#keys-encrypted-to-each-person).
+`l8s provider add` reads the key from standard input, writes the Secret, and creates the resource, with no option for tags. `l8s provider key set <provider> --user <person>` adds or replaces a personal key the same way. The operator sees each personal key, as with Lemonnetes's own keys until [keys are encrypted to each person](../../ROADMAP.md#keys-encrypted-to-each-person).
 
 ### Only the gateway reaches providers
 
@@ -54,7 +54,7 @@ DNS lookups are a way out too, which [the DNS allowlist](dns-allowlist.md) close
 
 ### Lemonade's cloud recipe stays blocked
 
-The gateway routes none of Lemonade's `/v1/cloud/*` or `/v1/install`, engines have no egress, and Lemonade's configuration names no cloud providers. Lemonade's cloud recipe suits one Lemonade serving its own users: it calls providers from Lemonade's pod, keeps their keys in Lemonade's environment, passes session headers on as they arrive, and lists cloud models to every client. In lemon8s, Lemonade's pod has no egress and runs engines for several labels, so the gateway makes provider calls instead.
+The gateway routes none of Lemonade's `/v1/cloud/*` or `/v1/install`, engines have no egress, and Lemonade's configuration names no cloud providers. Lemonade's cloud recipe suits one Lemonade serving its own users: it calls providers from Lemonade's pod, keeps their keys in Lemonade's environment, passes session headers on as they arrive, and lists cloud models to every client. In Lemonnetes, Lemonade's pod has no egress and runs engines for several labels, so the gateway makes provider calls instead.
 
 ### Proved by a recorder
 
@@ -65,14 +65,14 @@ A recording proxy sits in front of an OpenAI-compatible stand-in, llama-server o
 [security.md](../security.md) states these once providers exist:
 
 - a provider sees every public conversation sent to it, and could alter its answers;
-- providers scope their prompt caches per organization, so lemon8s's users of one provider share its cache, which is accepted for public data;
+- providers scope their prompt caches per organization, so Lemonnetes's users of one provider share its cache, which is accepted for public data;
 - a person with a personal key can be linked at the provider, by their choice;
 - no egress rule stops a compromised gateway from sending to its own account at the same provider;
 - the client decides that a conversation is public, by its choice of key, so a wrong-key send on an opted-in key reaches a third party.
 
 ## Remote engines
 
-A `RemoteEngine` is its own kind, so a provider's manifest can never carry tags. An admin trusts each one for named labels. lemon8s can't check a remote engine's isolation, so its trust rests on the admin's setting, and its status shows `remote-unverified`. Each has:
+A `RemoteEngine` is its own kind, so a provider's manifest can never carry tags. An admin trusts each one for named labels. Lemonnetes can't check a remote engine's isolation, so its trust rests on the admin's setting, and its status shows `remote-unverified`. Each has:
 
 - a pinned certificate;
 - a readiness URL;

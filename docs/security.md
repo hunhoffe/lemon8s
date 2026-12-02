@@ -1,10 +1,10 @@
-# How lemon8s keeps data apart, and what it doesn't protect against
+# How Lemonnetes keeps data apart, and what it doesn't protect against
 
-This page states what lemon8s's first release protects, from whom, what it trusts, and what remains. It's written so a reviewer can check each claim. [design.md](design.md) explains how each piece works, [findings.md](findings.md) gives each measurement's full conditions, and [ROADMAP.md](../ROADMAP.md) has the entries that close the gaps listed here. To report a vulnerability, follow [SECURITY.md](../.github/SECURITY.md).
+This page states what Lemonnetes's first release protects, from whom, what it trusts, and what remains. It's written so a reviewer can check each claim. [design.md](design.md) explains how each piece works, [findings.md](findings.md) gives each measurement's full conditions, and [ROADMAP.md](../ROADMAP.md) has the entries that close the gaps listed here. To report a vulnerability, follow [SECURITY.md](../.github/SECURITY.md).
 
 **Status.** Nothing is released yet. Each mitigation is marked **on main** (built) or **planned** (part of the first release, not built yet). A **stated risk** is a gap the first release ships with, and a roadmap entry closes it; an **accepted** risk is one no release plans to close. Most measurements come from one Strix Halo (Ryzen AI Max+ 395, 128 GB), a few from a second one, and the rest from CI on the CPU; each number names its device, and [findings.md](findings.md) gives its conditions.
 
-**Words,** as [design.md](design.md) defines them: a **host** is a computer running lemon8s; a **workstation** is a host someone also uses day to day, its **owner**. A **label** is the set of data tags a conversation carries, such as `{finance}`, fixed by the person's key. A person's **clearance** is the set of tags they may use. An **engine** is one model loaded for one label, running as its own process inside Lemonade. A **Session** is the record of one key, and an **operator** is a person in the `lemon8s:operators` group, who issues keys. **Control** is the policy library inside the gateway that decides each request.
+**Words,** as [design.md](design.md) defines them: a **host** is a computer running Lemonnetes; a **workstation** is a host someone also uses day to day, its **owner**. A **label** is the set of data tags a conversation carries, such as `{finance}`, fixed by the person's key. A person's **clearance** is the set of tags they may use. An **engine** is one model loaded for one label, running as its own process inside Lemonade. A **Session** is the record of one key, and an **operator** is a person in the `l8s:operators` group, who issues keys. **Control** is the policy library inside the gateway that decides each request.
 
 ## In short
 
@@ -43,7 +43,7 @@ This page states what lemon8s's first release protects, from whom, what it trust
 
 These are assumptions, not defenses. If one fails, the consequence follows it.
 
-1. **Cluster admins, who are root on the host.** Root on the host reads etcd (every key's hash and every Secret), the CA, and the gateway's memory (every label's conversations in flight). So a workstation's owner is a cluster admin in effect, and a team that wants these assumptions to hold as written runs lemon8s on a server or on an admin's own workstation.
+1. **Cluster admins, who are root on the host.** Root on the host reads etcd (every key's hash and every Secret), the CA, and the gateway's memory (every label's conversations in flight). So a workstation's owner is a cluster admin in effect, and a team that wants these assumptions to hold as written runs Lemonnetes on a server or on an admin's own workstation.
 2. **Hardware and firmware.** On the Strix Halo, the iGPU's IOMMU runs in identity mode, so only the driver confines the GPU's access to memory.
 3. **Pods isolate against unknown kernel and runtime bugs.** An escape reaches the host, and with it everything in item 1.
 4. **The network plugin enforces NetworkPolicy.** Kubernetes always allows traffic between a pod and its own node, so processes on the host, including host-network pods, reach Lemonade's port whatever the policy says; Lemonade's key is then the only check.
@@ -51,10 +51,10 @@ These are assumptions, not defenses. If one fails, the consequence follows it.
 6. **Clients keep their keys secret, and verify the gateway's certificate by name.** A stolen key works from anywhere on the LAN until it's revoked or expires.
 7. **Models are public.** Private models aren't supported.
 8. **Labels served by one Lemonade pod trust each other against a compromised engine** (see [the threats](#threats)).
-9. **The client chooses the label.** A request's label is its key's; lemon8s doesn't inspect content, and an answer carries no label once a client has it.
-10. **Clients fetch nothing an answer names without the person's action.** lemon8s can't enforce this: a link or image URL in an answer, fetched automatically by a client, carries data to whoever runs that server (the EchoLeak pattern, CVE-2025-32711). Accepted.
+9. **The client chooses the label.** A request's label is its key's; Lemonnetes doesn't inspect content, and an answer carries no label once a client has it.
+10. **Clients fetch nothing an answer names without the person's action.** Lemonnetes can't enforce this: a link or image URL in an answer, fetched automatically by a client, carries data to whoever runs that server (the EchoLeak pattern, CVE-2025-32711). Accepted.
 
-**Out of scope:** physical, firmware, and hardware attacks; confidential computing and attestation of engines; a malicious cluster admin; people moving content between labels by hand; model behavior (jailbreaks and harmful or false output, since lemon8s filters no content); client devices, and code an agent asks its person to run outside every sandbox; and side channels beyond the prompt cache and GPU local memory, such as CPU cache, power, and contention between labels on one GPU.
+**Out of scope:** physical, firmware, and hardware attacks; confidential computing and attestation of engines; a malicious cluster admin; people moving content between labels by hand; model behavior (jailbreaks and harmful or false output, since Lemonnetes filters no content); client devices, and code an agent asks its person to run outside every sandbox; and side channels beyond the prompt cache and GPU local memory, such as CPU cache, power, and contention between labels on one GPU.
 
 ## Trust boundaries
 
@@ -88,7 +88,7 @@ flowchart LR
 | 5 | Processes sharing the GPU | GPU local memory cleared by each Vulkan engine (`radv_clear_lds=true`); no weights shared between engines | On main |
 | 6 | A workspace and everything else | Restricted Pod Security; default-deny, with egress only to the gateway, Coder's control plane, and cluster DNS; `hostUsers: false` where the distribution supports it | On main, except `hostUsers: false`, which is planned |
 | 7 | Coder's control plane and the workspaces | A ServiceAccount limited to the workspace namespace, which admits only restricted pods; Coder's own accounts or OIDC | On main |
-| 8 | Operators and the API server | RBAC; an admission policy that lets only `lemon8s:operators` create Sessions, each owned by one User; the person's clearance, checked by the CLI when it issues a key and by control at every decision | On main; the API server's audit log only where the cluster turns it on, which K3s doesn't by default |
+| 8 | Operators and the API server | RBAC; an admission policy that lets only `l8s:operators` create Sessions, each owned by one User; the person's clearance, checked by the CLI when it issues a key and by control at every decision | On main; the API server's audit log only where the cluster turns it on, which K3s doesn't by default |
 | 9 | The internet and Lemonade | Only the download Job has egress, and it ignores the settings Lemonade's pod saved; each file checked against its pin; Lemonade offline, with all egress denied, without its LAN beacon, and without the saved catalog URLs, telemetry, and cloud providers that offline mode doesn't cover; the volume read-only to it, apart from its settings and model definitions | On main |
 | 10 | Answers and the client | The label header; nothing else | On main |
 
@@ -121,10 +121,10 @@ Each row gives the first release's mitigation, what remains, and the roadmap ent
 | **Lemonade's key through monitoring** | The PodMonitor is off by default (on main) | With it on, Prometheus holds Lemonade's key, which can call Lemonade's API, and its NetworkPolicy opens Lemonade's whole port to Prometheus | — |
 | **Tampered models, engine builds, or images** | Images by digest; every model file pinned by SHA-256 and checked at every pod start; only the download Job reaches the internet (on main); releases attested, with SBOMs, Trivy scans, and zizmor (on main) | Lemonade's server image is unsigned, and Lemonade lists a SHA-256 for only a few engine builds, `llamacpp-hrx`'s among them, and none for llama.cpp's own builds, vLLM, FastFlowLM, or the ROCm runtime, so their pins rest on the first download. **Stated risk:** models on the `vllm` and `flm` recipes are approved by name, not by pinned files, so they load whatever files their source serves under that name at download time, and `flm` models' files stay writable by Lemonade's pod; `flm` isn't tested | — |
 | **The host's owner reading or altering what it serves** | None: if the host is a workstation, its owner is a cluster admin in effect | Accepted, as an assumption above | [Several hosts](proposals/several-hosts.md) serve a label only on workstations whose owners are cleared for it |
-| **Traffic metadata.** Published: Whisper Leak (arXiv 2511.03675) inferred chat topics from TLS record sizes and timing ([numbers](../ROADMAP.md#padding-for-streamed-answers)) | TLS (on main) | Sizes and timing of streamed answers; the leak on lemon8s's own streams isn't measured | [Padding for streamed answers](../ROADMAP.md#padding-for-streamed-answers) |
+| **Traffic metadata.** Published: Whisper Leak (arXiv 2511.03675) inferred chat topics from TLS record sizes and timing ([numbers](../ROADMAP.md#padding-for-streamed-answers)) | TLS (on main) | Sizes and timing of streamed answers; the leak on Lemonnetes's own streams isn't measured | [Padding for streamed answers](../ROADMAP.md#padding-for-streamed-answers) |
 | **Tampering with or denying the audit trail** | Content-free audit lines, shipped off the host by the cluster's log collector (on main) | Without an off-host collector, the host's root can alter the log. Whether every decision writes a line isn't checked. The API server's audit log records operators' changes only where the cluster turns it on, which K3s doesn't by default, and the playbooks don't | — |
 | **Shifting the host's clock** | None | **Stated risk:** a step forward expires every Session, and a step back revives expired ones that weren't yet swept | None designed |
-| **Unauthenticated clients reaching the host's other listeners** | Each listener's own authentication, such as Kubernetes' API server and kubelet | lemon8s adds no host firewall | — |
+| **Unauthenticated clients reaching the host's other listeners** | Each listener's own authentication, such as Kubernetes' API server and kubelet | Lemonnetes adds no host firewall | — |
 
 ## The first release's risks, at a glance
 

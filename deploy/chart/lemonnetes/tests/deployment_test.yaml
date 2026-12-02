@@ -315,14 +315,14 @@ tests:
       engines:
         - {name: finance, model: Qwen3-0.6B, tags: [finance], ctxSize: 8192}
         - {name: legal, model: Qwen3-0.6B, tags: [legal], ctxSize: 8192}
-      gateway.image: lemon8s-gateway:test
+      gateway.image: l8s-gateway:test
     asserts:
       - equal:
           path: spec.template.spec.containers[0].resources.requests.memory
           value: 2560Mi
       - equal:
           path: spec.template.spec.priorityClassName
-          value: lemon8s-lemonade-lemonade-100000
+          value: l8s-lemonade-lemonade-100000
 
   - it: requests no memory of its own without the gateway, as before it
     template: deployment.yaml
@@ -336,7 +336,7 @@ tests:
     template: deployment.yaml
     set:
       devices: null
-      gateway.image: lemon8s-gateway:test
+      gateway.image: l8s-gateway:test
       resources:
         limits:
           memory: 256Mi
@@ -351,7 +351,7 @@ tests:
     template: deployment.yaml
     set:
       devices: null
-      gateway.image: lemon8s-gateway:test
+      gateway.image: l8s-gateway:test
       resources:
         requests:
           memory: 3Gi
@@ -366,7 +366,7 @@ tests:
     template: deployment.yaml
     set:
       devices: null
-      gateway.image: lemon8s-gateway:test
+      gateway.image: l8s-gateway:test
       resources:
         requests:
           memory: 3Gi
@@ -399,7 +399,7 @@ tests:
     template: deployment.yaml
     set:
       devices: null
-      gateway.image: lemon8s-gateway:test
+      gateway.image: l8s-gateway:test
     asserts:
       - equal:
           path: spec.template.spec.containers[0].resources

@@ -9,12 +9,12 @@
 {{- range .Values.models }}
 {{- if hasKey $served .name }}
 ---
-apiVersion: lemon8s.io/v1alpha1
+apiVersion: l8s.io/v1alpha1
 kind: Model
 metadata:
-  name: {{ include "lemon8s.modelObject" (list $ .name) }}
+  name: {{ include "l8s.modelObject" (list $ .name) }}
   labels:
-    {{- include "lemon8s.labels" $ | nindent 4 }}
+    {{- include "l8s.labels" $ | nindent 4 }}
 spec:
   name: {{ .name | quote }}
   recipe: {{ .recipe }}
@@ -29,20 +29,20 @@ spec:
   {{- end }}
   checkpoints:
     {{- toYaml .checkpoints | nindent 4 }}
-  approvedFor: {{ include "lemon8s.approvedFor" (list $ .name) }}
+  approvedFor: {{ include "l8s.approvedFor" (list $ .name) }}
 {{- end }}
 {{- end }}
 {{- range .Values.engines }}
 ---
-apiVersion: lemon8s.io/v1alpha1
+apiVersion: l8s.io/v1alpha1
 kind: ModelDeployment
 metadata:
-  name: {{ include "lemon8s.deploymentObject" (list $ .) }}
+  name: {{ include "l8s.deploymentObject" (list $ .) }}
   labels:
-    {{- include "lemon8s.labels" $ | nindent 4 }}
+    {{- include "l8s.labels" $ | nindent 4 }}
 spec:
   node: {{ $.Values.node | quote }}
-  model: {{ include "lemon8s.modelObject" (list $ .model) }}
+  model: {{ include "l8s.modelObject" (list $ .model) }}
   trustedFor: {{ .tags | uniq | sortAlpha | toJson }}
   engineService:
     name: {{ $.Release.Name }}-lemonade

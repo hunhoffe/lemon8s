@@ -7,7 +7,7 @@ tests:
       - notExists:
           path: spec.storageClassName
 
-  - it: keeps the volume when lemon8s is uninstalled
+  - it: keeps the volume when Lemonnetes is uninstalled
     asserts:
       - equal:
           path: metadata.annotations["helm.sh/resource-policy"]

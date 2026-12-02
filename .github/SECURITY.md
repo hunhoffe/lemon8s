@@ -1,6 +1,6 @@
 # Security policy
 
-lemon8s aims to keep each conversation private to the people, agents, and hosts allowed to see it. Today it protects what the playbook's [How safe is it?](../docs/playbooks/lemonade-on-kubernetes.md#questions) describes, and any way around that is a vulnerability we want to hear about.
+Lemonnetes aims to keep each conversation private to the people, agents, and hosts allowed to see it. Today it protects what the playbook's [How safe is it?](../docs/playbooks/lemonade-on-kubernetes.md#questions) describes, and any way around that is a vulnerability we want to hear about.
 
 ## Report a vulnerability
 
@@ -20,9 +20,9 @@ We'll acknowledge your report as soon as we can and keep you updated while we fi
 
 ## Supported versions
 
-lemon8s is a prototype and has no releases yet. Only the `main` branch is supported: fixes land there, and earlier commits aren't patched.
+Lemonnetes is a prototype and has no releases yet. Only the `main` branch is supported: fixes land there, and earlier commits aren't patched.
 
 ## Out of scope
 
-- **Upstream components lemon8s uses unmodified**, such as K3s, llama.cpp, and Lemonade: report those to their projects. If lemon8s's configuration of a component is what makes it exploitable, report it here.
+- **Upstream components Lemonnetes uses unmodified**, such as K3s, llama.cpp, and Lemonade: report those to their projects. If Lemonnetes's configuration of a component is what makes it exploitable, report it here.
 - **AMD hardware, drivers, and firmware:** report through [AMD Product Security](https://www.amd.com/en/resources/product-security.html).

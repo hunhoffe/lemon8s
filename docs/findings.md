@@ -1,8 +1,8 @@
 # What we measured, and how far to trust it
 
-This page lists the findings that lemon8s's design rests on, grouped by the question each one answers. They come from our measurements, from an earlier private prototype of lemon8s, and from published studies of chat and agent workloads. Each finding gives its best evidence, the device and conditions that evidence was measured under, its limits, and a grade for how far to trust it.
+This page lists the findings that Lemonnetes's design rests on, grouped by the question each one answers. They come from our measurements, from an earlier private prototype of Lemonnetes, and from published studies of chat and agent workloads. Each finding gives its best evidence, the device and conditions that evidence was measured under, its limits, and a grade for how far to trust it.
 
-lemon8s targets Strix Halo hosts, hosts with discrete GPUs, hosts with NPUs, and CPU-only hosts. Most of our measurements come from one Strix Halo, so each finding names the device it was measured on, and [What we haven't measured](#what-we-havent-measured) lists the devices with few or no numbers.
+Lemonnetes targets Strix Halo hosts, hosts with discrete GPUs, hosts with NPUs, and CPU-only hosts. Most of our measurements come from one Strix Halo, so each finding names the device it was measured on, and [What we haven't measured](#what-we-havent-measured) lists the devices with few or no numbers.
 
 - [design.md](design.md) applies these findings, choice by choice.
 - [ROADMAP.md](../ROADMAP.md) covers what comes after the first release; measurements for roadmap items live with their proposals.
@@ -16,7 +16,7 @@ lemon8s targets Strix Halo hosts, hosts with discrete GPUs, hosts with NPUs, and
 5. [What does hosting an agent cost?](#5-what-does-hosting-an-agent-cost)
 6. [Does a workstation's owner notice?](#6-does-a-workstations-owner-notice)
 7. [What do real chat and agent workloads look like?](#7-what-do-real-chat-and-agent-workloads-look-like)
-8. [What does lemon8s add, or cost, compared with running Lemonade alone?](#8-what-does-lemon8s-add-or-cost-compared-with-running-lemonade-alone)
+8. [What does Lemonnetes add, or cost, compared with running Lemonade alone?](#8-what-does-lemonnetes-add-or-cost-compared-with-running-lemonade-alone)
 
 Then [What we haven't measured](#what-we-havent-measured).
 
@@ -26,10 +26,10 @@ Then [What we haven't measured](#what-we-havent-measured).
 
 - **Replicated:** randomized blocks of fresh engine starts, with 95% intervals.
 - **One session:** one lab session, one engine start per condition, and the conditions in a fixed order, with no measured run-to-run noise. Differences of a few percent between such numbers aren't resolved, and the same condition's time to first token differed by 7–10% between two sessions on the same day.
-- **Prototype:** an earlier private prototype of lemon8s, 2026-11-18 to 2026-11-20, mostly from single runs.
+- **Prototype:** an earlier private prototype of Lemonnetes, 2026-11-18 to 2026-11-20, mostly from single runs.
 - **Published:** someone else's numbers, under their conditions, named by source.
 - **Derived:** our arithmetic from measured numbers or a model's configuration, not a measurement.
-- **Design:** a property of how lemon8s is built, checked by tests, not measured.
+- **Design:** a property of how Lemonnetes is built, checked by tests, not measured.
 
 **Devices.** Each finding names one of these, or the published study's hardware:
 
@@ -47,7 +47,7 @@ Then [What we haven't measured](#what-we-havent-measured).
 
 **Statistics.** A number is a median, with its 10th to 90th percentile range or its min–max range in parentheses where given, and with n, the number of requests, runs, or blocks it summarizes. A range in square brackets after a ratio is a 95% interval. "(derived)" marks our arithmetic, with its inputs named.
 
-**Words.** As in [design.md](design.md): a **host** is a computer running lemon8s, a **label** is the set of data tags a conversation carries, and an **engine** is one model loaded for one label, running as its own process. A **workstation** is a host that someone also uses day to day, and that person is its **owner**; a **server** is a host nobody uses day to day. Also:
+**Words.** As in [design.md](design.md): a **host** is a computer running Lemonnetes, a **label** is the set of data tags a conversation carries, and an **engine** is one model loaded for one label, running as its own process. A **workstation** is a host that someone also uses day to day, and that person is its **owner**; a **server** is a host nobody uses day to day. Also:
 
 - **GTT** (graphics translation table) memory is system memory that an integrated GPU maps for its own use.
 - **Prefill** is the engine reading the prompt, and **decode** is the engine writing the answer, one token at a time.
@@ -479,7 +479,7 @@ On main, each label gets its own engines, and the prompt cache is shared only wi
 
 ## 5. What does hosting an agent cost?
 
-### Coder hosted Claude Code in a restricted container with no lemon8s code, and the shared prompt cache cut a repeated call's first token from 10.150 s to 0.041 s
+### Coder hosted Claude Code in a restricted container with no Lemonnetes code, and the shared prompt cache cut a repeated call's first token from 10.150 s to 0.041 s
 
 - **Device:** a second Strix Halo's CPU, shared with other users.
 - **Evidence:**
@@ -498,7 +498,7 @@ On main, each label gets its own engines, and the prompt cache is shared only wi
   - The workspace requested 250m of CPU and 512 MiB, with limits of 2 CPUs and 2 GiB.
   - NetworkPolicy let the workspace reach only cluster DNS, Coder, and Lemonade.
   - Lemonade 2026.48.3 ran llama-server b12233 on the CPU, with Qwen3-0.6B Q4_0 at a `ctx_size` of 32,768.
-  - Claude Code called Lemonade directly, since lemon8s's gateway didn't serve Anthropic's Messages API yet.
+  - Claude Code called Lemonade directly, since Lemonnetes's gateway didn't serve Anthropic's Messages API yet.
   - Each check ran once.
 - **Limits:**
   - The workspace's own memory, CPU use, and start time weren't measured.
@@ -668,13 +668,13 @@ On main, each label gets its own engines, and the prompt cache is shared only wi
 - **Limits:** no public trace comes from a self-hosted team of tens to hundreds of people, and none reports how many requests one person has in flight.
 - **Grade:** published (BurstGPT, InternalGPT, and Scout), plus our computation from BurstGPT's public data.
 
-## 8. What does lemon8s add, or cost, compared with running Lemonade alone?
+## 8. What does Lemonnetes add, or cost, compared with running Lemonade alone?
 
-### A key per person and an engine per label are what lemon8s adds, and they're properties of the design, not measurements
+### A key per person and an engine per label are what Lemonnetes adds, and they're properties of the design, not measurements
 
 - **Device:** any.
 - **What Lemonade alone offers:** one server, reached with no key or with one key that every client shares, and one engine per model that every client shares, with one prompt cache.
-- **What lemon8s adds:** a key per person, bound to one label; routing by the key's exact label to an engine for that label; refusal of the cache and slot controls a client could send; and revocation of a key's new requests.
+- **What Lemonnetes adds:** a key per person, bound to one label; routing by the key's exact label to an engine for that label; refusal of the cache and slot controls a client could send; and revocation of a key's new requests.
 - **How they're checked:** by tests, not measurements. Control's routing and revocation run under randomized concurrency tests in the repository's test suite. In the earlier prototype, a conversation with a forged routing header reached only the engine trusted for its label, 20 of 20.
 - **Why they're needed, and what they cost, are measured:** the prompt leak between people on a shared engine, a weight copy per label, and a share of the GPU per label (section 3); and Kubernetes' own memory (next finding).
 - **Grade:** design.
@@ -693,15 +693,15 @@ On main, each label gets its own engines, and the prompt cache is shared only wi
   - Coder's footprint, which the first release adds for hosted agents, isn't measured.
 - **Grade:** prototype.
 
-### On the GPU path, the gateway's added latency isn't measured yet; on the CPU, a standard proxy carrying lemon8s's checks added 3.1 to 3.5 ms to the first token
+### On the GPU path, the gateway's added latency isn't measured yet; on the CPU, a standard proxy carrying Lemonnetes's checks added 3.1 to 3.5 ms to the first token
 
 - **Device:** a Strix Halo's CPU.
 - **Evidence:**
-  - In the earlier prototype, Envoy 1.40.2 and agentgateway 1.7.0 each ran a 740-line Rust plugin carrying lemon8s's label routing, field checks, a two-band scheduler, and revocation.
+  - In the earlier prototype, Envoy 1.40.2 and agentgateway 1.7.0 each ran a 740-line Rust plugin carrying Lemonnetes's label routing, field checks, a two-band scheduler, and revocation.
   - Against calling the engine directly, Envoy added 3.1 ms to the first token at the median and 4.4 ms at the 95th percentile, 1.2 ms of it the plugin's two hooks over TLS. agentgateway added 3.5 ms at the median.
 - **Conditions:** 2026-11-20; two llama.cpp server containers (build 12464, `--parallel 2 --kv-unified --cache-ram 0`, 4 threads each) serving Qwen2.5-0.5B-Instruct Q4_K_M; 60 fresh connections per path, with the paths interleaved.
 - **Limits:**
-  - These are proxies with a plugin, not lemon8s's own gateway.
+  - These are proxies with a plugin, not Lemonnetes's own gateway.
   - CPU only, with a 0.5B model.
   - The gateway's added latency on a GPU engine, with the first release's gateway and real models, isn't measured yet.
 - **Grade:** prototype.

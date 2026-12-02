@@ -64,17 +64,17 @@ jobs:
 
       - name: Chart
         run: |
-          every=deploy/chart/lemon8s/tests/all-values.yaml
-          helm lint --strict deploy/chart/lemon8s --set "deviceGroups={992}"
-          helm lint --strict deploy/chart/lemon8s -f "$every"
+          every=deploy/chart/lemonnetes/tests/all-values.yaml
+          helm lint --strict deploy/chart/lemonnetes --set "deviceGroups={992}"
+          helm lint --strict deploy/chart/lemonnetes -f "$every"
           {
-            helm template lemonade deploy/chart/lemon8s --set "deviceGroups={992}"
+            helm template lemonade deploy/chart/lemonnetes --set "deviceGroups={992}"
             echo ---
-            helm template lemonade deploy/chart/lemon8s -f "$every" | tee "$RUNNER_TEMP/every.yaml"
+            helm template lemonade deploy/chart/lemonnetes -f "$every" | tee "$RUNNER_TEMP/every.yaml"
           } > "$RUNNER_TEMP/chart.yaml"
           # With apiKey.existingSecret set, as GitOps tools need it, a second render matches the first.
-          helm template lemonade deploy/chart/lemon8s -f "$every" | diff "$RUNNER_TEMP/every.yaml" -
-          # The PodMonitor's schema comes from the CRDs catalog, pinned to a commit. lemon8s's own kinds have
+          helm template lemonade deploy/chart/lemonnetes -f "$every" | diff "$RUNNER_TEMP/every.yaml" -
+          # The PodMonitor's schema comes from the CRDs catalog, pinned to a commit. Lemonnetes's own kinds have
           # none there; the API server validates them in the end-to-end jobs.
           crds='https://raw.githubusercontent.com/datreeio/CRDs-catalog/b50f3fbc45169a14b6d2d3f767b32fd96ef4a3fa/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
           for kubernetes in 1.35.0 1.36.0 "${K3S_VERSION%%+*}"; do
@@ -83,7 +83,7 @@ jobs:
               -skip Model,ModelDeployment - < "$RUNNER_TEMP/chart.yaml"
           done
           docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD/deploy/chart:/apps" \
-            docker.io/helmunittest/helm-unittest:4.3.0-1.2.1@sha256:28ea86c3e0b07f501f0c2e9c08b9f41e240f4a4b571cb5106b36cf0f0607e989 lemon8s
+            docker.io/helmunittest/helm-unittest:4.3.0-1.2.1@sha256:28ea86c3e0b07f501f0c2e9c08b9f41e240f4a4b571cb5106b36cf0f0607e989 lemonnetes
 
       - name: Workflows and scripts
         run: |
@@ -111,11 +111,11 @@ jobs:
       - name: Lint and render the chart with Helm 3
         run: |
           [ "$(helm version --template '{{.Version}}')" = v3.22.1 ]
-          every=deploy/chart/lemon8s/tests/all-values.yaml
-          helm lint --strict deploy/chart/lemon8s --set "deviceGroups={992}"
-          helm lint --strict deploy/chart/lemon8s -f "$every"
-          helm template lemonade deploy/chart/lemon8s --set "deviceGroups={992}" >/dev/null
-          helm template lemonade deploy/chart/lemon8s -f "$every" >/dev/null
+          every=deploy/chart/lemonnetes/tests/all-values.yaml
+          helm lint --strict deploy/chart/lemonnetes --set "deviceGroups={992}"
+          helm lint --strict deploy/chart/lemonnetes -f "$every"
+          helm template lemonade deploy/chart/lemonnetes --set "deviceGroups={992}" >/dev/null
+          helm template lemonade deploy/chart/lemonnetes -f "$every" >/dev/null
 
   rust:
     name: Rust
@@ -169,14 +169,14 @@ jobs:
           cargo test -p control --features shuttle --lib --locked
 
       - name: The chart's custom resource definitions are control's
-        run: cargo run -q --locked -p cli -- crds | diff - ../deploy/chart/lemon8s/crds/lemon8s.yaml
+        run: cargo run -q --locked -p cli -- crds | diff - ../deploy/chart/lemonnetes/crds/l8s.yaml
 
       - name: Kind
         timeout-minutes: 10
         run: bash ../.github/scripts/cluster.sh kind
 
       - name: Control against the API server
-        run: LEMON8S_KUBECONFIG=$KUBECONFIG cargo test --workspace --locked --test kube -- --ignored
+        run: L8S_KUBECONFIG=$KUBECONFIG cargo test --workspace --locked --test kube -- --ignored
 
       - name: Licenses, advisories, and sources
         run: cargo deny --log-level error check --show-stats
@@ -218,12 +218,12 @@ jobs:
 
       - name: The README installs the chart's version, an alpha no older than the latest release
         run: |
-          version=$(sed -n 's/^version: //p' deploy/chart/lemon8s/Chart.yaml)
-          if [[ $version == *-alpha* ]] && ! grep -qF -- "oci://ghcr.io/lemonade-sdk/charts/lemon8s --version $version " README.md; then
+          version=$(sed -n 's/^version: //p' deploy/chart/lemonnetes/Chart.yaml)
+          if [[ $version == *-alpha* ]] && ! grep -qF -- "oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version $version " README.md; then
             echo "::error::The README must install the released chart from ghcr.io with --version $version"
             exit 1
           fi
-          if grep -nF 'charts/lemon8s --version' README.md | grep -vF -- "--version $version "; then
+          if grep -nF 'charts/lemonnetes --version' README.md | grep -vF -- "--version $version "; then
             echo "::error::The README must install the released chart with --version $version, the version in Chart.yaml"
             exit 1
           fi
@@ -256,24 +256,33 @@ jobs:
         run: bash .github/scripts/cluster.sh k3s
 
       - name: Base chart
+        id: base
+        env:
+          CHART: deploy/chart/lemonnetes
         run: |
+          if ! git cat-file -e "HEAD^:$CHART" 2>/dev/null; then
+            echo "::notice::The previous commit has no chart at $CHART, so this job installs this commit's chart without an upgrade or a rollback."
+            exit 0
+          fi
           mkdir "$RUNNER_TEMP/base"
-          git archive HEAD^ deploy/chart/lemon8s | tar -x -C "$RUNNER_TEMP/base"
+          git archive HEAD^ "$CHART" | tar -x -C "$RUNNER_TEMP/base"
+          echo "chart=$RUNNER_TEMP/base/$CHART" >> "$GITHUB_OUTPUT"
 
       - name: Install the base chart, upgrade to this one, and run the end-to-end tests
         uses: ./.github/actions/e2e-cpu # zizmor: ignore[self-repository] actionlint 1.7.12 rejects $/
         timeout-minutes: 30
         with:
-          upgrade-from: ${{ runner.temp }}/base/deploy/chart/lemon8s
+          upgrade-from: ${{ steps.base.outputs.chart }}
           flavor: k3s
           # K3s's built-in ServiceLB serves the gateway at the host's address, as the README installs it.
           load-balancer: "true"
 
       - name: The agents playbook's demo, with CI's own workspace in place of Claude Code's
         timeout-minutes: 20
-        run: bash deploy/coder/demo.sh --distribution k3s --workspace tests/e2e/workspace --gateway-image lemon8s-gateway:ci --release lemonade
+        run: bash deploy/coder/demo.sh --distribution k3s --workspace tests/e2e/workspace --gateway-image l8s-gateway:ci --release lemonade
 
       - name: Roll back to the base chart
+        if: steps.base.outputs.chart
         run: |
           helm -n lemonade rollback lemonade 1
           kubectl -n lemonade rollout status deploy/lemonade --timeout=15m
@@ -282,13 +291,13 @@ jobs:
 
       - name: Upgrade again, then uninstall and install again, keeping the models' volume
         run: |
-          helm -n lemonade upgrade lemonade deploy/chart/lemon8s --reset-then-reuse-values
+          helm -n lemonade upgrade lemonade deploy/chart/lemonnetes --reset-then-reuse-values
           kubectl -n lemonade rollout status deploy/lemonade --timeout=15m
           helm -n lemonade uninstall lemonade --cascade foreground
           # The Deployment stays until its pods are gone; Helm's own --wait sometimes returns before then (helm/helm#32261).
           kubectl -n lemonade wait --for=delete deploy/lemonade --timeout=5m
           kubectl -n lemonade get pvc lemonade-models
-          helm install lemonade deploy/chart/lemon8s --namespace lemonade --set devices=null --set backend=cpu
+          helm install lemonade deploy/chart/lemonnetes --namespace lemonade --set devices=null --set backend=cpu
           kubectl -n lemonade rollout status deploy/lemonade --timeout=15m
           kubectl -n lemonade exec deploy/lemonade -- lemonade list --downloaded | grep -w "$MODEL"
 
@@ -308,8 +317,8 @@ jobs:
       - name: Build the gateway's image and the CLI for Windows, where the runner's Docker builds only Windows images
         run: |
           mkdir "$RUNNER_TEMP/windows"
-          docker build -t lemon8s-gateway:ci crates
-          docker save lemon8s-gateway:ci -o "$RUNNER_TEMP/windows/gateway.tar"
+          docker build -t l8s-gateway:ci crates
+          docker save l8s-gateway:ci -o "$RUNNER_TEMP/windows/gateway.tar"
           docker build --target cli-windows --output "type=local,dest=$RUNNER_TEMP/windows" crates
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -364,15 +373,15 @@ jobs:
         run: |
           nerdctl --namespace k8s.io load < "$RUNNER_TEMP/windows/gateway.tar"
           mkdir -p "$RUNNER_TEMP/bin"
-          cp "$RUNNER_TEMP/windows/lemon8s.exe" "$RUNNER_TEMP/bin/"
+          cp "$RUNNER_TEMP/windows/l8s.exe" "$RUNNER_TEMP/bin/"
 
-      - name: Install lemon8s and run the end-to-end tests
+      - name: Install Lemonnetes and run the end-to-end tests
         uses: ./.github/actions/e2e-cpu # zizmor: ignore[self-repository] actionlint 1.7.12 rejects $/
         timeout-minutes: 20
 
       - name: The agents playbook's demo, with CI's own workspace in place of Claude Code's
         timeout-minutes: 20
-        run: bash deploy/coder/demo.sh --distribution rancher-desktop --workspace tests/e2e/workspace --gateway-image lemon8s-gateway:ci --release lemonade
+        run: bash deploy/coder/demo.sh --distribution rancher-desktop --workspace tests/e2e/workspace --gateway-image l8s-gateway:ci --release lemonade
 
       - name: Cluster state
         if: ${{ !success() }}
@@ -429,7 +438,7 @@ jobs:
           issuer='{"apiVersion": "cert-manager.io/v1", "kind": "Issuer", "metadata": {"name": "probe", "namespace": "default"}, "spec": {"selfSigned": {}}}'
           until kubectl create --dry-run=server -f - <<< "$issuer" >/dev/null; do sleep 2; done
 
-      - name: Install lemon8s and run the end-to-end tests
+      - name: Install Lemonnetes and run the end-to-end tests
         uses: ./.github/actions/e2e-cpu # zizmor: ignore[self-repository] actionlint 1.7.12 rejects $/
         timeout-minutes: 30
         with:
@@ -445,9 +454,9 @@ jobs:
       - name: The agents playbook's demo, with CI's own workspace in place of Claude Code's
         timeout-minutes: 20
         env:
-          KIND_CLUSTER_NAME: lemon8s
+          KIND_CLUSTER_NAME: l8s
           K0S: docker exec -i k0s k0s
-        run: bash deploy/coder/demo.sh --distribution "$FLAVOR" --workspace tests/e2e/workspace --gateway-image lemon8s-gateway:ci --release lemonade
+        run: bash deploy/coder/demo.sh --distribution "$FLAVOR" --workspace tests/e2e/workspace --gateway-image l8s-gateway:ci --release lemonade
 
       - name: Cluster state
         if: ${{ !success() }}

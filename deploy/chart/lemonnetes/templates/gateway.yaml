@@ -1,8 +1,8 @@
 {{- if .Values.gateway.image }}
 {{- range (lookup "apps/v1" "Deployment" .Release.Namespace "").items | default list }}
 {{- $labels := .metadata.labels | default dict }}
-{{- if and (eq (get $labels "app.kubernetes.io/name") "lemon8s") (eq (get $labels "app.kubernetes.io/component") "gateway") (ne (get $labels "app.kubernetes.io/instance") $.Release.Name) }}
-{{- fail (printf "%s already runs a lemon8s gateway, release %s: control reads every engine in its namespace, so install one gateway per namespace" $.Release.Namespace (get $labels "app.kubernetes.io/instance")) }}
+{{- if and (eq (get $labels "app.kubernetes.io/name") "l8s") (eq (get $labels "app.kubernetes.io/component") "gateway") (ne (get $labels "app.kubernetes.io/instance") $.Release.Name) }}
+{{- fail (printf "%s already runs a Lemonnetes gateway, release %s: control reads every engine in its namespace, so install one gateway per namespace" $.Release.Namespace (get $labels "app.kubernetes.io/instance")) }}
 {{- end }}
 {{- end }}
 apiVersion: v1
@@ -10,7 +10,7 @@ kind: ServiceAccount
 metadata:
   name: {{ .Release.Name }}-gateway
   labels:
-    {{- include "lemon8s.gatewayLabels" . | nindent 4 }}
+    {{- include "l8s.gatewayLabels" . | nindent 4 }}
 ---
 # What control, inside the gateway, reads and writes in this namespace.
 apiVersion: rbac.authorization.k8s.io/v1
@@ -18,15 +18,15 @@ kind: Role
 metadata:
   name: {{ .Release.Name }}-gateway
   labels:
-    {{- include "lemon8s.gatewayLabels" . | nindent 4 }}
+    {{- include "l8s.gatewayLabels" . | nindent 4 }}
 rules:
-  - apiGroups: ["lemon8s.io"]
+  - apiGroups: ["l8s.io"]
     resources: ["users", "models", "modeldeployments"]
     verbs: ["list", "watch"]
-  - apiGroups: ["lemon8s.io"]
+  - apiGroups: ["l8s.io"]
     resources: ["sessions"]
     verbs: ["delete", "list", "watch"]
-  - apiGroups: ["lemon8s.io"]
+  - apiGroups: ["l8s.io"]
     resources: ["modeldeployments/status"]
     verbs: ["patch"]
   - apiGroups: ["discovery.k8s.io"]
@@ -38,7 +38,7 @@ kind: RoleBinding
 metadata:
   name: {{ .Release.Name }}-gateway
   labels:
-    {{- include "lemon8s.gatewayLabels" . | nindent 4 }}
+    {{- include "l8s.gatewayLabels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
@@ -53,7 +53,7 @@ kind: Deployment
 metadata:
   name: {{ .Release.Name }}-gateway
   labels:
-    {{- include "lemon8s.gatewayLabels" . | nindent 4 }}
+    {{- include "l8s.gatewayLabels" . | nindent 4 }}
 spec:
   # One replica: control in it writes the deployments' statuses, and ends sessions.
   replicas: 1
@@ -61,16 +61,16 @@ spec:
     type: Recreate
   selector:
     matchLabels:
-      {{- include "lemon8s.gatewaySelectorLabels" . | nindent 6 }}
+      {{- include "l8s.gatewaySelectorLabels" . | nindent 6 }}
   template:
     metadata:
       labels:
-        {{- include "lemon8s.gatewaySelectorLabels" . | nindent 8 }}
+        {{- include "l8s.gatewaySelectorLabels" . | nindent 8 }}
     spec:
       serviceAccountName: {{ .Release.Name }}-gateway
       enableServiceLinks: false
       {{- if .Values.priority }}
-      priorityClassName: {{ include "lemon8s.priorityClass" . }}
+      priorityClassName: {{ include "l8s.priorityClass" . }}
       {{- end }}
       securityContext:
         runAsNonRoot: true
@@ -82,13 +82,13 @@ spec:
         - name: gateway
           image: {{ .Values.gateway.image }}
           env:
-            - name: LEMON8S_MAX_SESSION_DAYS
+            - name: L8S_MAX_SESSION_DAYS
               value: {{ .Values.sessions.maxLifetimeDays | quote }}
-            - name: LEMON8S_IDLE_TIMEOUT_SECONDS
+            - name: L8S_IDLE_TIMEOUT_SECONDS
               value: {{ .Values.gateway.idleTimeoutSeconds | quote }}
-            - name: LEMON8S_CONNECTIONS_PER_SOURCE
+            - name: L8S_CONNECTIONS_PER_SOURCE
               value: {{ .Values.gateway.connectionsPerSource | quote }}
-            - name: LEMON8S_ENGINE_PARALLEL
+            - name: L8S_ENGINE_PARALLEL
               value: {{ .Values.engineParallel | quote }}
             - name: LEMONADE_API_KEY
               valueFrom:
@@ -115,17 +115,17 @@ spec:
             timeoutSeconds: 5
             failureThreshold: 6
           securityContext:
-            {{- include "lemon8s.containerSecurityContext" . | nindent 12 }}
+            {{- include "l8s.containerSecurityContext" . | nindent 12 }}
           {{- with .Values.gateway.resources }}
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
           volumeMounts:
             - name: tls
-              mountPath: /etc/lemon8s/tls
+              mountPath: /etc/l8s/tls
               readOnly: true
       volumes:
         - name: tls
           secret:
-            secretName: {{ include "lemon8s.tlsSecret" . }}
+            secretName: {{ include "l8s.tlsSecret" . }}
 {{- end }}

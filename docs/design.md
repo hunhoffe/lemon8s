@@ -1,6 +1,6 @@
-# How lemon8s works, and why
+# How Lemonnetes works, and why
 
-lemon8s runs [Lemonade](https://github.com/lemonade-sdk/lemonade), AMD's local LLM server, on Kubernetes for a team. A gateway gives each person a key of their own and keeps conversations with different kinds of data on separate engines, and [Coder](https://github.com/coder/coder), an existing Helm chart, hosts each person's agents beside the engines. This page describes the first release, layer by layer: what each piece does, why, the measurement behind the choice, and the alternatives that were checked and where they stopped.
+Lemonnetes runs [Lemonade](https://github.com/lemonade-sdk/lemonade), AMD's local LLM server, on Kubernetes for a team. A gateway gives each person a key of their own and keeps conversations with different kinds of data on separate engines, and [Coder](https://github.com/coder/coder), an existing Helm chart, hosts each person's agents beside the engines. This page describes the first release, layer by layer: what each piece does, why, the measurement behind the choice, and the alternatives that were checked and where they stopped.
 
 - [security.md](security.md) covers the threats and the risks that remain.
 - [findings.md](findings.md) gives every measurement with its full conditions and limits.
@@ -8,15 +8,15 @@ lemon8s runs [Lemonade](https://github.com/lemonade-sdk/lemonade), AMD's local L
 
 **Status.** Nothing is released yet. Each choice is marked **on main** (built), **planned** (part of the first release, not built yet), or **after the release** (breadth work that follows right after it).
 
-**Measurements.** lemon8s aims to run on any host Lemonade serves from. Most of its measurements so far come from one Strix Halo: a Ryzen AI Max+ 395 with 128 GB of unified memory and a Radeon 8060S integrated GPU (gfx1151). The Coder trial ran on a second Strix Halo's CPU, and CI runs on the CPU. Each number below names its device, and [findings.md](findings.md) gives its full conditions; numbers published by others name their source.
+**Measurements.** Lemonnetes aims to run on any host Lemonade serves from. Most of its measurements so far come from one Strix Halo: a Ryzen AI Max+ 395 with 128 GB of unified memory and a Radeon 8060S integrated GPU (gfx1151). The Coder trial ran on a second Strix Halo's CPU, and CI runs on the CPU. Each number below names its device, and [findings.md](findings.md) gives its full conditions; numbers published by others name their source.
 
-**Words.** A **host** is a computer running lemon8s. A **workstation** is a host someone also uses day to day, and that person is its **owner**; a **server** is a host nobody uses day to day. A **tag** names a kind of data, such as `finance` or `legal`, and a **label** is the set of tags a conversation carries: `{finance}`, `{finance, legal}`, or the empty label for public data. An **engine** is one model loaded for one label, running as its own process. A **client** is an app that calls the gateway. **Control** is the policy library inside the gateway that decides each request. A **Session** is the record of one key: its person, its label, and its expiry. An **operator** is a person in the `lemon8s:operators` Kubernetes group, who issues keys.
+**Words.** A **host** is a computer running Lemonnetes. A **workstation** is a host someone also uses day to day, and that person is its **owner**; a **server** is a host nobody uses day to day. A **tag** names a kind of data, such as `finance` or `legal`, and a **label** is the set of tags a conversation carries: `{finance}`, `{finance, legal}`, or the empty label for public data. An **engine** is one model loaded for one label, running as its own process. A **client** is an app that calls the gateway. **Control** is the policy library inside the gateway that decides each request. A **Session** is the record of one key: its person, its label, and its expiry. An **operator** is a person in the `l8s:operators` Kubernetes group, who issues keys.
 
 ## What the first release does
 
 With the first release, a team can:
 
-- install the chart on one host, on any Kubernetes distribution in lemon8s's CI, on Linux or Windows;
+- install the chart on one host, on any Kubernetes distribution in Lemonnetes's CI, on Linux or Windows;
 - serve models through Lemonade, with the recipes Lemonade serves on Linux from inside a pod ([which ones](#every-recipe-lemonade-serves-on-linux-on-main)), and a separate engine for each label;
 - give each person a key of their own at one label, which an operator can revoke;
 - reach it over HTTPS from any client that speaks OpenAI's chat completions or Responses API, or Anthropic's Messages API, such as curl, the OpenAI SDKs, Open WebUI, Goose, Continue's chat, and Claude Code;
@@ -27,7 +27,7 @@ Four rules shape the design:
 - **The key decides, not the request.** A key binds a person and a label, and the gateway routes by the key's label, never by a field the client sends.
 - **Labels stay apart.** A conversation reaches only an engine whose label is exactly its own, and engines of different labels share no process and no prompt cache.
 - **Agents reach models only through the gateway,** from hardened containers whose only routes out lead to the gateway, Coder, and cluster DNS.
-- **Existing components first.** Helm values and Kubernetes YAML around existing components, with lemon8s's own Rust only where nothing existing fits: the gateway, control, and the CLI.
+- **Existing components first.** Helm values and Kubernetes YAML around existing components, with Lemonnetes's own Rust only where nothing existing fits: the gateway, control, and the CLI.
 
 ```mermaid
 flowchart TB
@@ -49,7 +49,7 @@ flowchart TB
 
 ### The demo: Claude Code, hosted and answered by Lemonade (on main)
 
-A person opens their Coder workspace in a browser and runs `claude`. Claude Code runs in the workspace's container, and every model call goes to the gateway's `/v1/messages`, then through Lemonade's converter to a llama.cpp engine on the host's GPU. No cloud model is called, and the workspace reaches only the gateway, Coder, and cluster DNS. Anthropic doesn't support Claude Code against other models through a gateway, so the demo's checks are lemon8s's own. The [Host agents with Coder](playbooks/agents-with-coder.md) playbook sets it up with `deploy/coder/demo.sh`, from the files in `deploy/coder/`.
+A person opens their Coder workspace in a browser and runs `claude`. Claude Code runs in the workspace's container, and every model call goes to the gateway's `/v1/messages`, then through Lemonade's converter to a llama.cpp engine on the host's GPU. No cloud model is called, and the workspace reaches only the gateway, Coder, and cluster DNS. Anthropic doesn't support Claude Code against other models through a gateway, so the demo's checks are Lemonnetes's own. The [Host agents with Coder](playbooks/agents-with-coder.md) playbook sets it up with `deploy/coder/demo.sh`, from the files in `deploy/coder/`.
 
 A trial ran this path without the gateway, which didn't serve `/v1/messages` yet. On kind v0.33.0, on a second Strix Halo's CPU, shared with other users, it hosted Claude Code 2.1.334 in a Coder 2.40.0 workspace under restricted Pod Security, with egress only to cluster DNS, Coder, and Lemonade 2026.48.3 (llama-server b12233), serving Qwen3-0.6B Q4_0 at a `ctx_size` of 32,768. Each check ran once:
 
@@ -73,7 +73,7 @@ Every boundary between pods rests on NetworkPolicy: only the gateway reaches Lem
 
 ### Linux and Windows (on main)
 
-On Windows, Rancher Desktop runs K3s in WSL2, which gives pods no GPU or NPU, so engines run on the CPU. The `lemon8s` CLI builds for Windows, and the Windows CI job runs `lemon8s session create`.
+On Windows, Rancher Desktop runs K3s in WSL2, which gives pods no GPU or NPU, so engines run on the CPU. The `l8s` CLI builds for Windows, and the Windows CI job runs `l8s session create`.
 
 ### The hardware
 
@@ -83,7 +83,7 @@ GPU memory differs by device. A discrete GPU has its own VRAM. A Strix Halo's GP
 
 ## Serving
 
-Lemonade sits in front of every engine. lemon8s supports every engine and recipe Lemonade does, and the gateway and control carry no engine code, so a team gets new engines when Lemonade adds them. One Lemonade pod holds the GPU.
+Lemonade sits in front of every engine. Lemonnetes supports every engine and recipe Lemonade does, and the gateway and control carry no engine code, so a team gets new engines when Lemonade adds them. One Lemonade pod holds the GPU.
 
 ### An engine per label (on main)
 
@@ -132,7 +132,7 @@ ROCm engines are allowed, with a cost that [security.md](security.md) states: `r
 
 ### Every recipe Lemonade serves on Linux (on main)
 
-Lemonade serves models through recipes, such as `llamacpp`, `vllm`, and `flm` (FastFlowLM, on the NPU). lemon8s's models schema accepts every recipe Lemonade serves chat with on Linux from inside a pod: `llamacpp`, `llamacpp-hrx`, `vllm`, and `flm`. From Lemonade's source, read on 2026-12-01:
+Lemonade serves models through recipes, such as `llamacpp`, `vllm`, and `flm` (FastFlowLM, on the NPU). Lemonnetes's models schema accepts every recipe Lemonade serves chat with on Linux from inside a pod: `llamacpp`, `llamacpp-hrx`, `vllm`, and `flm`. From Lemonade's source, read on 2026-12-01:
 
 - **Checked before the first release:** `llamacpp`, in CI on the CPU and on a Strix Halo with Vulkan and ROCm; and `vllm` on ROCm, on a Strix Halo. On ROCm, both loaded, served, returned a streamed `/v1/messages` tool call, and reused a cached prefix in a restricted pod as the chart's uid 10001, with no devices beyond the GPU's and no added capabilities or shared memory ([findings](findings.md#on-a-strix-halo-llamacpp-and-vllm-on-rocm-ran-in-a-restricted-pod-and-a-rocm-process-left-all-of-its-gpu-local-memory-for-the-next-process-to-read)). vLLM needs a uid listed in the image's `/etc/passwd`, which the chart's 10001 is; as a uid missing from it, vLLM crashed at import.
 - **Accepted, and listed as untested until each passes the checks below, after the release:** `llamacpp-hrx`, and `flm`, which also needs the NPU device in the pod.
@@ -166,7 +166,7 @@ Every engine runs with `-fa on`, and mixture-of-experts models with `-b 2048 -ub
 
 ### Models pinned file by file (on main)
 
-Operators declare models in values, with the SHA-256 of every file. The download Job checks each file against its pin once it's downloaded, and Lemonade's pod checks them again every time it starts, before Lemonade does. Lemonade on its own checks a download against Hugging Face's listing at download time, by the SHA-256 in `lfs.oid` for files in LFS, otherwise by the Git blob hash ([its source](https://github.com/lemonade-sdk/lemonade/blob/v2026.48.3/src/cpp/server/model_registry.cpp#L379-L441)), not against a pin, and offers no fixed revision. Lemonade's server image is unsigned, and Lemonade lists a SHA-256 for only a few engine builds, `llamacpp-hrx`'s among them, and none for llama.cpp's own builds, vLLM, FastFlowLM, or the ROCm runtime, so lemon8s's pins on the image and those builds rest on what it first downloaded; [security.md](security.md) states it.
+Operators declare models in values, with the SHA-256 of every file. The download Job checks each file against its pin once it's downloaded, and Lemonade's pod checks them again every time it starts, before Lemonade does. Lemonade on its own checks a download against Hugging Face's listing at download time, by the SHA-256 in `lfs.oid` for files in LFS, otherwise by the Git blob hash ([its source](https://github.com/lemonade-sdk/lemonade/blob/v2026.48.3/src/cpp/server/model_registry.cpp#L379-L441)), not against a pin, and offers no fixed revision. Lemonade's server image is unsigned, and Lemonade lists a SHA-256 for only a few engine builds, `llamacpp-hrx`'s among them, and none for llama.cpp's own builds, vLLM, FastFlowLM, or the ROCm runtime, so Lemonnetes's pins on the image and those builds rest on what it first downloaded; [security.md](security.md) states it.
 
 ### Lemonade's keys, held by the gateway (on main)
 
@@ -180,7 +180,7 @@ Lemonade's pod holds every label's conversations in flight and runs engine build
 
 ## The gateway
 
-The gateway is lemon8s's own Rust program, and the only way in. It terminates TLS, checks each request's key, picks the engine by the key's label, checks the request's fields, and streams the answer back. Control runs in the same process: a library that reads people, keys, models, and engines from the Kubernetes API and decides each request. It sees metadata, never prompts. The gateway runs as one Deployment, with one replica and a `Recreate` rollout, so a restart is a short outage of the front door. Kubernetes restarts it when it stops answering its liveness probe, which it answers in plain HTTP on a port of its own that only its node reaches, so neither a stalled API server nor a TLS port whose every connection is taken restarts it.
+The gateway is Lemonnetes's own Rust program, and the only way in. It terminates TLS, checks each request's key, picks the engine by the key's label, checks the request's fields, and streams the answer back. Control runs in the same process: a library that reads people, keys, models, and engines from the Kubernetes API and decides each request. It sees metadata, never prompts. The gateway runs as one Deployment, with one replica and a `Recreate` rollout, so a restart is a short outage of the front door. Kubernetes restarts it when it stops answering its liveness probe, which it answers in plain HTTP on a port of its own that only its node reaches, so neither a stalled API server nor a TLS port whose every connection is taken restarts it.
 
 Control defines four custom resources:
 
@@ -191,11 +191,11 @@ Control defines four custom resources:
 
 The API server refuses any change to a ModelDeployment, and to a Model's source, checkpoints, or approvals, so no engine's label changes while it holds a prompt cache: a new label is a new engine.
 
-### A gateway of lemon8s's own (on main)
+### A gateway of Lemonnetes's own (on main)
 
-lemon8s's decisions read its own Users and Sessions, and no existing proxy made them without a plugin of lemon8s's own. Checked:
+Lemonnetes's decisions read its own Users and Sessions, and no existing proxy made them without a plugin of Lemonnetes's own. Checked:
 
-- **Envoy 1.40.2 and agentgateway 1.7.0** each needed a 740-line Rust plugin in front of control, and added 3.1 and 3.5 ms to the first token at p50 (on the Strix Halo's CPU, with Qwen2.5-0.5B, mostly single runs). The plugin, the queue, and the cuts would still be lemon8s's own, so a proxy would replace only the HTTP and TLS layer, which maintained Rust libraries (hyper, rustls, and tokio-rustls) already provide.
+- **Envoy 1.40.2 and agentgateway 1.7.0** each needed a 740-line Rust plugin in front of control, and added 3.1 and 3.5 ms to the first token at p50 (on the Strix Halo's CPU, with Qwen2.5-0.5B, mostly single runs). The plugin, the queue, and the cuts would still be Lemonnetes's own, so a proxy would replace only the HTTP and TLS layer, which maintained Rust libraries (hyper, rustls, and tokio-rustls) already provide.
 - **agentgateway** also documents that "a request that is already in flight when you delete a key can still complete". In the same tests it ended cut streams without an error event, and let the engine generate 1,500 tokens over 5 cut streams, against 31 through Envoy. Its default request log records the URL path, where a test canary appeared once.
 - **Envoy Gateway's** API-key filter keeps keys inline in its configuration, and it adds a controller and two sets of CRDs to every single-host install.
 - **The Gateway API Inference Extension and the llm-d router** don't wait for a slot among a subset of trusted engines; llm-d closed [issue 3077](https://github.com/llm-d/llm-d-router/issues/3077) by deprecating endpoint subsetting, which it plans to remove in v1.3 or later ([issue 4759](https://github.com/llm-d/llm-d-router/issues/4759)).
@@ -205,11 +205,11 @@ Planned before the first release: the gateway's own overhead, measured on the GP
 
 ### HTTPS, and what trusting its certificate means (on main)
 
-The gateway serves HTTPS on port 13308. What a client that trusts lemon8s's certificate also trusts depends on where the certificate comes from:
+The gateway serves HTTPS on port 13308. What a client that trusts Lemonnetes's certificate also trusts depends on where the certificate comes from:
 
 - **With cert-manager installed,** a CA of the install's own signs the gateway's certificate. The CA carries `nameConstraints` built from the certificate's names and addresses, so it can vouch only for those addresses and those names, subdomains included.
 - **Without cert-manager,** the chart makes a self-signed certificate, with no CA, and keeps it across upgrades, so trusting it trusts that one certificate.
-- **With `tls.existingSecret`,** the operator brings the certificate and its CA, and lemon8s doesn't constrain what that CA may vouch for.
+- **With `tls.existingSecret`,** the operator brings the certificate and its CA, and Lemonnetes doesn't constrain what that CA may vouch for.
 
 In every case, the client must still check that the certificate names the address it connects to.
 
@@ -219,7 +219,7 @@ The gateway's Service defaults to `LoadBalancer`, and the docs give a table of l
 
 ### A key per person (on main)
 
-A key is `l8s-` followed by 32 random bytes in hex. An operator runs `lemon8s session create` under their own Kubernetes credentials; it checks the label against the person's clearance, creates the Session, and prints the key once. lemon8s keeps only the key's SHA-256, as the Session's name. Clients send the key as `Authorization: Bearer` or `x-api-key`, on every route. Lifetimes are capped install-wide, at 30 days by default. An admission policy lets only the `lemon8s:operators` group create Sessions, so the API server's audit log names who issued each key.
+A key is `l8s-` followed by 32 random bytes in hex. An operator runs `l8s session create` under their own Kubernetes credentials; it checks the label against the person's clearance, creates the Session, and prints the key once. Lemonnetes keeps only the key's SHA-256, as the Session's name. Clients send the key as `Authorization: Bearer` or `x-api-key`, on every route. Lifetimes are capped install-wide, at 30 days by default. An admission policy lets only the `l8s:operators` group create Sessions, so the API server's audit log names who issued each key.
 
 ### Routing by the key's exact label (on main)
 
@@ -239,7 +239,7 @@ On every route, `/v1/messages` included, the gateway refuses the top-level field
 
 ### The label on answers to a valid key (on main)
 
-Once the gateway knows a request's Session, its answer carries a `Lemon8s-Label` header, refusals included, such as `{"version":1,"confidentiality":["finance"],"integrity":"untrusted"}`, valid against a JSON Schema that ships with the chart. `confidentiality` lists the tags of data the answer holds, so an agent harness can track where data flows; `integrity` is always `untrusted`, because a model's output can be steered by its input. No versioned standard for such labels exists yet: the label convention for MCP's `_meta` field shipped behind flags, and Microsoft's FIDES reads principals, not tags. So the header is lemon8s's own versioned schema, shaped like the MCP convention. Answers given before the gateway knows the Session carry none: the readiness check, routes and methods it doesn't serve, and missing or invalid keys.
+Once the gateway knows a request's Session, its answer carries an `L8s-Label` header, refusals included, such as `{"version":1,"confidentiality":["finance"],"integrity":"untrusted"}`, valid against a JSON Schema that ships with the chart. `confidentiality` lists the tags of data the answer holds, so an agent harness can track where data flows; `integrity` is always `untrusted`, because a model's output can be steered by its input. No versioned standard for such labels exists yet: the label convention for MCP's `_meta` field shipped behind flags, and Microsoft's FIDES reads principals, not tags. So the header is Lemonnetes's own versioned schema, shaped like the MCP convention. Answers given before the gateway knows the Session carry none: the readiness check, routes and methods it doesn't serve, and missing or invalid keys.
 
 ### Bounds before and after the key (on main)
 
@@ -255,11 +255,11 @@ An answer already streaming runs to its end, bounded by its `max_tokens` over th
 
 ### Audit (on main)
 
-The gateway writes one content-free JSON line per decision to stdout, with OpenTelemetry's field names where they exist. The cluster's log collector ships them off the host. lemon8s keeps no log of its own.
+The gateway writes one content-free JSON line per decision to stdout, with OpenTelemetry's field names where they exist. The cluster's log collector ships them off the host. Lemonnetes keeps no log of its own.
 
 ## Hosted agents
 
-An agent is a program that calls a model in a loop and acts with tools: it edits files, runs commands, and calls the model again with the results. lemon8s hosts the agent and its sandbox through Coder, an existing Helm chart. Each person gets a workspace: a pod built from a Terraform template, reached from a browser. A workspace runs whatever agent its image carries. Claude Code is the documented example, tested by hand, and agents that speak chat completions, such as Goose and OpenHands' CLI, don't need `/v1/messages`. The [Host agents with Coder](playbooks/agents-with-coder.md) playbook installs it, from the values, template, and policies in `deploy/coder/`.
+An agent is a program that calls a model in a loop and acts with tools: it edits files, runs commands, and calls the model again with the results. Lemonnetes hosts the agent and its sandbox through Coder, an existing Helm chart. Each person gets a workspace: a pod built from a Terraform template, reached from a browser. A workspace runs whatever agent its image carries. Claude Code is the documented example, tested by hand, and agents that speak chat completions, such as Goose and OpenHands' CLI, don't need `/v1/messages`. The [Host agents with Coder](playbooks/agents-with-coder.md) playbook installs it, from the values, template, and policies in `deploy/coder/`.
 
 ```mermaid
 flowchart LR
@@ -275,21 +275,21 @@ flowchart LR
 
 ### Coder hosts the agents (on main)
 
-Coder 2.40.0, from its own chart `coder-v2/coder`, hosts arbitrary agents through templates, and the trial hosted Claude Code with no lemon8s code: a template of 160 lines and 100 lines of namespace, RBAC, and NetworkPolicy YAML. CI runs the demo's script, `deploy/coder/demo.sh`, on every distribution and on Windows: a check workspace from the same template sends a streamed `/v1/messages` request with one tool through the gateway, using the person's key, and the script checks that the workspace reaches the gateway but not the internet or Lemonade's pod. CI doesn't build or run Claude Code itself. Coder is actively maintained: its last five releases, from 2026-11-24 to 2026-12-01, were on five release lines, and it publishes security advisories.
+Coder 2.40.0, from its own chart `coder-v2/coder`, hosts arbitrary agents through templates, and the trial hosted Claude Code with no Lemonnetes code: a template of 160 lines and 100 lines of namespace, RBAC, and NetworkPolicy YAML. CI runs the demo's script, `deploy/coder/demo.sh`, on every distribution and on Windows: a check workspace from the same template sends a streamed `/v1/messages` request with one tool through the gateway, using the person's key, and the script checks that the workspace reaches the gateway but not the internet or Lemonade's pod. CI doesn't build or run Claude Code itself. Coder is actively maintained: its last five releases, from 2026-11-24 to 2026-12-01, were on five release lines, and it publishes security advisories.
 
 Checked:
 
-- **Zero to JupyterHub** gives each person a browser terminal with no PostgreSQL, and others have run Claude Code in it against their own base URL. Its user pods need three added settings to meet restricted Pod Security (`runAsNonRoot`, dropped capabilities, and a seccomp profile), and it isn't trialed with lemon8s yet.
-- **code-server** serves one person per install, so each person would be a Helm release that lemon8s manages.
-- **kubernetes-sigs/agent-sandbox** runs any image as a sandbox, and leaves the way a person reaches the agent, a terminal or a web page, to the platform built on it, which lemon8s would then write.
+- **Zero to JupyterHub** gives each person a browser terminal with no PostgreSQL, and others have run Claude Code in it against their own base URL. Its user pods need three added settings to meet restricted Pod Security (`runAsNonRoot`, dropped capabilities, and a seccomp profile), and it isn't trialed with Lemonnetes yet.
+- **code-server** serves one person per install, so each person would be a Helm release that Lemonnetes manages.
+- **kubernetes-sigs/agent-sandbox** runs any image as a sandbox, and leaves the way a person reaches the agent, a terminal or a web page, to the platform built on it, which Lemonnetes would then write.
 - **OpenHands, kagent, and Mastra** each center on their own agent framework.
 - **PrimusClaw** runs agent CLIs in a sandbox for each session, and by design puts the caller's model key in every sandbox, and in ordinary sessions their stored GitHub, Hugging Face, and W&B tokens too. Its sandboxes run under runc by default, its optional egress proxy needs `NET_ADMIN` and `NET_RAW`, which only privileged Pod Security admits, and its chart's defaults request 13.2 CPUs and 33 GiB before any sandbox (read at claw-v0.6.6). **IronClaw** runs as a single process with its tools sandboxed in WebAssembly, and has no Kubernetes packaging.
 
-Coder's core is AGPL-3.0, and Coder needs PostgreSQL 11 or newer and ships none. So lemon8s doesn't make Coder's chart a dependency, which `helm package` would bundle into lemon8s's chart. Operators install Coder from Coder's own chart, with a values file lemon8s ships and tests. Coder's free tier caps "Active Coder Agents" at 5, which, by Coder's docs, counts Coder's own agent product, not agents run in workspace templates; Coder hasn't confirmed that in writing. The release's licensing check covers both.
+Coder's core is AGPL-3.0, and Coder needs PostgreSQL 11 or newer and ships none. So Lemonnetes doesn't make Coder's chart a dependency, which `helm package` would bundle into Lemonnetes's chart. Operators install Coder from Coder's own chart, with a values file Lemonnetes ships and tests. Coder's free tier caps "Active Coder Agents" at 5, which, by Coder's docs, counts Coder's own agent product, not agents run in workspace templates; Coder hasn't confirmed that in writing. The release's licensing check covers both.
 
 ### Coder's Kubernetes template (on main)
 
-Workspaces come from a Kubernetes template, `deploy/coder/template` (Terraform, with the `coder/coder` and `hashicorp/kubernetes` providers). Coder's Docker template needs the host's Docker socket, which is root on the host; the Kubernetes template needs only the right to create workspaces in one namespace. Coder's own Agents, Chats, and Tasks products run Coder's own agent loop, not other agents, so lemon8s doesn't use them.
+Workspaces come from a Kubernetes template, `deploy/coder/template` (Terraform, with the `coder/coder` and `hashicorp/kubernetes` providers). Coder's Docker template needs the host's Docker socket, which is root on the host; the Kubernetes template needs only the right to create workspaces in one namespace. Coder's own Agents, Chats, and Tasks products run Coder's own agent loop, not other agents, so Lemonnetes doesn't use them.
 
 ### Coder's control plane (on main)
 
@@ -307,7 +307,7 @@ With `hostUsers: false`, the pod gets its own user namespace, so root inside it 
 
 ### The agent comes in the image (on main)
 
-The workspace image carries the agent, pinned: Claude Code 2.1.334's Linux build from npm, `@anthropic-ai/claude-code-linux-x64`, checked by its SHA-256, on `debian:trixie-slim` by digest. Claude Code's license doesn't let others redistribute it, so lemon8s publishes no image with it, and the operator builds the image from `deploy/coder/claude-code`. Nothing installs when a workspace starts, since the workspace has no internet.
+The workspace image carries the agent, pinned: Claude Code 2.1.334's Linux build from npm, `@anthropic-ai/claude-code-linux-x64`, checked by its SHA-256, on `debian:trixie-slim` by digest. Claude Code's license doesn't let others redistribute it, so Lemonnetes publishes no image with it, and the operator builds the image from `deploy/coder/claude-code`. Nothing installs when a workspace starts, since the workspace has no internet.
 
 ### Claude Code's settings (on main)
 
@@ -327,7 +327,7 @@ The template sets:
 
 ### The person's key in the workspace (on main)
 
-Each workspace holds a key owned by its person, at one label. The operator runs `lemon8s session create` for the person and stores the key in a Secret named for their Coder user ID, which stays theirs when usernames change. The template passes that Secret only to that person's workspaces, as `ANTHROPIC_AUTH_TOKEN`. It needs no lemon8s code in Coder. The key then sits in the agent's container, where a steered agent can read it, and coderd and anyone who edits templates can read it too: risks [security.md](security.md) states. A sidecar that holds the key, so the agent's container holds none, is on the [roadmap](../ROADMAP.md#a-key-holding-sidecar). Also considered: the person pastes their key into a sensitive workspace parameter, which Coder stores in PostgreSQL and in its Terraform state.
+Each workspace holds a key owned by its person, at one label. The operator runs `l8s session create` for the person and stores the key in a Secret named for their Coder user ID, which stays theirs when usernames change. The template passes that Secret only to that person's workspaces, as `ANTHROPIC_AUTH_TOKEN`. It needs no Lemonnetes code in Coder. The key then sits in the agent's container, where a steered agent can read it, and coderd and anyone who edits templates can read it too: risks [security.md](security.md) states. A sidecar that holds the key, so the agent's container holds none, is on the [roadmap](../ROADMAP.md#a-key-holding-sidecar). Also considered: the person pastes their key into a sensitive workspace parameter, which Coder stores in PostgreSQL and in its Terraform state.
 
 ### Only the gateway, Coder, and DNS (on main)
 
@@ -375,7 +375,7 @@ Under memory pressure, the kernel's OOM killer and the kubelet act alone, and an
 - **Releases:** versions are `0.MINOR.PATCH-alpha`, marked as alpha everywhere a release shows. The release workflow builds the chart, the gateway image, and the CLI for Linux, Windows, and macOS, attests them with `actions/attest` (provenance, and an SBOM by Trivy), and pins image digests in the packaged chart. Nothing publishes from main.
 - **What the first release, 0.1.0-alpha, waits for:**
   - the demo passing in CI on every distribution and on Windows, as `demo.sh` does on every pull request, and on a Strix Halo with Qwen3.6-35B-A3B, through the gateway;
-  - licensing closed: a source offer for the GPL and LGPL code in lemon8s's images, the models' licenses, and Coder installed as its own AGPL chart, never bundled;
+  - licensing closed: a source offer for the GPL and LGPL code in Lemonnetes's images, the models' licenses, and Coder installed as its own AGPL chart, never bundled;
   - the alpha banner, with a support statement and a bug form.
 - **Upgrades:** Helm never upgrades CRDs, so every upgrade first applies `crds/` with `kubectl apply --server-side`, as the upgrade job tests.
 - **Restore (planned):** after restoring the cluster's state from a backup, the runbook deletes every Session and reapplies Users, so a restore never brings back a revoked key; people get new keys.

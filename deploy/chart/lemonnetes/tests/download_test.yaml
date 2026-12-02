@@ -52,7 +52,7 @@ tests:
               value: /etc/lemonade/download.json
       - matchRegex:
           path: spec.template.spec.containers[0].command[2]
-          pattern: 'echo 3 > /var/lib/lemonade/lemon8s-download\n$'
+          pattern: 'echo 3 > /var/lib/lemonade/l8s-download\n$'
       - equal:
           path: spec.template.spec.volumes[0].persistentVolumeClaim.claimName
           value: lemonade-models
@@ -80,7 +80,7 @@ tests:
           value: Never
       - matchRegex:
           path: spec.template.spec.containers[0].command[2]
-          pattern: '\n *sha256sum --strict --quiet -c "/etc/lemonade/\$pins" \|\| \{\n *echo "lemon8s: \$id differs from its pins\. [^\n]*"\n *exit 2\n *\}\ndone < /etc/lemonade/models\.txt\nfor engine in '
+          pattern: '\n *sha256sum --strict --quiet -c "/etc/lemonade/\$pins" \|\| \{\n *echo "l8s: \$id differs from its pins\. [^\n]*"\n *exit 2\n *\}\ndone < /etc/lemonade/models\.txt\nfor engine in '
 
   - it: installs the engine build each declared recipe needs, once
     template: download.yaml
@@ -117,7 +117,7 @@ tests:
     asserts:
       - matchRegex:
           path: spec.template.spec.containers[0].command[2]
-          pattern: '\ndeclared=\$\(cat /etc/lemonade/model-\*\.json /etc/lemonade/engine-\*\.json 2>/dev/null \| sed -n ''s/\.\*"model_name": "\\\(\.\*\\\)"\.\*/\\1/p''\)\n\[ ! -e /var/lib/lemonade/lemon8s/models \] \|\| while read -r id; do\n *printf ''%s\\n'' "\$declared" \| grep -qxF "\$id" \|\| lemonade delete "\$id" \|\|\n.*\ndone < /var/lib/lemonade/lemon8s/models\n'
+          pattern: '\ndeclared=\$\(cat /etc/lemonade/model-\*\.json /etc/lemonade/engine-\*\.json 2>/dev/null \| sed -n ''s/\.\*"model_name": "\\\(\.\*\\\)"\.\*/\\1/p''\)\n\[ ! -e /var/lib/lemonade/l8s/models \] \|\| while read -r id; do\n *printf ''%s\\n'' "\$declared" \| grep -qxF "\$id" \|\| lemonade delete "\$id" \|\|\n.*\ndone < /var/lib/lemonade/l8s/models\n'
 
   - it: deletes each pinned file that differs from its pin before its imports, which download it again
     template: download.yaml
@@ -125,7 +125,7 @@ tests:
     asserts:
       - matchRegex:
           path: spec.template.spec.containers[0].command[2]
-          pattern: '\nmv /var/lib/lemonade/lemon8s/models\.new /var/lib/lemonade/lemon8s/models\nwhile read -r id role pins; do\n(.*\n){3} *\[ -z "\$root" \] \|\| \(cd "\$root" && sha256sum -c "/etc/lemonade/\$pins" 2>/dev/null \| sed -n ''s/: FAILED\.\*\$//p'' \| while read -r file; do rm -f "\$file"; done\)\ndone < /etc/lemonade/models\.txt\nfor model in /etc/lemonade/model-\*\.json; do\n'
+          pattern: '\nmv /var/lib/lemonade/l8s/models\.new /var/lib/lemonade/l8s/models\nwhile read -r id role pins; do\n(.*\n){3} *\[ -z "\$root" \] \|\| \(cd "\$root" && sha256sum -c "/etc/lemonade/\$pins" 2>/dev/null \| sed -n ''s/: FAILED\.\*\$//p'' \| while read -r file; do rm -f "\$file"; done\)\ndone < /etc/lemonade/models\.txt\nfor model in /etc/lemonade/model-\*\.json; do\n'
 
   - it: records, before its imports, the union of its last record and what it declares, so a failed run can't lose track
     template: download.yaml
@@ -133,7 +133,7 @@ tests:
     asserts:
       - matchRegex:
           path: spec.template.spec.containers[0].command[2]
-          pattern: '\ndone < /var/lib/lemonade/lemon8s/models\nmkdir -p /var/lib/lemonade/lemon8s\n\{ \[ ! -e /var/lib/lemonade/lemon8s/models \] \|\| cat /var/lib/lemonade/lemon8s/models; printf ''%s\\n'' "\$declared"; \} \|\n *sort -u > /var/lib/lemonade/lemon8s/models\.new\nmv /var/lib/lemonade/lemon8s/models\.new /var/lib/lemonade/lemon8s/models\nwhile read -r id role pins; do\n(.*\n)*for model in /etc/lemonade/model-\*\.json; do\n'
+          pattern: '\ndone < /var/lib/lemonade/l8s/models\nmkdir -p /var/lib/lemonade/l8s\n\{ \[ ! -e /var/lib/lemonade/l8s/models \] \|\| cat /var/lib/lemonade/l8s/models; printf ''%s\\n'' "\$declared"; \} \|\n *sort -u > /var/lib/lemonade/l8s/models\.new\nmv /var/lib/lemonade/l8s/models\.new /var/lib/lemonade/l8s/models\nwhile read -r id role pins; do\n(.*\n)*for model in /etc/lemonade/model-\*\.json; do\n'
 
   - it: reads no curlrc in the download Job, which runs with its home on a volume Lemonade's pod can write
     template: download.yaml
@@ -154,7 +154,7 @@ tests:
     asserts:
       - matchRegex:
           path: spec.template.spec.containers[0].command[2]
-          pattern: '\ndone < /etc/lemonade/models\.txt\n(.*\n)*done\nprintf ''%s\\n'' "\$declared" > /var/lib/lemonade/lemon8s/models\.new\nmv /var/lib/lemonade/lemon8s/models\.new /var/lib/lemonade/lemon8s/models\necho 3 > /var/lib/lemonade/lemon8s-download\n$'
+          pattern: '\ndone < /etc/lemonade/models\.txt\n(.*\n)*done\nprintf ''%s\\n'' "\$declared" > /var/lib/lemonade/l8s/models\.new\nmv /var/lib/lemonade/l8s/models\.new /var/lib/lemonade/l8s/models\necho 3 > /var/lib/lemonade/l8s-download\n$'
 
   - it: installs the builds before it imports the models, since importing an flm model runs FastFlowLM's own download
     template: download.yaml
@@ -374,7 +374,7 @@ tests:
           pattern: '"replicas":0'
       - matchRegex:
           path: spec.template.spec.containers[0].command[2]
-          pattern: '\n *call -G --data-urlencode "labelSelector=app\.kubernetes\.io/component=lemonade,app\.kubernetes\.io/instance=lemonade,app\.kubernetes\.io/name=lemon8s" \\\n *"https://\$host:\$KUBERNETES_SERVICE_PORT/api/v1/namespaces/lemonade/pods" \|\n *perl -MJSON::PP -0777 -ne ''exit !!@\{decode_json\(\$_\)->\{items\}\}''; do\n'
+          pattern: '\n *call -G --data-urlencode "labelSelector=app\.kubernetes\.io/component=lemonade,app\.kubernetes\.io/instance=lemonade,app\.kubernetes\.io/name=l8s" \\\n *"https://\$host:\$KUBERNETES_SERVICE_PORT/api/v1/namespaces/lemonade/pods" \|\n *perl -MJSON::PP -0777 -ne ''exit !!@\{decode_json\(\$_\)->\{items\}\}''; do\n'
       - notMatchRegex:
           path: spec.template.spec.containers[0].command[2]
           pattern: terminatingReplicas
@@ -543,7 +543,7 @@ tests:
     asserts:
       - matchRegex:
           path: spec.template.spec.containers[0].command[2]
-          pattern: 'rm -f /var/lib/lemonade/lemon8s-download\nconfig=\$HOME/\.config/lemonade/config\.json\n\[ ! -e "\$config" \] \|\| mv "\$config" "\$config\.serving"\ntrap ''\[ ! -e "\$config\.serving" \] \|\| mv "\$config\.serving" "\$config"'' EXIT\ntrap ''exit 1'' TERM INT\nlemond --host 127\.0\.0\.1 '
+          pattern: 'rm -f /var/lib/lemonade/l8s-download\nconfig=\$HOME/\.config/lemonade/config\.json\n\[ ! -e "\$config" \] \|\| mv "\$config" "\$config\.serving"\ntrap ''\[ ! -e "\$config\.serving" \] \|\| mv "\$config\.serving" "\$config"'' EXIT\ntrap ''exit 1'' TERM INT\nlemond --host 127\.0\.0\.1 '
       - notMatchRegex:
           path: spec.template.spec.containers[0].command[2]
           pattern: 'delete \$c->\{offline\}'

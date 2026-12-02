@@ -11,7 +11,7 @@ import time
 import pytest
 from conftest import kubectl
 
-CHART = pathlib.Path(__file__).parents[2] / "deploy/chart/lemon8s"
+CHART = pathlib.Path(__file__).parents[2] / "deploy/chart/lemonnetes"
 LEMONADE = "app.kubernetes.io/component=lemonade"
 # Flips the lowest bit of a file's last byte, so a second run restores it.
 FLIP = "open my $f, '+<', $ARGV[0] or die $!; seek $f, -1, 2; read $f, my $b, 1; seek $f, -1, 2; print $f chr(ord($b) ^ 1)"
@@ -98,7 +98,7 @@ def started_after_download() -> None:
     done = datetime.datetime.fromisoformat(job["status"]["completionTime"])
     assert created >= done, (created, done)
     waited = kubectl("logs", pod["metadata"]["name"], "-c", "download")
-    assert "lemon8s: waiting for revision" in waited, waited
+    assert "l8s: waiting for revision" in waited, waited
 
 
 def downloaded(name: str) -> bool:
@@ -235,7 +235,7 @@ def test_a_wrong_pin_fails_the_upgrade_and_lemonade_stays_stopped_until_an_upgra
         assert failed == "PodFailurePolicy", failed
         log = kubectl("logs", "job/lemonade-download")
         assert f"{next(iter(pinned))}: FAILED" in log, log
-        assert f"lemon8s: user.{declared[0]['name']} differs from its pins" in log, log
+        assert f"l8s: user.{declared[0]['name']} differs from its pins" in log, log
         replicas = kubectl("get", "deploy/lemonade", "-o", "jsonpath={.spec.replicas}")
         assert replicas == "0", replicas
         assert kubectl("get", "pods", "-l", LEMONADE, "-o", "name") == ""
@@ -257,7 +257,7 @@ def test_lemonade_can_change_nothing_on_its_volume_but_its_settings():
     write = (
         'for file in "$HOME"/.cache/lemonade/bin/llamacpp/*/llama-server'
         ' "$HOME"/.cache/huggingface/hub/models--*/snapshots/*/*.gguf'
-        ' "$HOME"/lemon8s/models; do'
+        ' "$HOME"/l8s/models; do'
         ' if true >>"$file"; then echo "wrote $file"; fi; done;'
         ' mv "$HOME/.cache" "$HOME/x" && echo "moved .cache";'
         ' mkdir "$HOME/.cache2" && echo "made .cache2";'
@@ -276,7 +276,7 @@ def test_lemonade_can_change_nothing_on_its_volume_but_its_settings():
     ]
     assert any("/llama-server:" in line for line in refusals), tried
     assert any(".gguf:" in line for line in refusals), tried
-    assert any("/lemon8s/models:" in line for line in refusals), tried
+    assert any("/l8s/models:" in line for line in refusals), tried
     assert any("/.cache" in line and "mv" in line for line in refusals), tried
     assert any("/.cache2" in line for line in refusals), tried
 
@@ -319,7 +319,7 @@ def test_a_file_changed_after_the_download_keeps_lemonade_from_starting_until_an
         ]
         assert "running" not in pod["status"]["containerStatuses"][0]["state"], pod
         # The init container keeps retrying, and its log is the latest run's, so read one that has ended.
-        differs = f"lemon8s: user.{name} differs from its pins"
+        differs = f"l8s: user.{name} differs from its pins"
         deadline = time.monotonic() + 120
         while True:
             log = subprocess.run(

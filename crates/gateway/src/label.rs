@@ -1,4 +1,4 @@
-//! The data label every answer carries, in the `Lemon8s-Label` header: version 1 of the schema in
+//! The data label every answer carries, in the `L8s-Label` header: version 1 of the schema in
 //! the chart's `label.schema.json`, shaped like the MCP `_meta` data-label convention.
 //! `confidentiality` lists the tags the answer was cleared at, in ascending order: only someone
 //! cleared for every one of them may read it. An empty list is public data. `integrity` is always
@@ -7,7 +7,7 @@
 use policy::Label;
 use serde_json::json;
 
-pub const HEADER: &str = "lemon8s-label";
+pub const HEADER: &str = "l8s-label";
 
 pub fn header_value(label: &Label) -> String {
     let tags: Vec<&str> = label
@@ -44,7 +44,7 @@ mod tests {
     #[test]
     fn the_header_has_the_fields_and_constants_of_the_charts_schema() {
         let schema: Value = serde_json::from_str(include_str!(
-            "../../../deploy/chart/lemon8s/label.schema.json"
+            "../../../deploy/chart/lemonnetes/label.schema.json"
         ))
         .unwrap();
         let value: Value = serde_json::from_str(&header_value(&Label::new(["finance"]))).unwrap();

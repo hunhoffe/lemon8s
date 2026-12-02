@@ -1,4 +1,4 @@
-//! lemon8s `control`, the policy decision point: decides on metadata only, from kube's caches of
+//! Lemonnetes `control`, the policy decision point: decides on metadata only, from kube's caches of
 //! the operator's custom resources, the sessions, Nodes, and engine `EndpointSlices`.
 
 #![cfg_attr(

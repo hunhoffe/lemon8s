@@ -1,9 +1,9 @@
-{{- $files := include "lemon8s.files" . | fromJson }}
+{{- $files := include "l8s.files" . | fromJson }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: {{ .Release.Name }}-defaults
   labels:
-    {{- include "lemon8s.labels" . | nindent 4 }}
+    {{- include "l8s.labels" . | nindent 4 }}
 data:
   {{- omit $files "download.json" | toYaml | nindent 2 }}

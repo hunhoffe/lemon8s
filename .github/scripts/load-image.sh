@@ -7,7 +7,7 @@ image=${2:?usage: load-image.sh FLAVOR IMAGE}
 
 case "$flavor" in
   k3s) docker save "$image" | sudo k3s ctr images import - ;;
-  kind) kind load docker-image "$image" --name lemon8s ;;
+  kind) kind load docker-image "$image" --name l8s ;;
   k0s) docker save "$image" | docker exec -i k0s k0s ctr images import - ;;
   minikube) minikube image load "$image" ;;
   rke2)

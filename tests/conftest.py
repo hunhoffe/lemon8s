@@ -1,4 +1,4 @@
-"""Fixtures for the end-to-end tests, which run against a live lemon8s install."""
+"""Fixtures for the end-to-end tests, which run against a live Lemonnetes install."""
 
 import dataclasses
 import json

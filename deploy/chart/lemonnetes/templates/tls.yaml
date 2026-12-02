@@ -1,5 +1,5 @@
 {{- if .Values.gateway.image }}
-{{- $source := include "lemon8s.tlsSource" . }}
+{{- $source := include "l8s.tlsSource" . }}
 {{- if ne $source "existing" }}
 {{- $service := printf "%s.%s.svc" .Release.Name .Release.Namespace }}
 {{- $dnsNames := concat (list .Release.Name (printf "%s.%s" .Release.Name .Release.Namespace) $service "localhost") (.Values.tls.dnsNames | default list) | uniq }}
@@ -10,7 +10,7 @@ kind: Issuer
 metadata:
   name: {{ .Release.Name }}-gateway-selfsigned
   labels:
-    {{- include "lemon8s.gatewayLabels" . | nindent 4 }}
+    {{- include "l8s.gatewayLabels" . | nindent 4 }}
 spec:
   selfSigned: {}
 ---
@@ -19,10 +19,10 @@ kind: Certificate
 metadata:
   name: {{ .Release.Name }}-gateway-ca
   labels:
-    {{- include "lemon8s.gatewayLabels" . | nindent 4 }}
+    {{- include "l8s.gatewayLabels" . | nindent 4 }}
 spec:
   isCA: true
-  commonName: lemon8s {{ .Release.Name }} CA
+  commonName: Lemonnetes {{ .Release.Name }} CA
   secretName: {{ .Release.Name }}-gateway-ca
   duration: 87600h
   privateKey:
@@ -47,7 +47,7 @@ kind: Issuer
 metadata:
   name: {{ .Release.Name }}-gateway-ca
   labels:
-    {{- include "lemon8s.gatewayLabels" . | nindent 4 }}
+    {{- include "l8s.gatewayLabels" . | nindent 4 }}
 spec:
   ca:
     secretName: {{ .Release.Name }}-gateway-ca
@@ -57,7 +57,7 @@ kind: Certificate
 metadata:
   name: {{ .Release.Name }}-gateway-tls
   labels:
-    {{- include "lemon8s.gatewayLabels" . | nindent 4 }}
+    {{- include "l8s.gatewayLabels" . | nindent 4 }}
 spec:
   secretName: {{ .Release.Name }}-gateway-tls
   commonName: {{ $service }}
@@ -77,9 +77,9 @@ spec:
 {{- $names := dict "dnsNames" $dnsNames "ipAddresses" $ipAddresses | toJson | sha256sum }}
 {{- $existing := lookup "v1" "Secret" .Release.Namespace (printf "%s-gateway-tls" .Release.Name) }}
 {{- $now := now | unixEpoch | atoi }}
-{{- $renewAfter := dig "metadata" "annotations" "lemon8s.io/renew-after" "0" $existing | atoi }}
+{{- $renewAfter := dig "metadata" "annotations" "l8s.io/renew-after" "0" $existing | atoi }}
 {{- $data := dict }}
-{{- if and (eq (dig "metadata" "annotations" "lemon8s.io/names" "" $existing) $names) (lt $now $renewAfter) }}
+{{- if and (eq (dig "metadata" "annotations" "l8s.io/names" "" $existing) $names) (lt $now $renewAfter) }}
 {{- $data = $existing.data }}
 {{- else }}
 {{- $certificate := genSelfSignedCertWithKey $service $ipAddresses $dnsNames 825 (genPrivateKey "ecdsa") }}
@@ -91,12 +91,12 @@ kind: Secret
 metadata:
   name: {{ .Release.Name }}-gateway-tls
   labels:
-    {{- include "lemon8s.gatewayLabels" . | nindent 4 }}
+    {{- include "l8s.gatewayLabels" . | nindent 4 }}
   annotations:
     # Apps trust this certificate itself, so an uninstall keeps it for the next install.
     helm.sh/resource-policy: keep
-    lemon8s.io/names: {{ $names }}
-    lemon8s.io/renew-after: {{ $renewAfter | quote }}
+    l8s.io/names: {{ $names }}
+    l8s.io/renew-after: {{ $renewAfter | quote }}
 type: kubernetes.io/tls
 data:
   tls.crt: {{ index $data "tls.crt" }}

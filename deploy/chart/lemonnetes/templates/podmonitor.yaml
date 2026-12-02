@@ -4,11 +4,11 @@ kind: PodMonitor
 metadata:
   name: {{ .Release.Name }}
   labels:
-    {{- merge (deepCopy (((.Values.metrics).podMonitor).labels | default (dict))) (include "lemon8s.labels" . | fromYaml) | toYaml | nindent 4 }}
+    {{- merge (deepCopy (((.Values.metrics).podMonitor).labels | default (dict))) (include "l8s.labels" . | fromYaml) | toYaml | nindent 4 }}
 spec:
   selector:
     matchLabels:
-      {{- include "lemon8s.selectorLabels" . | nindent 6 }}
+      {{- include "l8s.selectorLabels" . | nindent 6 }}
   podMetricsEndpoints:
     - port: http
       authorization:

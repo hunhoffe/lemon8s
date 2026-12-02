@@ -1,16 +1,16 @@
 # Roadmap
 
-What's planned after the first release, which [docs/design.md](docs/design.md) describes. Each entry says what it is, the need or threat it answers, the evidence for it, and what brings it in: a team hitting the gap, or a measurement crossing a bound. Entries are ordered by the strength of their evidence: measured on a Strix Halo, then measured on an earlier private prototype of lemon8s or published by others, then design analysis only. The last group needs a change upstream first, whatever its evidence. The larger entries link to a worked-out design in [docs/proposals](docs/proposals), which holds their full evidence.
+What's planned after the first release, which [docs/design.md](docs/design.md) describes. Each entry says what it is, the need or threat it answers, the evidence for it, and what brings it in: a team hitting the gap, or a measurement crossing a bound. Entries are ordered by the strength of their evidence: measured on a Strix Halo, then measured on an earlier private prototype of Lemonnetes or published by others, then design analysis only. The last group needs a change upstream first, whatever its evidence. The larger entries link to a worked-out design in [docs/proposals](docs/proposals), which holds their full evidence.
 
-lemon8s aims to run on any host Lemonade serves from, with a GPU, an NPU, or only a CPU. Most of its measurements so far come from one Strix Halo (a Ryzen AI Max+ 395 with 128 GB of unified memory and a Radeon 8060S GPU, gfx1151), and the prototype's numbers across hosts from two; each entry names its device. [docs/findings.md](docs/findings.md) has the measurements' full conditions and limits, and [docs/security.md](docs/security.md) the threats.
+Lemonnetes aims to run on any host Lemonade serves from, with a GPU, an NPU, or only a CPU. Most of its measurements so far come from one Strix Halo (a Ryzen AI Max+ 395 with 128 GB of unified memory and a Radeon 8060S GPU, gfx1151), and the prototype's numbers across hosts from two; each entry names its device. [docs/findings.md](docs/findings.md) has the measurements' full conditions and limits, and [docs/security.md](docs/security.md) the threats.
 
-**Words,** as [docs/design.md](docs/design.md) defines them: a **host** is a computer running lemon8s; a **workstation** is a host someone also uses day to day, its **owner**; a **label** is the set of data tags a conversation carries; an **engine** is one model loaded for one label; a **Session** is the record of one key; an **operator** issues keys; and **control** is the policy library inside the gateway. The **chat target**, which several triggers read, is a p99 time to first token of 2.0 s or less for a request a person is waiting on, with an uncached prompt of up to 2K tokens.
+**Words,** as [docs/design.md](docs/design.md) defines them: a **host** is a computer running Lemonnetes; a **workstation** is a host someone also uses day to day, its **owner**; a **label** is the set of data tags a conversation carries; an **engine** is one model loaded for one label; a **Session** is the record of one key; an **operator** issues keys; and **control** is the policy library inside the gateway. The **chat target**, which several triggers read, is a p99 time to first token of 2.0 s or less for a request a person is waiting on, with an uncached prompt of up to 2K tokens.
 
 ## Measured on a Strix Halo
 
 ### GPU memory that Kubernetes counts
 
-- **What it is:** GPU memory as a resource on each node (`lemon8s.io/gtt-mib`, or VRAM on a discrete GPU) that engine pods request; a check when the chart renders that its engines fit; and the kernel's GTT limit and the kubelet's reservation set at the same budget. Later, GPU-memory metrics per engine, and Kubernetes' Dynamic Resource Allocation (DRA) or the GPU driver's own accounting, once it exists, in place of the extended resource.
+- **What it is:** GPU memory as a resource on each node (`l8s.io/gtt-mib`, or VRAM on a discrete GPU) that engine pods request; a check when the chart renders that its engines fit; and the kernel's GTT limit and the kubelet's reservation set at the same budget. Later, GPU-memory metrics per engine, and Kubernetes' Dynamic Resource Allocation (DRA) or the GPU driver's own accounting, once it exists, in place of the extended resource.
 - **Why:** Kubernetes can't see GPU memory, the VRAM of a discrete GPU or the GTT of a Strix Halo, so it can't refuse an engine that doesn't fit, and on a Strix Halo an engine past the cap spills into host memory with no warning.
 - **Evidence:** on a Strix Halo, loading Qwen3-4B at a 262,144-token context took 40,155 MiB of GTT, while the pod's `memory.current` rose 158 MiB ([more in the proposal](docs/proposals/gpu-memory-ledger.md#the-evidence)).
 - **Brought in by:** a second GPU host joining, an engine that Kubernetes places, or a spill seen on one host.
@@ -113,7 +113,7 @@ lemon8s aims to run on any host Lemonade serves from, with a GPU, an NPU, or onl
 
 - **What it is:** random padding in each streamed frame, in the `obfuscation` field OpenAI's API uses.
 - **Why:** someone watching the LAN can infer a streamed answer's topic from the sizes and timing of its encrypted packets.
-- **Evidence:** published, by its authors: Whisper Leak inferred chat topics from TLS record sizes and timing at over 98% AUPRC for many of the 28 models it tested, and random padding cut one classifier's AUPRC from 97.5% to 92.9% (arXiv 2511.03675). The leak on lemon8s's own streams isn't measured.
+- **Evidence:** published, by its authors: Whisper Leak inferred chat topics from TLS record sizes and timing at over 98% AUPRC for many of the 28 models it tested, and random padding cut one classifier's AUPRC from 97.5% to 92.9% (arXiv 2511.03675). The leak on Lemonnetes's own streams isn't measured.
 - **Brought in by:** a team whose threat model includes observers on the LAN.
 
 ### High availability
@@ -148,14 +148,14 @@ lemon8s aims to run on any host Lemonade serves from, with a GPU, an NPU, or onl
 
 ### A front door per label
 
-- **What it is:** a host name per label, such as `finance.<parent>`, under one parent domain with one wildcard DNS record and the CA constrained to the parent. The gateway refuses a key at another label's name, and `lemon8s session create` won't issue a key without a label to anyone cleared for more than one.
+- **What it is:** a host name per label, such as `finance.<parent>`, under one parent domain with one wildcard DNS record and the CA constrained to the parent. The gateway refuses a key at another label's name, and `l8s session create` won't issue a key without a label to anyone cleared for more than one.
 - **Why:** a person cleared for two labels can send a conversation with the wrong key, an ordinary mistake that needs no attack, and so put data on an engine not cleared for it.
 - **Evidence:** design analysis. Tag names would then appear in DNS queries and TLS server names.
 - **Brought in by:** the first person cleared for more than one label, or a wrong-label send seen in the audit.
 
 ### Keys encrypted to each person
 
-- **What it is:** `lemon8s session create` encrypts each key to the person's public key, for example with `age` to their SSH key, so no operator sees it.
+- **What it is:** `l8s session create` encrypts each key to the person's public key, for example with `age` to their SSH key, so no operator sees it.
 - **Why:** in the first release, an operator sees each key they hand over, so could act as anyone they issue keys to.
 - **Evidence:** design analysis.
 - **Brought in by:** more than one operator, or a team whose operator mustn't be able to act as the people they issue keys to.
@@ -175,12 +175,12 @@ lemon8s aims to run on any host Lemonade serves from, with a GPU, an NPU, or onl
 - **Evidence:** Claude Code keeps permission approvals as allow rules in `.claude/settings.local.json`, by its settings docs, so a steered run can leave allow rules there, or a `CLAUDE.md`, for later runs to act on.
 - **Brought in by:** a workspace's key changing label, or a steered run's leftovers found in a workspace.
 
-### Keys for agent hosts outside lemon8s
+### Keys for agent hosts outside Lemonnetes
 
-- **What it is:** a Session kind for agents hosted outside lemon8s, such as PrimusClaw in its bring-your-own-key mode: one label an admin sets, the agent band by default, no tool routes, and audit lines with no content for an outside witness.
+- **What it is:** a Session kind for agents hosted outside Lemonnetes, such as PrimusClaw in its bring-your-own-key mode: one label an admin sets, the agent band by default, no tool routes, and audit lines with no content for an outside witness.
 - **Why:** an outside host that runs agents with a person's own key otherwise holds a key with all of that person's access.
 - **Evidence:** in its bring-your-own-key mode, PrimusClaw gives each sandbox the key the person brings, as its design intends, so a key made for it should reach one label only.
-- **Brought in by:** the first agent host outside lemon8s that connects.
+- **Brought in by:** the first agent host outside Lemonnetes that connects.
 
 ### A code runner, through `/mcp`
 
@@ -206,7 +206,7 @@ lemon8s aims to run on any host Lemonade serves from, with a GPU, an NPU, or onl
 
 ### A DNS allowlist
 
-- **What it is:** DNS that answers external names for lemon8s's pods only from an allowlist, such as providers' API domains and model download hosts, and NXDOMAIN for every other name.
+- **What it is:** DNS that answers external names for Lemonnetes's pods only from an allowlist, such as providers' API domains and model download hosts, and NXDOMAIN for every other name.
 - **Why:** cluster DNS forwards every name it doesn't serve to the host's resolvers, so a compromised workspace, gateway, or engine can send data out in DNS lookups.
 - **Evidence:** from each distribution's documentation and source, not yet tested ([the proposal](docs/proposals/dns-allowlist.md)).
 - **Brought in by:** cloud models, or a team's review requiring that workspaces can't send data out through DNS.
@@ -215,8 +215,8 @@ lemon8s aims to run on any host Lemonade serves from, with a GPU, an NPU, or onl
 ### Remote engines
 
 - **What it is:** outside endpoints an admin trusts for named labels, such as a company-approved cloud tenant, another team's servers, or Lemonade on a Windows host for Windows-only recipes such as Ryzen AI LLM. Each is shown as unverified and has a pinned certificate, a readiness URL, and a stated promise about cache isolation.
-- **Why:** some labels need an engine that lemon8s can't run itself.
-- **Evidence:** design analysis. lemon8s can't check a remote engine's isolation, so its trust rests on the admin's setting.
+- **Why:** some labels need an engine that Lemonnetes can't run itself.
+- **Evidence:** design analysis. Lemonnetes can't check a remote engine's isolation, so its trust rests on the admin's setting.
 - **Brought in by:** a team that needs an outside endpoint, or a Windows-only recipe, for a label.
 - **Design:** [Remote providers and remote engines](docs/proposals/remote-providers-and-engines.md#remote-engines).
 
@@ -237,7 +237,7 @@ lemon8s aims to run on any host Lemonade serves from, with a GPU, an NPU, or onl
 ### An outside security review
 
 - **What it is:** a security review of the gateway, control, the chart, and the agent hosting by reviewers outside the project.
-- **Why:** lemon8s's security claims rest on its own tests and analysis.
+- **Why:** Lemonnetes's security claims rest on its own tests and analysis.
 - **Evidence:** the threats and remaining risks in [docs/security.md](docs/security.md), which the review checks.
 - **Brought in by:** a beta release; the review comes before it.
 
@@ -248,7 +248,7 @@ lemon8s aims to run on any host Lemonade serves from, with a GPU, an NPU, or onl
 - **What it is:** a per-request cache key in each engine, passed through by Lemonade, which the gateway sets to an HMAC of the Session's ID, so reuse stays within one Session; then sticky routing within a label.
 - **Why:** in the first release, everyone at a label shares the prompt cache, so anyone there can check whether someone else sent a given prompt.
 - **Evidence:** nearly all of the cache's gain is a conversation reusing its own history, which a per-Session key keeps: on a Strix Halo, with two conversations alternating on one engine at 32K tokens and the cache off, a later turn's prefill took 45.0 s against 0.13 s cached on Qwen3-4B (preliminary, from a run still in progress). vLLM and SGLang have `cache_salt`, and LocalAI salts its cache per user; llama.cpp, FastFlowLM, and Lemonade have no key ([llama.cpp issue 32336](https://github.com/ggml-org/llama.cpp/issues/32336)).
-- **Brought in by:** a per-request cache key upstream, in a recipe lemon8s serves.
+- **Brought in by:** a per-request cache key upstream, in a recipe Lemonnetes serves.
 
 ### A user per engine, then a pod per label
 

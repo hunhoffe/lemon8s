@@ -60,39 +60,36 @@ async fn each_decision_is_audited_before_its_reply_by_uid_alone() {
     let granted = &after_complete[1];
     let alice = user("alice", &[]).uid().unwrap();
     for (field, value) in [
-        ("event.name", "lemon8s.decision"),
-        ("lemon8s.action", "granted"),
-        ("lemon8s.decision", "allow"),
+        ("event.name", "l8s.decision"),
+        ("l8s.action", "granted"),
+        ("l8s.decision", "allow"),
         ("user.id", alice.as_str()),
         ("gen_ai.conversation.id", "session-key-a"),
-        ("lemon8s.label", "finance"),
+        ("l8s.label", "finance"),
         ("gen_ai.request.model", MODEL),
-        ("lemon8s.deployment", DEPLOYMENT),
+        ("l8s.deployment", DEPLOYMENT),
         ("k8s.node.name", NODE),
     ] {
         assert_eq!(granted[field], value, "{field} in {granted}");
     }
-    assert_eq!(granted["lemon8s.request"], opened.request);
-    assert_eq!(after_complete[2]["lemon8s.action"], "request_completed");
+    assert_eq!(granted["l8s.request"], opened.request);
+    assert_eq!(after_complete[2]["l8s.action"], "request_completed");
     assert!(matches!(
         denial(refused),
         Denial::NoDeploymentForLabel { .. }
     ));
-    assert_eq!(after_refusal[3]["lemon8s.decision"], "forbid");
-    assert_eq!(
-        after_refusal[3]["lemon8s.reason"],
-        "no_deployment_for_label"
-    );
+    assert_eq!(after_refusal[3]["l8s.decision"], "forbid");
+    assert_eq!(after_refusal[3]["l8s.reason"], "no_deployment_for_label");
     let cut = &after_cut[5];
     for (field, value) in [
-        ("lemon8s.action", "request_cut"),
-        ("lemon8s.reason", "session_closed"),
+        ("l8s.action", "request_cut"),
+        ("l8s.reason", "session_closed"),
         ("user.id", bob.uid().unwrap().as_str()),
         ("gen_ai.conversation.id", "session-key-b"),
     ] {
         assert_eq!(cut[field], value, "{field} in {cut}");
     }
-    assert_eq!(cut["lemon8s.request"], bobs);
+    assert_eq!(cut["l8s.request"], bobs);
 
     for who in ["alice", "bob"] {
         assert!(!captured.text().contains(who), "{}", captured.text());

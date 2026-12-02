@@ -5,7 +5,7 @@ metadata:
   labels:
     pod-security.kubernetes.io/enforce: restricted
 ---
-# Workspaces reach cluster DNS, Coder, and the lemon8s gateway: nothing else, not even Lemonade.
+# Workspaces reach cluster DNS, Coder, and the Lemonnetes gateway: nothing else, not even Lemonade.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -47,7 +47,7 @@ spec:
               kubernetes.io/metadata.name: lemonade
           podSelector:
             matchLabels:
-              app.kubernetes.io/name: lemon8s
+              app.kubernetes.io/name: l8s
               app.kubernetes.io/instance: lemonade
               app.kubernetes.io/component: gateway
       ports:

@@ -64,16 +64,16 @@ An unprivileged Job with no network streams the agent's OCI image into an ext4 f
 
 ### `/dev/kvm` for the pod
 
-A device plugin built from source hands out `/dev/kvm`. If squat/generic-device-plugin passes the test of two engines sharing the GPU from separate pods ([engine pods](engine-pods.md)), it hands out `/dev/kvm` too, so there's one plugin to build, scan, and attest. If it doesn't, analogsea's kvm-device-plugin v0.2.0 does. lemon8s builds either one from source, so it can scan and attest the image itself. containerd's `device_ownership_from_security_context` keeps the pod non-root.
+A device plugin built from source hands out `/dev/kvm`. If squat/generic-device-plugin passes the test of two engines sharing the GPU from separate pods ([engine pods](engine-pods.md)), it hands out `/dev/kvm` too, so there's one plugin to build, scan, and attest. If it doesn't, analogsea's kvm-device-plugin v0.2.0 does. Lemonnetes builds either one from source, so it can scan and attest the image itself. containerd's `device_ownership_from_security_context` keeps the pod non-root.
 
-Firecracker's releases are unsigned, so lemon8s pins Firecracker 1.18 by SHA-256 and checks it in CI, and never runs a version that [advisory GHSA-48ww-rqpp-2mgm](https://github.com/firecracker-microvm/firecracker/security/advisories/GHSA-48ww-rqpp-2mgm) affects, 1.16.1 or earlier.
+Firecracker's releases are unsigned, so Lemonnetes pins Firecracker 1.18 by SHA-256 and checks it in CI, and never runs a version that [advisory GHSA-48ww-rqpp-2mgm](https://github.com/firecracker-microvm/firecracker/security/advisories/GHSA-48ww-rqpp-2mgm) affects, 1.16.1 or earlier.
 
 ### The agent controller
 
 Control's library runs in its own Deployment, with its own ServiceAccount holding every right over agents' lifecycle, and the gateway holds none of them. It:
 
 - creates agent-band keys for the person who asked, through an object that person creates under their own Kubernetes identity; an admission policy checks that each key is agent-band, owned by the person who asked, and within their clearance;
-- creates a namespace per person on their first agent, `lemon8s-agents-<person>`, with a ResourceQuota, a LimitRange, default-deny NetworkPolicy, and restricted Pod Security;
+- creates a namespace per person on their first agent, `l8s-agents-<person>`, with a ResourceQuota, a LimitRange, default-deny NetworkPolicy, and restricted Pod Security;
 - stops a revoked person's runs: when a key or its person is revoked, or the key expires, it deletes the run's pod, and the VM ends within the pod's 30-second grace period after that;
 - resizes agent pods, and runs the [eviction ladder](gpu-memory-ledger.md#the-eviction-ladder)'s steps 1 to 4.
 

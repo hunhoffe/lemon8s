@@ -1,8 +1,8 @@
-# Releasing lemon8s
+# Releasing Lemonnetes
 
 ## 1. Prepare
 
-Open [Chart.yaml](../deploy/chart/lemon8s/Chart.yaml) in GitHub's editor, set `version` to the next alpha, such as `0.1.1-alpha` for fixes or `0.2.0-alpha` for a breaking change, and commit it to a new branch, which starts a pull request. On that branch, set the `--version` in the README's `helm install` command, in Try it's step 2, to the same version.
+Open [Chart.yaml](../deploy/chart/lemonnetes/Chart.yaml) in GitHub's editor, set `version` to the next alpha, such as `0.1.1-alpha` for fixes or `0.2.0-alpha` for a breaking change, and commit it to a new branch, which starts a pull request. On that branch, set the `--version` in the README's `helm install` command, in Try it's step 2, to the same version.
 
 Check: the pull request changes only those two lines, and **Checks** passes. It fails if the two versions differ, or if the new one isn't an alpha newer than the latest release.
 
@@ -10,7 +10,7 @@ Check: the pull request changes only those two lines, and **Checks** passes. It 
 
 The release notes are generated at the merge, from the pull requests merged since the last release, so first label any that break something `breaking`, and fixes `fix`. Merge when the checks pass.
 
-Check: **Releases** has a draft, `v<version>`, marked **Pre-release**, with `lemon8s-<version>.tgz` attached and notes that start with the alpha warning.
+Check: **Releases** has a draft, `v<version>`, marked **Pre-release**, with `lemonnetes-<version>.tgz` attached and notes that start with the alpha warning.
 
 ## 3. Publish
 
@@ -20,7 +20,7 @@ Check: the run passes, and [Verify a release](#verify-a-release) succeeds.
 
 ## After the first release
 
-Make the package public: in the organization's **Packages**, open **charts/lemon8s**, then **Package settings → Change visibility → Public**, which can't be undone. Check that `helm pull oci://ghcr.io/lemonade-sdk/charts/lemon8s --version 0.1.0-alpha` works on a computer that isn't logged in to ghcr.io.
+Make the package public: in the organization's **Packages**, open **charts/lemonnetes**, then **Package settings → Change visibility → Public**, which can't be undone. Check that `helm pull oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version 0.1.0-alpha` works on a computer that isn't logged in to ghcr.io.
 
 ## Verify a release
 
@@ -28,12 +28,12 @@ Users verify a chart before installing it, with the [GitHub CLI](https://cli.git
 
 ```bash
 version=0.1.0-alpha
-helm pull oci://ghcr.io/lemonade-sdk/charts/lemon8s --version "$version"
-gh attestation verify "lemon8s-$version.tgz" --repo lemonade-sdk/lemon8s \
-  --signer-workflow lemonade-sdk/lemon8s/.github/workflows/release.yml --source-ref "refs/tags/v$version"
+helm pull oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version "$version"
+gh attestation verify "lemonnetes-$version.tgz" --repo lemonade-sdk/lemonnetes \
+  --signer-workflow lemonade-sdk/lemonnetes/.github/workflows/release.yml --source-ref "refs/tags/v$version"
 ```
 
-Then install it with the README's [Try it](../README.md#try-it) steps, with `"lemon8s-$version.tgz"` in place of `oci://ghcr.io/lemonade-sdk/charts/lemon8s --version <version>`, so Helm installs the file you verified.
+Then install it with the README's [Try it](../README.md#try-it) steps, with `"lemonnetes-$version.tgz"` in place of `oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version <version>`, so Helm installs the file you verified.
 
 Verifying protects users from a chart that didn't come from an admin's release: only the Release workflow, run for a `v*` tag, makes these attestations. That rests on this repository's settings: only admins can create `v*` tags, a published release can't change, and the `release` environment needs an admin's approval.
 

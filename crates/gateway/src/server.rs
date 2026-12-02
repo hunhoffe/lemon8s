@@ -140,7 +140,7 @@ fn refused(refusal: &Refusal, anthropic: bool) -> Response<Body> {
         let message = format!("{}: {}", refusal.code, refusal.message);
         json!({"type": "error", "error": {"type": kind, "message": message}})
     } else {
-        json!({"error": {"message": refusal.message, "type": "lemon8s", "code": refusal.code}})
+        json!({"error": {"message": refusal.message, "type": "l8s", "code": refusal.code}})
     };
     full(refusal.status, "application/json", body.to_string())
 }
@@ -280,7 +280,7 @@ impl Gateway {
                     .iter()
                     .map(|m| {
                         let created = m.created.map_or(0, jiff::Timestamp::as_second);
-                        json!({"id": m.name, "object": "model", "created": created, "owned_by": "lemon8s"})
+                        json!({"id": m.name, "object": "model", "created": created, "owned_by": "l8s"})
                     })
                     .collect();
                 let body = json!({"object": "list", "data": data});

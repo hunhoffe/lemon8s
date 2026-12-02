@@ -91,7 +91,7 @@ mod tests {
         let pkcs8 =
             EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &SystemRandom::new())
                 .unwrap();
-        let key = std::env::temp_dir().join(format!("lemon8s-tls-test-{}.key", std::process::id()));
+        let key = std::env::temp_dir().join(format!("l8s-tls-test-{}.key", std::process::id()));
         std::fs::write(
             &key,
             format!(
