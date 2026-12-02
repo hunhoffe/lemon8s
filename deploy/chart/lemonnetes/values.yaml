@@ -106,7 +106,8 @@ tools:
     # Tags whose data the code runner may receive; empty, public data only. A Tool's tags can't change:
     # to change them, delete the code-runner Tool, then upgrade.
     approvedFor: []
-    # How long one program may run, in seconds, and how many run at once.
+    # How long one program may run, in seconds, at most 480, so a call ends before the gateway stops
+    # waiting for it at 600; and how many run at once.
     runSeconds: 30
     parallel: 4
     # Sandboxes started ahead of calls, so a call doesn't wait about 2 s for a new sandbox's

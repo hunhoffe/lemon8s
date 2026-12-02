@@ -17,6 +17,12 @@ use tokio::time::Instant;
 
 /// How long a sandbox may take to start.
 const START_TIMEOUT: Duration = Duration::from_secs(60);
+/// The longest a program may run: with its sandbox's start and a margin for the claim and the
+/// answer, a call ends before the gateway and agentgateway stop waiting for it.
+pub const MAX_RUN: Duration = Duration::from_secs(480);
+const _: () = assert!(
+    START_TIMEOUT.as_secs() + MAX_RUN.as_secs() + 60 <= policy::TOOL_ANSWER_TIMEOUT.as_secs()
+);
 /// How long past its run a claim lives if the runner stops before deleting it: agent-sandbox
 /// deletes it then.
 const CLAIM_MARGIN: Duration = Duration::from_secs(60);

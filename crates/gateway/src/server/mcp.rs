@@ -13,13 +13,13 @@ use http::header::{ACCEPT, CACHE_CONTROL, CONTENT_TYPE};
 use http::{HeaderName, HeaderValue, Method, Request, Response, StatusCode};
 use http_body::Frame;
 use http_body_util::{BodyExt, Full};
-use policy::{CallerKind, Label};
+use policy::{CallerKind, Label, TOOL_ANSWER_TIMEOUT};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use tokio::time::{Instant, Sleep};
 
-use super::{BoxError, Gateway, HEADERS_TIMEOUT, full};
+use super::{BoxError, Gateway, full};
 use crate::refusal::Refusal;
 
 /// The largest message: a tool call's arguments, such as code to run, are well below it.
@@ -247,7 +247,7 @@ impl Gateway {
             refused(refusal.status, &refusal, &id)
         };
         let response =
-            match tokio::time::timeout(HEADERS_TIMEOUT, self.client.request(upstream)).await {
+            match tokio::time::timeout(TOOL_ANSWER_TIMEOUT, self.client.request(upstream)).await {
                 Ok(Ok(response)) => response,
                 Ok(Err(_)) => return unreachable("tools_unreachable", "the tools didn't answer"),
                 Err(_) => {

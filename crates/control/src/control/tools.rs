@@ -15,9 +15,6 @@ use crate::wire::{KeyHash, Name};
 pub const TAGS_HEADER: &str = "l8s-tags";
 /// The port agentgateway serves MCP on.
 pub const AGENTGATEWAY_PORT: u16 = 3000;
-/// How long agentgateway waits for a tool server's answer, by default 10 s: as long as the gateway
-/// waits for agentgateway's. Each tool bounds its own work within it.
-const TOOL_TIMEOUT: &str = "600s";
 
 /// Why control doesn't serve a `Tool` yet.
 enum Unserved {
@@ -180,7 +177,7 @@ impl Control {
                 "matches": [{"path": {"exact": "/mcp"}}],
                 "policies": {
                     "mcpAuthorization": {"rules": rules},
-                    "timeout": {"backendRequestTimeout": TOOL_TIMEOUT},
+                    "timeout": {"backendRequestTimeout": format!("{}s", policy::TOOL_ANSWER_TIMEOUT.as_secs())},
                 },
                 "backends": [{"mcp": {"prefixMode": "always", "failureMode": "failOpen", "targets": targets}}],
             })]

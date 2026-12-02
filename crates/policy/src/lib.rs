@@ -17,6 +17,8 @@
 mod denial;
 mod label;
 
+use std::time::Duration;
+
 pub use denial::Denial;
 pub use label::{Compartment, Label};
 
@@ -89,3 +91,7 @@ impl CallerKind {
             .unwrap_or(Self::Unknown)
     }
 }
+
+/// How long the gateway and agentgateway wait for a tool's answer: each tool bounds its own work
+/// within it.
+pub const TOOL_ANSWER_TIMEOUT: Duration = Duration::from_secs(600);

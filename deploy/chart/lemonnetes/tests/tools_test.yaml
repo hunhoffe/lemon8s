@@ -314,3 +314,11 @@ tests:
             app.kubernetes.io/name: l8s
             app.kubernetes.io/instance: lemonade
             app.kubernetes.io/component: sandbox
+
+  - it: lets a program run at most 480 s, so a call ends before the gateway stops waiting at 600 s
+    template: tools.yaml
+    set:
+      tools.codeRunner.runSeconds: 481
+    asserts:
+      - failedTemplate:
+          errorPattern: "runSeconds"

@@ -216,7 +216,7 @@
             "runSeconds": {
               "type": "integer",
               "minimum": 1,
-              "maximum": 600
+              "maximum": 480
             },
             "parallel": {
               "type": "integer",
