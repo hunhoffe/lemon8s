@@ -73,7 +73,11 @@ Every boundary between pods rests on NetworkPolicy: only the gateway reaches Lem
 
 ### Linux and Windows (on main)
 
-On Windows, Rancher Desktop runs K3s in WSL2, which gives pods no GPU or NPU, so engines run on the CPU. The `l8s` CLI builds for Windows, and the Windows CI job runs `l8s session create`.
+On Windows, Rancher Desktop runs K3s in WSL2, which gives pods no GPU or NPU, so engines run on the CPU. The `l8s` CLI builds for Windows, its tests run there on x64 and Arm, and of the Windows CI jobs, one installs with `l8s install`, and both issue keys with `l8s key create`.
+
+### One CLI over K3s's installer, Helm, and the Kubernetes API (on main)
+
+People and admins use `l8s` for every step: `install`, `status`, `models`, `user`, `key`, `env`, `forward`, and `logs`. It reimplements nothing it wraps. On Linux, `l8s install` runs K3s's install script, pinned by its SHA-256, then AMD's device plugin and the chart through Helm; on Windows, it starts Rancher Desktop's Kubernetes with `rdctl`. With `--dry-run`, it prints every step, those that run through sudo first: only K3s's script, reading K3s's kubeconfig, and handing K3s an image need root. Everything else goes through the Kubernetes API with kube-rs, so `l8s` needs only Helm beside it. Its settings come from flags, then `L8S_` variables, then a `config.json` in the user's XDG config directory, or `%APPDATA%` on Windows.
 
 ### The hardware
 
@@ -228,7 +232,7 @@ The gateway's Service defaults to `LoadBalancer`, and the docs give a table of l
 
 ### A key per person (on main)
 
-A key is `l8s-` followed by 32 random bytes in hex. An operator runs `l8s session create` under their own Kubernetes credentials; it checks the label against the person's clearance, creates the Session, and prints the key once. Lemonnetes keeps only the key's SHA-256, as the Session's name. Clients send the key as `Authorization: Bearer` or `x-api-key`, on every route. Lifetimes are capped install-wide, at 30 days by default. An admission policy lets only the `l8s:operators` group create Sessions, so the API server's audit log names who issued each key. An admission policy can't read another object, so the clearance check runs in the CLI, and again in control at every request. A Session is owned by its User, so deleting the User deletes its Sessions. That deletion runs later, and a User created again under the same name has a new UID, so control also checks each Session's owner by UID.
+A key is `l8s-` followed by 32 random bytes in hex. An operator runs `l8s key create` under their own Kubernetes credentials, acting in the `l8s:operators` group as kubectl's `--as-group` does; it checks the label against the person's clearance, creates the Session, and prints the key once. Lemonnetes keeps only the key's SHA-256, as the Session's name. Clients send the key as `Authorization: Bearer` or `x-api-key`, on every route. Lifetimes are capped install-wide, at 30 days by default. An admission policy lets only the `l8s:operators` group create Sessions, so the API server's audit log names who issued each key. An admission policy can't read another object, so the clearance check runs in the CLI, and again in control at every request. A Session is owned by its User, so deleting the User deletes its Sessions. That deletion runs later, and a User created again under the same name has a new UID, so control also checks each Session's owner by UID.
 
 The CLI is a Rust binary, so it runs on Windows too, where a kubectl plugin script would lack bash and `sha256sum`.
 
@@ -353,7 +357,7 @@ The template sets:
 
 ### The person's key in the workspace (on main)
 
-Each workspace holds a key owned by its person, at one label. The operator runs `l8s session create` for the person and stores the key in a Secret named for their Coder user ID, which stays theirs when usernames change. The template passes that Secret only to that person's workspaces, as `ANTHROPIC_AUTH_TOKEN`. It needs no Lemonnetes code in Coder. The key then sits in the agent's container, where a steered agent can read it, and coderd and anyone who edits templates can read it too: risks [security.md](security.md) states. A sidecar that holds the key, so the agent's container holds none, is on the [roadmap](../ROADMAP.md#a-key-holding-sidecar). Also considered: the person pastes their key into a sensitive workspace parameter, which Coder stores in PostgreSQL and in its Terraform state.
+Each workspace holds a key owned by its person, at one label. The operator runs `l8s key create` for the person and stores the key in a Secret named for their Coder user ID, which stays theirs when usernames change. The template passes that Secret only to that person's workspaces, as `ANTHROPIC_AUTH_TOKEN`. It needs no Lemonnetes code in Coder. The key then sits in the agent's container, where a steered agent can read it, and coderd and anyone who edits templates can read it too: risks [security.md](security.md) states. A sidecar that holds the key, so the agent's container holds none, is on the [roadmap](../ROADMAP.md#a-key-holding-sidecar). Also considered: the person pastes their key into a sensitive workspace parameter, which Coder stores in PostgreSQL and in its Terraform state.
 
 ### Only the gateway, Coder, and DNS (on main)
 

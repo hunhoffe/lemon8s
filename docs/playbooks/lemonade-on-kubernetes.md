@@ -2,6 +2,8 @@
 
 Lemonnetes runs Lemonade's server on Kubernetes, on one host. Install it with the README's [Try it](../../README.md#try-it) steps.
 
+`l8s install` keeps K3s's kubeconfig in `~/.config/l8s/kubeconfig`, for kubectl and Helm, and its settings, such as the namespace and release, `lemonade` by default, in `config.json` beside it, or in `%APPDATA%\l8s` on Windows; flags and `L8S_` variables override them, as `l8s --help` says.
+
 ## How it compares with Lemonade on its own
 
 Both run the same Lemonade server. Lemonnetes runs it in a locked-down pod, keeps its files on a Kubernetes volume, serves it through a gateway that gives each person a key of their own, and keeps it offline: a Job downloads the models you declare and their engine builds, and only that Job reaches the internet.
@@ -29,62 +31,13 @@ flowchart TB
   pod --- gpu["GPU"]
 ```
 
-## Run it on Windows
-
-On Windows, Lemonnetes runs on the CPU in [Rancher Desktop](https://rancherdesktop.io), which runs K3s in WSL2 and comes with kubectl, Helm, and `nerdctl`. The GPU, which WSL2 offers only as `/dev/dxg`, doesn't work there yet, and WSL2 doesn't offer the NPU.
-
-1. Install [Rancher Desktop](https://docs.rancherdesktop.io/getting-started/installation/), which needs Windows 11 or Windows Server 2025, with WSL installed first. When it first starts, keep Kubernetes enabled and choose containerd as the container engine. Install `jq` too, such as with `winget install jqlang.jq`.
-2. Until the first release publishes the image, build the gateway's image and the CLI for Windows, `l8s.exe`, from this repository, in Git Bash, which comes with Git for Windows. `nerdctl` builds the image where Rancher Desktop's Kubernetes finds it:
-
-   ```bash
-   git clone https://github.com/lemonade-sdk/lemonnetes && cd lemonnetes
-   nerdctl --namespace k8s.io build -t l8s-gateway:dev crates
-   nerdctl build --target cli-windows --output type=local,dest=. crates
-   ```
-
-3. Install Lemonnetes with no devices and Lemonade's CPU backend, as the README's step 3 says:
-
-   ```bash
-   kubectl create namespace lemonade
-   kubectl label namespace lemonade pod-security.kubernetes.io/enforce=restricted
-   helm install lemonade deploy/chart/lemonnetes --namespace lemonade --set "models={Qwen3-4B-Instruct-2507}" --set gateway.image=l8s-gateway:dev \
-     --timeout 30m --set devices=null --set backend=cpu
-   kubectl -n lemonade rollout status deploy/lemonade --timeout=15m
-   kubectl -n lemonade rollout status deploy/lemonade-gateway
-   ```
-
-4. Reach the gateway at `localhost` through a port-forward, and give `ana` a key, as the README's step 4 says:
-
-   ```bash
-   kubectl -n lemonade port-forward svc/lemonade 13308 >/dev/null &
-   kubectl -n lemonade apply -f - <<'USER'
-   apiVersion: l8s.io/v1alpha1
-   kind: User
-   metadata: {name: ana}
-   spec: {clearance: []}
-   USER
-   install -m 600 /dev/null operator.json && kubectl config view --raw -o json | jq --arg me "$(whoami)" '.users[].user += {"as": $me, "as-groups": ["l8s:operators"]}' > operator.json
-   export OPENAI_API_KEY=$(KUBECONFIG=operator.json ./l8s.exe -n lemonade session create --user ana)
-   ```
-
-5. Connect an app. The first request loads the model, so it takes longer:
-
-   ```bash
-   kubectl -n lemonade get secret lemonade-gateway-tls -o jsonpath='{.data.ca\.crt}' | base64 -d > l8s-ca.pem
-   export OPENAI_BASE_URL=https://localhost:13308/v1
-   curl --cacert l8s-ca.pem "$OPENAI_BASE_URL/chat/completions" -H "Authorization: Bearer $OPENAI_API_KEY" -H "Content-Type: application/json" \
-     -d '{"model": "Qwen3-4B-Instruct-2507", "messages": [{"role": "user", "content": "Hello"}]}'
-   ```
-
-The port-forward ends when the gateway's pod restarts, so start it again then.
-
 ## Run it on other distributions
 
 The chart supports Kubernetes 1.35 to 1.37, and should run on any distribution with a default storage class. To use a GPU, it needs the GPU vendor's device plugin, and to keep other pods out, a network plugin that enforces NetworkPolicy; with Cilium, set its `policyCIDRMatchMode` to `nodes`, so the gateway's NetworkPolicy can let it reach the API server. Every pull request tests it on the CPU, on Linux in K3s, kind, k0s, minikube, RKE2, and upstream Kubernetes set up by kubeadm with Cilium, and on Windows in Rancher Desktop. [Give each person a key](#give-each-person-a-key) says how each distribution loads the gateway's image and provides a LoadBalancer.
 
 ## Change a setting
 
-[values.yaml](../../deploy/chart/lemonnetes/values.yaml) lists the settings. Change one with an upgrade, which keeps your other settings and takes the chart's new defaults; a port-forward follows one pod, so start it again after:
+[values.yaml](../../deploy/chart/lemonnetes/values.yaml) lists the settings. Change one with an upgrade, which keeps your other settings and takes the chart's new defaults; without the gateway, a port-forward follows one pod, so start it again after:
 
 ```bash
 helm -n lemonade upgrade lemonade deploy/chart/lemonnetes --reset-then-reuse-values --set backend=rocm
@@ -127,8 +80,8 @@ models:
 helm -n lemonade upgrade lemonade deploy/chart/lemonnetes --reset-then-reuse-values -f models.yaml --timeout 30m
 ```
 
-- **Time:** Helm waits for the download, up to its `--timeout`, 5 minutes by default, so give a large model a longer one. `kubectl -n lemonade logs -f job/lemonade-download` shows its progress.
-- **Adding a model:** add it to `models` and upgrade, as above. Models already on the volume aren't downloaded again.
+- **Time:** Helm waits for the download, up to its `--timeout`, 5 minutes by default, so give a large model a longer one. `l8s logs download -f` shows its progress.
+- **Adding a model:** `l8s models list` shows the catalog's models, and which the install declares and serves, and `l8s models add Llama-3.2-3B-Instruct` declares one and upgrades, with a 30-minute timeout. For a model of your own, add it to `models` and upgrade, as above. Models already on the volume aren't downloaded again.
 - **Every upgrade or rollback stops Lemonade** while the download Job runs, even one that changes no model, and ends what Lemonade is serving; its engines start again with it.
 - **Fields:** `recipe`, `checkpoints`, `labels`, `recipeOptions`, and `source` mean what they mean in Lemonade's [custom models](https://github.com/lemonade-sdk/lemonade/blob/main/docs/guide/configuration/custom-models.md). `recipe` is one of the recipes Lemonade serves on Linux without a container of its own: for chat, `llamacpp`, `llamacpp-hrx`, `vllm`, or `flm`; for embeddings and reranking, `llamacpp`, with Lemonade's `embeddings` or `reranking` label; for speech to text, `whispercpp`; for text to speech, `kokoro`; and for images, `sd-cpp`. A vision model adds an `mmproj` role beside `main`. On the CPU only, set `whispercpp_backend: cpu` or `sd-cpp_backend: cpu` in a `whispercpp` or `sd-cpp` model's `recipeOptions`: otherwise Lemonade picks their Vulkan build.
 - **Every model is pinned but `vllm` and `flm` ones:** Lemonade lists a vLLM model's files as one snapshot directory, and FastFlowLM keeps its own downloads, so a `vllm` or `flm` model has no `files`. Approving one approves a name, not fixed files: whenever Lemonade downloads it again, as onto a new volume, it fetches whatever the repository holds then. An `flm` model runs on the NPU, so give the pod the NPU through `devices`, as [Change a setting](#change-a-setting) shows for another device; CI doesn't test `flm`. An engine's slots and cache settings, under the gateway's engines, apply to `llamacpp` and `llamacpp-hrx` engines only.
@@ -139,7 +92,7 @@ helm -n lemonade upgrade lemonade deploy/chart/lemonnetes --reset-then-reuse-val
   - Quote each pin, so that YAML reads it as text.
 - **Cost of the check:** files are checked each time the Job runs, at every upgrade, and each time Lemonade's pod starts. Hashing runs at about 1.9 GB/s on a Strix Halo, so a 20 GB model adds about 10 seconds. That's on local NVMe; network storage takes longer.
 - **A model deleted through Lemonade's API**, which can't remove its files, keeps Lemonade's pod from starting again until an upgrade registers it again.
-- **A file that differs from its pin:** the Job fails at once, and so does the upgrade, which leaves Lemonade stopped. `kubectl -n lemonade logs job/lemonade-download` shows the file's `FAILED` line, and `helm -n lemonade rollback lemonade` returns to the models before. Hugging Face's copy may have changed since you took the pin, and Lemonade can't download an older revision. A file changed since the download keeps Lemonade's pod from starting instead, and `kubectl -n lemonade logs deploy/lemonade -c download` shows its `FAILED` line. Check the pin, or upgrade again with `--reset-then-reuse-values`: before it imports, the download Job deletes each file that differs from its pin, and the import downloads it again.
+- **A file that differs from its pin:** the Job fails at once, and so does the upgrade, which leaves Lemonade stopped. `l8s logs download` shows the file's `FAILED` line, and `helm -n lemonade rollback lemonade` returns to the models before. Hugging Face's copy may have changed since you took the pin, and Lemonade can't download an older revision. A file changed since the download keeps Lemonade's pod from starting instead, and `kubectl -n lemonade logs deploy/lemonade -c download` shows its `FAILED` line. Check the pin, or upgrade again with `--reset-then-reuse-values`: before it imports, the download Job deletes each file that differs from its pin, and the import downloads it again.
 - **A changed checkpoint, source, or recipe under the same name** makes the import fail. Lemonade keeps a model's definition. Give the changed model a new name, or remove the old one from `models` and upgrade first.
 - **Removing a model** from `models` deletes its files at that upgrade: the download Job deletes each model and engine it registered that values no longer declare, and Lemonade's pod reads the volume without writing it, apart from its own settings and model definitions. Lemonade keeps a file that another model it knows still uses. With no models left, no Job runs, and the files stay until an upgrade declares a model again.
 - **Updates:** declared models never update themselves, and Lemonade refuses `lemonade pull`, `lemonade update-models`, and update checks. To move a model to newer files, declare them under a new name, with their pins.
@@ -158,7 +111,7 @@ Through the gateway, apps use a person's key. [Without the gateway](#run-it-with
 | Embeddings and rerank, `/v1/embeddings` and `/v1/rerank` | No | Yes, with a `llamacpp` model labeled `embeddings` or `reranking` |
 | Ollama's API, `/api/chat` and others | No | Yes, from an app that sends the key |
 | MCP, `/mcp` | No: not served through the gateway | Yes |
-| Load and unload, `lemonade load` | No: Lemonade loads an engine at its first request | Yes; backend arguments need the `admin-api-key`, which `kubectl -n lemonade exec deploy/lemonade -- lemonade load` uses |
+| Load and unload, `lemonade load` | No: Lemonade loads an engine at its first request | Yes; backend arguments need the `admin-api-key`, which `l8s models load` uses |
 | Pull and update, `lemonade pull` | No | No: Lemonade runs offline, so [declare models](#declare-models) instead |
 | Delete, `lemonade delete` | No | No: Lemonade's pod can't write the volume, so remove the model from `models` and upgrade |
 | Audio transcription, speech, realtime, images, and video | No | No: their recipes, such as `whispercpp`, `kokoro`, and `sd-cpp`, aren't among those the chart declares |
@@ -174,7 +127,7 @@ To configure Lemonade:
 
 The gateway serves HTTPS on port 13308 to apps on any computer that reaches the host. Each person gets a key of their own, with the tags of data their conversations hold, and each request goes only to an engine that serves exactly those tags, so data of different tags never shares an engine. With no `engines` set, the chart makes one for each chat model in `models`, for keys with no tags, with a `ctxSize` of 4,096, as the README's install does.
 
-1. The README's step 2 builds the gateway's image and the `l8s` CLI, and loads the image into K3s; [Run it on Windows](#run-it-on-windows) builds both in Rancher Desktop. Until Lemonnetes's first release publishes the image, build it from this repository.
+1. The README's step 1 builds the gateway's image and the `l8s` CLI, and its step 2 hands the image to K3s; on Windows, `nerdctl` builds both where Rancher Desktop finds them. Until Lemonnetes's first release publishes the image, build it from this repository.
 
    Other distributions take an image you built in their own way:
 
@@ -219,7 +172,7 @@ The gateway serves HTTPS on port 13308 to apps on any computer that reaches the 
    ```bash
    kubectl apply --server-side --force-conflicts --field-manager=helm -f deploy/chart/lemonnetes/crds/
    helm -n lemonade upgrade lemonade deploy/chart/lemonnetes --reset-then-reuse-values -f engines.yaml
-   kubectl -n lemonade rollout status deploy/lemonade-gateway
+   l8s status
    ```
 
    The chart places Lemonade and its engines on the cluster's only Node, or on `node` when the cluster has more than one. The certificate names the addresses apps reach the gateway at: with neither `tls.ipAddresses` nor `tls.dnsNames` set, the node's InternalIP and ExternalIP, where K3s's ServiceLB serves it.
@@ -258,35 +211,27 @@ The gateway serves HTTPS on port 13308 to apps on any computer that reaches the 
 
    To keep the choice from changing when cert-manager comes or goes, set `tls.source` to `cert-manager` or `chart`. To use a certificate of your own, set `tls.existingSecret` to a `kubernetes.io/tls` Secret with `ca.crt`. GitOps tools such as Argo CD render the chart without reading the cluster, so with them set `tls.source` to `cert-manager` or `existing`, never the chart's own certificate, which they'd make again at each render, set `apiKey.existingSecret`, and set `node`, the addresses apps use, and `gateway.apiServer` to the API server's addresses and ports from `kubectl get endpointslice -n default kubernetes`.
 
-4. Give each person a User with the tags they're cleared for. Deleting a User closes all their keys.
+4. Give each person a User with the tags they're cleared for, with `l8s user add ana --clearance finance`, which also changes an existing User's clearance. `l8s user list` lists them. `l8s user remove ana` deletes a User, which closes all their keys.
+
+5. Issue keys with `l8s key create`, which prints the key once; Lemonnetes keeps only its SHA-256. A key without `--label` reaches the engines for no tags, such as the chart's default ones:
 
    ```bash
-   kubectl -n lemonade apply -f - <<'USERS'
-   apiVersion: l8s.io/v1alpha1
-   kind: User
-   metadata: {name: ana}
-   spec: {clearance: [finance]}
-   USERS
+   l8s key create --user ana --label finance --expires 30d
    ```
 
-5. Issue keys as a member of the `l8s:operators` group, which alone may create them. A cluster admin outside the group can act as a member with a copy of their kubeconfig, made here with `jq`, which holds their credentials, so only they may read it. A key without `--label` reaches the engines for no tags, such as the chart's default ones:
+   Only members of the `l8s:operators` group may create keys. `l8s key` acts as a member, as kubectl's `--as` and `--as-group` do: as the user `l8s install` ran as, in that group, unless `--as` and `--as-group` say otherwise. So issuing keys needs the right to impersonate `l8s:operators`, which a cluster admin has; anyone with that right can issue keys for any User, in any namespace. To let someone issue keys without it, add them to the group in your cluster's authentication.
+
+   The CLI refuses tags outside the User's clearance and a lifetime past `sessions.maxLifetimeDays`, 30 days by default. `l8s key list` lists the keys issued, by ID. To close one, pass its ID, or the key on standard input so that it stays out of your shell's history: `l8s key close < key.txt`.
+
+6. Give the person their key, the gateway's URL, and the certificate to trust: the CA with cert-manager, otherwise the gateway's own certificate. `l8s env` prints them as `OPENAI_API_KEY`, from `L8S_KEY`, `OPENAI_BASE_URL`, and `L8S_CA`, the path where it saves the certificate, in sh's syntax, or on Windows, PowerShell's, as the README's step 3 shows. Have each app trust the certificate for this URL only, never system-wide. Check the key first:
 
    ```bash
-   install -m 600 /dev/null operator.json && kubectl config view --raw -o json | jq --arg me "$(whoami)" '.users[].user += {"as": $me, "as-groups": ["l8s:operators"]}' > operator.json
-   KUBECONFIG=operator.json ./l8s -n lemonade session create --user ana --label finance --expires 30d
+   eval "$(L8S_KEY=<their key> l8s env)"
+   curl --cacert "$L8S_CA" -H "Authorization: Bearer $OPENAI_API_KEY" "$OPENAI_BASE_URL/models"
    ```
 
-   The key is printed once; Lemonnetes keeps only its SHA-256, as the Session's name. The CLI refuses tags outside the User's clearance and a lifetime past `sessions.maxLifetimeDays`, 30 days by default. `kubectl -n lemonade get sessions` lists the keys issued. To close one, pass its session's name, or the key on standard input so that it stays out of your shell's history: `KUBECONFIG=operator.json ./l8s -n lemonade session close < key.txt`.
-
-6. Give the person their key and the certificate to trust, the `ca.crt` in the gateway's Secret: the CA with cert-manager, otherwise the gateway's own certificate. Have each app trust it for this URL only, never system-wide. Check the key first:
-
-   ```bash
-   kubectl -n lemonade get secret lemonade-gateway-tls -o jsonpath='{.data.ca\.crt}' | base64 -d > l8s-ca.pem
-   curl --cacert l8s-ca.pem -H "Authorization: Bearer <their key>" https://<the host's address>:13308/v1/models
-   ```
-
-   - **Python, with the OpenAI SDK:** leave Python's certificate bundle and `SSL_CERT_FILE` alone, and give the SDK a client of its own that trusts it: `OpenAI(base_url="https://<address>:13308/v1", api_key=key, http_client=httpx.Client(verify="l8s-ca.pem"))`.
-   - **Node.js:** `NODE_EXTRA_CA_CERTS=l8s-ca.pem` adds it to Node's own.
+   - **Python, with the OpenAI SDK:** leave Python's certificate bundle and `SSL_CERT_FILE` alone, and give the SDK a client of its own that trusts it: `OpenAI(base_url="https://<address>:13308/v1", api_key=key, http_client=httpx.Client(verify=ca))`, with `ca` the certificate's path.
+   - **Node.js:** `NODE_EXTRA_CA_CERTS`, which `l8s env` sets, adds it to Node's own.
    - **Other apps:** most take the URL, the key, and a CA file in their settings.
 
    They ask for a model by its name in `models`. The gateway serves `/v1/chat/completions`, `/v1/responses`, Anthropic's `/v1/messages`, and `/v1/models`, which lists only the models an engine serves for their key's tags. Every route also takes the key as `x-api-key`, as Anthropic's SDKs send it. Every answer carries an `L8s-Label` header, such as `{"version":1,"confidentiality":["finance"],"integrity":"untrusted"}`, refusals included, once the gateway knows the key's session; answers to a missing or invalid key, and to paths it doesn't serve, carry none. It's version 1 of Lemonnetes's label, which the chart's [label.schema.json](../../deploy/chart/lemonnetes/label.schema.json) describes: `confidentiality` lists the tags of data the answer holds, in ascending order, and an empty list is public data; `integrity` is always `untrusted`, since a model's output can be steered by what went into it. Every answer names the model as they asked for it, streamed or not.
@@ -319,7 +264,7 @@ The port-forward follows one pod, so start it again after an upgrade or restart.
 
 ## Issue new keys
 
-Without the gateway, apps use the `api-key` in the `lemonade-api-key` Secret; with it, only the gateway does, and people use keys from `l8s session create`. The `admin-api-key` beside it can also change Lemonade's settings, so keep it to yourself; `kubectl -n lemonade exec deploy/lemonade -- lemonade ...` uses it from inside the pod. To replace both keys:
+Without the gateway, apps use the `api-key` in the `lemonade-api-key` Secret; with it, only the gateway does, and people use keys from `l8s key create`. The `admin-api-key` beside it can also change Lemonade's settings, so keep it to yourself; `kubectl -n lemonade exec deploy/lemonade -- lemonade ...` uses it from inside the pod. To replace both keys:
 
 ```bash
 kubectl -n lemonade delete secret lemonade-api-key
@@ -398,16 +343,16 @@ Without the Prometheus Operator, admit your scraper with a NetworkPolicy like th
 | 408, 413 | `body_timeout`, `body_too_large` | Send the body within 30 seconds, and under 16 MiB |
 | 429 | `engine_busy` | The engine has `engineParallel` requests running and 32 waiting, or one waited 30 seconds; retry after the `Retry-After` seconds |
 | 503 | `gateway_busy` | The gateway is reading 128 MiB of request bodies at once; retry shortly |
-| 502 | `engine_unreachable`, `engine_timeout`, `engine_answer_truncated` | Lemonade stopped or hung; `kubectl -n lemonade logs deploy/lemonade` shows why. `engine_answer_truncated` also means an answer that isn't streamed passed 8 MiB, such as long speech as `wav`; ask for `mp3`, or less at once |
-| 502 | `engine_misconfigured` | Lemonade refused the gateway's key or didn't know the engine: restart the gateway after replacing Lemonade's keys, and check `kubectl -n lemonade logs deploy/lemonade-gateway` |
-| 503 | `deployment_not_ready`, `node_not_ready`, `not_ready`, `unavailable` | The engine or the gateway is starting or stopped; `kubectl -n lemonade get modeldeployments` shows each engine's `Ready` and why |
-| 500 | `unknown_request`, `request_not_unstarted`, `request_not_started` | The gateway lost track of the request, which is a bug: retry, then report it with `kubectl -n lemonade logs deploy/lemonade-gateway` |
+| 502 | `engine_unreachable`, `engine_timeout`, `engine_answer_truncated` | Lemonade stopped or hung; `l8s logs` shows why. `engine_answer_truncated` also means an answer that isn't streamed passed 8 MiB, such as long speech as `wav`; ask for `mp3`, or less at once |
+| 502 | `engine_misconfigured` | Lemonade refused the gateway's key or didn't know the engine: restart the gateway after replacing Lemonade's keys, and check `l8s logs gateway` |
+| 503 | `deployment_not_ready`, `node_not_ready`, `not_ready`, `unavailable` | The engine or the gateway is starting or stopped; `l8s status` shows each engine's readiness, and why not |
+| 500 | `unknown_request`, `request_not_unstarted`, `request_not_started` | The gateway lost track of the request, which is a bug: retry, then report it with `l8s logs gateway` |
 
 **Apps fail with an expired certificate.** The chart's own certificate lasts 825 days, and only an install or upgrade from its day 795 on replaces it; a rollback reapplies the old one. Check its dates as step 3 of [Give each person a key](#give-each-person-a-key) shows, upgrade with `helm -n lemonade upgrade lemonade deploy/chart/lemonnetes --reset-then-reuse-values`, and give apps the new certificate, as step 6 does.
 
-**The pod stays Pending.** `kubectl -n lemonade describe pod` shows why. `Insufficient amd.com/gpu` means no device plugin offers the GPU: check that it runs, with `kubectl -n kube-system get pods`, and that the node offers it, with `kubectl get node -o jsonpath='{.items[0].status.allocatable}'`.
+**The pod stays Pending.** `l8s status` shows why. `Insufficient amd.com/gpu` means no device plugin offers the GPU: check that it runs, with `kubectl -n kube-system get pods`, and that the node offers it, with `kubectl get node -o jsonpath='{.items[0].status.allocatable}'`.
 
-**An install, upgrade, or rollback fails on a hook, and Lemonade stays stopped.** `kubectl -n lemonade logs job/lemonade-download` says why: a declared model didn't import, its files didn't download or differ from their pins, or an engine build didn't install. A model whose checkpoint, source, or recipe changed under the same name doesn't import, and neither does one whose recipe needs a device the Job doesn't have, such as `flm` without an NPU. The Job tries a failure other than a pin twice more, and Helm waits for it up to its `--timeout`, 5 minutes by default. Fix the values and upgrade again, or return to the revision before with `helm -n lemonade rollback lemonade`, which downloads its models and starts Lemonade; [Declare models](#declare-models) says what to do for each failure. A failed `lemonade-stop` Job's log says why Lemonade didn't stop.
+**An install, upgrade, or rollback fails on a hook, and Lemonade stays stopped.** `l8s logs download` says why: a declared model didn't import, its files didn't download or differ from their pins, or an engine build didn't install. A model whose checkpoint, source, or recipe changed under the same name doesn't import, and neither does one whose recipe needs a device the Job doesn't have, such as `flm` without an NPU. The Job tries a failure other than a pin twice more, and Helm waits for it up to its `--timeout`, 5 minutes by default. Fix the values and upgrade again, or return to the revision before with `helm -n lemonade rollback lemonade`, which downloads its models and starts Lemonade; [Declare models](#declare-models) says what to do for each failure. A failed `lemonade-stop` Job's log says why Lemonade didn't stop.
 
 **Lemonade says it's in offline mode.** It serves only declared models, and refuses `lemonade pull`. Declare the model, as [Declare models](#declare-models) shows.
 
@@ -426,19 +371,19 @@ sudo systemctl restart k3s
 kubectl -n kube-system rollout restart deploy/coredns
 ```
 
-**The port-forward fails.** Another program on the host holds port 13308. Forward another local port, such as `kubectl -n lemonade port-forward svc/lemonade 13309:13308`, and use it in the URL.
+**The port-forward fails.** Another program on the host holds port 13308. Forward another local port, such as `l8s forward --port 13309`, and use it in the URL.
 
-**Apps get "connection refused" after an upgrade or restart.** The port-forward ended with the old pod. Start it again.
+**Apps get "connection refused" after an upgrade or restart, without the gateway.** The port-forward ended with the old pod. Start it again; `l8s forward` follows the gateway's pod instead.
 
 **A small model takes most of the GPU's memory.** Lemonade sizes the context automatically. On a Strix Halo, Qwen3-4B-Instruct-2507 got a 262,144-token context and took about 39 GiB; with `--ctx-size 8192` it took under 4 GiB:
 
 ```bash
-kubectl -n lemonade exec deploy/lemonade -- lemonade load Qwen3-4B-Instruct-2507 --ctx-size 8192
+l8s models load Qwen3-4B-Instruct-2507 --ctx-size 8192
 ```
 
 To make that the default for every model, set `settings.ctx_size=8192` in an upgrade.
 
-**The pod restarts when it loads a model.** If `kubectl -n lemonade describe pods` shows `Reason: OOMKilled` under `Last State`, Lemonade picked a context that doesn't fit. It sizes the context from the host's memory, which ignores the pod's memory limit, and the limit of a node that runs in a container, such as minikube's. Set a context small enough to fit, such as `--set settings.ctx_size=8192`, in an upgrade.
+**The pod restarts when it loads a model.** If `l8s status` shows `last ended OOMKilled`, Lemonade picked a context that doesn't fit. It sizes the context from the host's memory, which ignores the pod's memory limit, and the limit of a node that runs in a container, such as minikube's. Set a context small enough to fit, such as `--set settings.ctx_size=8192`, in an upgrade.
 
 **A model runs on the CPU, though the host has a GPU.** With `backend=auto`, Lemonade picks the best llama.cpp build already on the volume, and the download Job installs one only when there's none. So once only the CPU build is there, `auto` keeps using it. Set the backend you want, and give the pod the GPU again if you ran it on the CPU only: `--set backend=vulkan --set "devices.amd\.com/gpu=1"`, in an upgrade.
 
@@ -454,7 +399,7 @@ To make that the default for every model, set `settings.ctx_size=8192` in an upg
 
 **How safe is it?** Without the gateway, only its host can reach it, every request but Lemonade's liveness check needs the API key, and that key can't change Lemonade's settings, though with the Lemonade release the chart pins, it can still load and delete models, read Lemonade's log, its slots, and the latest request's token counts, and erase slots. Lemonade runs offline, and its pod reaches nothing: only the download Job reaches the internet. The pod runs without root, privileges, or a writable root filesystem. There's no TLS, everyone shares one key, and until llama.cpp's fix for [issue 27148](https://github.com/ggml-org/llama.cpp/issues/27148) ships in a Lemonade release, its cache can carry one conversation's content into another. With the gateway, [security.md](../security.md) states what Lemonnetes protects, and what it doesn't.
 
-**Does it run on Windows?** Yes, on the CPU, in Rancher Desktop, as [Run it on Windows](#run-it-on-windows) shows.
+**Does it run on Windows?** Yes, on the CPU, in Rancher Desktop, as the README's [Try it](../../README.md#try-it) shows.
 
 **Does it work with other GPUs, or with NPUs?** The chart requests any device a device plugin offers, through `devices`, but only AMD's GPU device plugin on a Strix Halo has been tested. NPUs are planned.
 

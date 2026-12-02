@@ -55,7 +55,7 @@ End-to-end on the CPU, on every distribution, on each streaming route:
 8. **An answer that isn't streamed,** revoked while it's generated, gets 403 `access_revoked`.
 9. **No mixed answers:** 64 concurrent requests, each echoing its own nonce, with a third cut and a third dropped by the client; every chunk matches its request.
 
-After it merges, a measurement on the GPU: time from a revocation to the stream's end, tokens generated after a cut, a revoked key's refusal time, and time from `l8s session create` to the key's first use, with 200 samples per route in each of 5 blocks (1,000 per route), reporting p50, p99, and the maximum.
+After it merges, a measurement on the GPU: time from a revocation to the stream's end, tokens generated after a cut, a revoked key's refusal time, and time from `l8s key create` to the key's first use, with 200 samples per route in each of 5 blocks (1,000 per route), reporting p50, p99, and the maximum.
 
 ## The evidence
 

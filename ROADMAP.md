@@ -155,14 +155,14 @@ Lemonnetes aims to run on any host Lemonade serves from, with a GPU, an NPU, or 
 
 ### A front door per label
 
-- **What it is:** a host name per label, such as `finance.<parent>`, under one parent domain with one wildcard DNS record and the CA constrained to the parent. The gateway refuses a key at another label's name, and `l8s session create` won't issue a key without a label to anyone cleared for more than one.
+- **What it is:** a host name per label, such as `finance.<parent>`, under one parent domain with one wildcard DNS record and the CA constrained to the parent. The gateway refuses a key at another label's name, and `l8s key create` won't issue a key without a label to anyone cleared for more than one.
 - **Why:** a person cleared for two labels can send a conversation with the wrong key, an ordinary mistake that needs no attack, and so put data on an engine not cleared for it.
 - **Evidence:** design analysis. Tag names would then appear in DNS queries and TLS server names; opaque names would keep them out but lose the cue to the person.
 - **Brought in by:** the first person cleared for more than one label, or a wrong-label send seen in the audit.
 
 ### Keys encrypted to each person
 
-- **What it is:** `l8s session create` encrypts each key to the person's public key, for example with `age` to their SSH key, so no operator sees it.
+- **What it is:** `l8s key create` encrypts each key to the person's public key, for example with `age` to their SSH key, so no operator sees it.
 - **Why:** in the first release, an operator sees each key they hand over, so could act as anyone they issue keys to.
 - **Evidence:** design analysis.
 - **Brought in by:** more than one operator, or a team whose operator mustn't be able to act as the people they issue keys to.

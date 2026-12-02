@@ -208,7 +208,7 @@ runs:
         python -m pytest tests --backend cpu --model Qwen3-0.6B
         kill "$forward"
 
-    - name: End-to-end tests through the gateway, with keys issued by l8s session create
+    - name: End-to-end tests through the gateway, with people and keys from l8s
       if: inputs.gateway == 'true'
       shell: bash
       env:
@@ -216,30 +216,21 @@ runs:
         SLOW: ${{ inputs.slow }}
       run: |
         export PATH="$RUNNER_TEMP/bin:$PATH"
-        kubectl -n lemonade apply -f - <<'EOF'
-        apiVersion: l8s.io/v1alpha1
-        kind: User
-        metadata: {name: ana}
-        spec: {clearance: [finance, legal]}
-        ---
-        apiVersion: l8s.io/v1alpha1
-        kind: User
-        metadata: {name: lee}
-        spec: {clearance: [legal]}
-        EOF
-        # The CLI under an operator's identity: a member of l8s:operators, as the admission policy requires.
-        kubectl config view --raw -o json | jq '.users[].user += {"as": "ci-operator", "as-groups": ["l8s:operators"]}' > "$RUNNER_TEMP/operator.json"
-        operator() { KUBECONFIG="$RUNNER_TEMP/operator.json" l8s -n lemonade "$@"; }
-        KEY_FINANCE=$(operator session create --user ana --label finance --expires 1h)
-        KEY_FINANCE_LEGAL=$(operator session create --user ana --label finance,legal --expires 1h)
-        KEY_LEGAL=$(operator session create --user lee --label legal --expires 1h)
-        KEY_CLOSED=$(operator session create --user lee --label legal --expires 1h)
-        printf '%s' "$KEY_CLOSED" | operator session close
+        l8s user add ana --clearance finance,legal
+        l8s user add lee --clearance legal
+        l8s user list
+        # Keys are issued as a member of l8s:operators, as the admission policy requires.
+        export L8S_AS=ci-operator L8S_AS_GROUPS=l8s:operators
+        KEY_FINANCE=$(l8s key create --user ana --label finance --expires 1h)
+        KEY_FINANCE_LEGAL=$(l8s key create --user ana --label finance,legal --expires 1h)
+        KEY_LEGAL=$(l8s key create --user lee --label legal --expires 1h)
+        KEY_CLOSED=$(l8s key create --user lee --label legal --expires 1h)
+        printf '%s' "$KEY_CLOSED" | l8s key close
         # A key past its expiry, made as an operator could, without the CLI's margin.
         KEY_EXPIRED=l8s-$(openssl rand -hex 32)
         expired=$(printf '%s' "$KEY_EXPIRED" | sha256sum | cut -d' ' -f1)
         uid=$(kubectl -n lemonade get user lee -o jsonpath='{.metadata.uid}')
-        KUBECONFIG="$RUNNER_TEMP/operator.json" kubectl -n lemonade create -f - <<EOF
+        kubectl -n lemonade create --as ci-operator --as-group l8s:operators -f - <<EOF
         apiVersion: l8s.io/v1alpha1
         kind: Session
         metadata:
@@ -247,23 +238,29 @@ runs:
           ownerReferences: [{apiVersion: l8s.io/v1alpha1, kind: User, name: lee, uid: $uid}]
         spec: {label: [legal], expiresAt: "2026-01-01T00:00:00Z"}
         EOF
-        kubectl -n lemonade get sessions
-        # Someone outside l8s:operators can't issue a key.
-        if refused=$(l8s -n lemonade session create --user lee --label legal --expires 1h 2>&1); then
+        l8s key list
+        # Someone outside l8s:operators can't issue a key, and l8s says how to act as one.
+        if refused=$(L8S_AS='' L8S_AS_GROUPS='' l8s key create --user lee --label legal --expires 1h 2>&1); then
           echo "a key was issued outside l8s:operators"
           exit 1
         fi
-        grep -F 'only l8s:operators create sessions' <<< "$refused"
+        grep -F 'only l8s:operators create sessions: issue keys as a member, with --as' <<< "$refused"
+        if missing=$(l8s key create --user nobody 2>&1); then
+          echo "a key was issued to no User"
+          exit 1
+        fi
+        grep -F 'no User nobody in lemonade: l8s user add nobody makes one' <<< "$missing"
         export KEY_FINANCE KEY_FINANCE_LEGAL KEY_LEGAL KEY_CLOSED KEY_EXPIRED
-        kubectl -n lemonade get secret lemonade-gateway-tls -o jsonpath='{.data.ca\.crt}' | base64 -d > "$RUNNER_TEMP/l8s-ca.pem"
-        export GATEWAY_CA=$RUNNER_TEMP/l8s-ca.pem
         if [ "$LOAD_BALANCER" = true ]; then
           kubectl -n lemonade wait --for=jsonpath='{.status.loadBalancer.ingress}' svc/lemonade --timeout=2m
-          url=https://$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}'):13308
+          eval "$(l8s env --shell sh)"
+          url=${OPENAI_BASE_URL%/v1}
         else
-          kubectl -n lemonade port-forward svc/lemonade 13308 >"$RUNNER_TEMP/port-forward-gateway.log" 2>&1 &
+          l8s forward >"$RUNNER_TEMP/port-forward-gateway.log" 2>&1 &
+          eval "$(l8s env --shell sh --gateway-url https://localhost:13308/v1)"
           url=https://localhost:13308
         fi
+        export GATEWAY_CA=$L8S_CA
         curl -sf --cacert "$GATEWAY_CA" --retry 60 --retry-delay 1 --retry-all-errors -o /dev/null "$url/readyz" ||
           { echo "the gateway didn't become ready at $url"; exit 1; }
         # Control deletes an expired session once it sees it, after every session made before it: then the tests' keys are all known.
