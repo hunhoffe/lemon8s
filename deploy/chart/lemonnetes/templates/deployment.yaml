@@ -4,7 +4,7 @@
 {{- /* With the gateway, a memory request keeps Lemonade from being the first pod a node short of
 memory evicts; a memory limit alone already sets the request, as Kubernetes defaults it. */}}
 {{- if and .Values.gateway.enabled (not (hasKey $requests "memory")) (not (hasKey $limits "memory")) }}
-{{- $_ := set $requests "memory" (printf "%dMi" (add 512 (mul (len (.Values.engines | default list)) .Values.engineMemoryMiB))) }}
+{{- $_ := set $requests "memory" (printf "%dMi" (add 512 (mul (len (include "l8s.engines" . | fromJsonArray)) .Values.engineMemoryMiB))) }}
 {{- end }}
 apiVersion: apps/v1
 kind: Deployment
@@ -80,6 +80,15 @@ spec:
             - -c
             - |
               set -eu
+              {{- /* No core file of Lemonade or its engines, unless the host pipes cores to a handler that ignores the limit. */}}
+              ulimit -c 0
+              scope=/proc/sys/kernel/yama/ptrace_scope
+              if [ ! -e "$scope" ]; then
+                echo "l8s: the host's kernel has no Yama, so nothing stops one engine from reading another's memory through ptrace"
+              elif [ "$(cat "$scope")" = 0 ]; then
+                echo "l8s: set kernel.yama.ptrace_scope to 1 or more on the host, as the README says; at 0, one engine can read another's memory through ptrace"
+                exit 1
+              fi
               {{- include "l8s.offline" . | nindent 14 }}
               exec lemond --host 0.0.0.0 --no-broadcast
           env:

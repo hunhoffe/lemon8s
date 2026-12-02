@@ -3,7 +3,18 @@
 {{- if ne $source "existing" }}
 {{- $service := printf "%s.%s.svc" .Release.Name .Release.Namespace }}
 {{- $dnsNames := concat (list .Release.Name (printf "%s.%s" .Release.Name .Release.Namespace) $service "localhost") (.Values.tls.dnsNames | default list) | uniq }}
-{{- $ipAddresses := concat (list "127.0.0.1") (.Values.tls.ipAddresses | default list) | uniq }}
+{{- $ipAddresses := .Values.tls.ipAddresses | default list }}
+{{- /* Without addresses of your own, the Node's, where K3s's ServiceLB serves the gateway. */}}
+{{- if not (or $ipAddresses .Values.tls.dnsNames) }}
+{{- with include "l8s.node" . }}
+{{- range dig "status" "addresses" list (lookup "v1" "Node" "" .) }}
+{{- if has .type (list "InternalIP" "ExternalIP") }}
+{{- $ipAddresses = append $ipAddresses .address }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $ipAddresses = concat (list "127.0.0.1") $ipAddresses | uniq }}
 {{- if eq $source "cert-manager" }}
 apiVersion: cert-manager.io/v1
 kind: Issuer

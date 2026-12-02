@@ -341,7 +341,7 @@ impl Gateway {
                     .models
                     .iter()
                     .map(|m| {
-                        let created = m.created.map_or(0, jiff::Timestamp::as_second);
+                        let created = m.created.map_or(0, k8s_openapi::jiff::Timestamp::as_second);
                         json!({"id": m.name, "object": "model", "created": created, "owned_by": "l8s"})
                     })
                     .collect();

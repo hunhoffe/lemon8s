@@ -20,9 +20,9 @@ use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use clap::{Parser, Subcommand};
 use control::KeyHash;
 use control::crd::{Session, SessionSpec, User, definitions};
-use jiff::{SignedDuration, Span, SpanRelativeTo, Timestamp};
 use k8s_openapi::api::apps::v1::Deployment;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
+use k8s_openapi::jiff::{SignedDuration, Span, SpanRelativeTo, Timestamp};
 use kube::api::{DeleteParams, ListParams, ObjectMeta, PostParams};
 use kube::{Api, Client, Resource};
 

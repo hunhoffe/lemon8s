@@ -5,7 +5,7 @@
 {{- $requests := (.Values.resources).requests | default dict }}
 {{- /* Each recipe and the backend a model sets in its recipeOptions, or none for the recipe's default. */}}
 {{- $builds := list }}
-{{- range .Values.models }}
+{{- range include "l8s.models" . | fromJsonArray }}
 {{- $backend := get (.recipeOptions | default dict) (printf "%s_backend" .recipe) | toString }}
 {{- $builds = append $builds (printf "%s:%s" .recipe (ternary "" $backend (eq $backend "auto"))) }}
 {{- end }}

@@ -15,67 +15,75 @@
     "models": {
       "type": ["array", "null"],
       "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["name", "recipe", "checkpoints"],
-        "if": {"properties": {"recipe": {"not": {"enum": ["vllm", "flm"]}}}},
-        "then": {"properties": {"checkpoints": {"additionalProperties": {"required": ["files"]}}}},
-        "else": {"properties": {"checkpoints": {"additionalProperties": {"not": {"required": ["files"]}}}}},
-        "properties": {
-          "name": {
+        "anyOf": [
+          {
             "type": "string",
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
           },
-          "recipe": {
-            "enum": ["llamacpp", "llamacpp-hrx", "vllm", "flm", "whispercpp", "kokoro", "sd-cpp"]
-          },
-          "recipeOptions": {
-            "type": "object"
-          },
-          "labels": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "source": {
-            "type": "string"
-          },
-          "approvedFor": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "checkpoints": {
+          {
             "type": "object",
-            "required": ["main"],
-            "propertyNames": {
-              "pattern": "^[a-z0-9_]+$"
-            },
-            "additionalProperties": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["checkpoint"],
-              "properties": {
-                "checkpoint": {
+            "additionalProperties": false,
+            "required": ["name", "recipe", "checkpoints"],
+            "if": {"properties": {"recipe": {"not": {"enum": ["vllm", "flm"]}}}},
+            "then": {"properties": {"checkpoints": {"additionalProperties": {"required": ["files"]}}}},
+            "else": {"properties": {"checkpoints": {"additionalProperties": {"not": {"required": ["files"]}}}}},
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+              },
+              "recipe": {
+                "enum": ["llamacpp", "llamacpp-hrx", "vllm", "flm", "whispercpp", "kokoro", "sd-cpp"]
+              },
+              "recipeOptions": {
+                "type": "object"
+              },
+              "labels": {
+                "type": "array",
+                "items": {
                   "type": "string"
+                }
+              },
+              "source": {
+                "type": "string"
+              },
+              "approvedFor": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "checkpoints": {
+                "type": "object",
+                "required": ["main"],
+                "propertyNames": {
+                  "pattern": "^[a-z0-9_]+$"
                 },
-                "files": {
+                "additionalProperties": {
                   "type": "object",
-                  "minProperties": 1,
-                  "propertyNames": {
-                    "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$"
-                  },
-                  "additionalProperties": {
-                    "type": "string",
-                    "pattern": "^[0-9a-f]{64}$"
+                  "additionalProperties": false,
+                  "required": ["checkpoint"],
+                  "properties": {
+                    "checkpoint": {
+                      "type": "string"
+                    },
+                    "files": {
+                      "type": "object",
+                      "minProperties": 1,
+                      "propertyNames": {
+                        "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$"
+                      },
+                      "additionalProperties": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}$"
+                      }
+                    }
                   }
                 }
               }
             }
           }
-        }
+        ]
       }
     },
     "engines": {
@@ -299,6 +307,9 @@
         },
         "type": {
           "enum": ["LoadBalancer", "NodePort", "ClusterIP"]
+        },
+        "externalTrafficPolicy": {
+          "enum": ["", "Cluster", "Local"]
         }
       }
     },

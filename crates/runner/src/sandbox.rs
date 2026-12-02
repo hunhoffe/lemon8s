@@ -150,7 +150,7 @@ impl Sandboxes {
             .fill(&mut suffix)
             .map_err(|_| Failed("no randomness for a sandbox's name".to_owned()))?;
         let name = format!("run-{}", hex::encode(suffix));
-        let shutdown = jiff::Timestamp::now()
+        let shutdown = k8s_openapi::jiff::Timestamp::now()
             .checked_add(self.limit + START_TIMEOUT + CLAIM_MARGIN)
             .map_err(|_| Failed("the clock is out of range".to_owned()))?;
         let claim: DynamicObject = serde_json::from_value(json!({
