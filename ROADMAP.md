@@ -125,9 +125,9 @@ Lemonnetes aims to run on any host Lemonade serves from, with a GPU, an NPU, or 
 
 ### More routes
 
-- **What it is:** `/v1/completions` and embeddings, for Continue's autocomplete and indexing; reranking, speech, and images, as label-checked routes with an engine per label; and CORS for Open WebUI's direct connections.
+- **What it is:** `/v1/completions`, for Continue's autocomplete; Lemonade's routes that take an image, such as image edits; streamed speech; and CORS for Open WebUI's direct connections.
 - **Why:** clients a team uses need them.
-- **Evidence:** on the prototype, embedding, reranking, speech, and image engines answered from a pod.
+- **Evidence:** Lemonade 2026.48.3 serves each of them: `/v1/completions`, image edits, variations, and upscaling, and speech streamed as it's made.
 - **Brought in by:** a client a team uses needing the route.
 
 ## Design analysis only
