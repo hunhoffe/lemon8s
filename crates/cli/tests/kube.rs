@@ -7,7 +7,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use control::crd;
-use k8s_openapi::api::core::v1::Namespace;
+use k8s_openapi::api::core::v1::{Namespace, Service};
 use k8s_openapi::api::rbac::v1::{ClusterRole, ClusterRoleBinding};
 use k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::CustomResourceDefinition;
 use kube::api::{DeleteParams, Patch, PatchParams};
@@ -120,5 +120,71 @@ async fn status_reports_a_refused_list_instead_of_no_engines() {
     assert!(
         stderr.starts_with("l8s: listing Models: ") && stderr.contains("forbidden"),
         "{stderr}"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "needs a test cluster in L8S_KUBECONFIG"]
+async fn env_and_forward_agree_on_the_service_s_port() {
+    let path = std::env::var("L8S_KUBECONFIG")
+        .expect("set L8S_KUBECONFIG to the test cluster's kubeconfig");
+    let config = Config::from_custom_kubeconfig(
+        Kubeconfig::read_from(&path).unwrap(),
+        &KubeConfigOptions::default(),
+    )
+    .await
+    .unwrap();
+    let client = Client::try_from(config).unwrap();
+    let apply = PatchParams::apply("l8s-cli-test").force();
+    let namespace = format!("l8s-cli-port-{}", std::process::id());
+    let namespaces = Api::<Namespace>::all(client.clone());
+    namespaces
+        .patch(
+            &namespace,
+            &apply,
+            &Patch::Apply(
+                json!({"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": namespace}}),
+            ),
+        )
+        .await
+        .unwrap();
+    Api::<Service>::namespaced(client, &namespace)
+        .patch(
+            "lemonade",
+            &apply,
+            &Patch::Apply(json!({
+                "apiVersion": "v1", "kind": "Service", "metadata": {"name": "lemonade"},
+                "spec": {"type": "ClusterIP", "ports": [{"name": "https", "port": 13310}]}
+            })),
+        )
+        .await
+        .unwrap();
+    let l8s = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_l8s"))
+            .args(args)
+            .args(["-n", &namespace, "--dry-run"])
+            .env("L8S_KUBECONFIG", &path)
+            .env("XDG_CONFIG_HOME", std::env::temp_dir().join(&namespace))
+            .output()
+            .unwrap()
+    };
+    let env = l8s(&["env", "--shell", "sh", "--ca", "ca.pem"]);
+    let forward = l8s(&["forward"]);
+    namespaces
+        .delete(&namespace, &DeleteParams::default())
+        .await
+        .unwrap();
+
+    assert!(
+        String::from_utf8_lossy(&env.stdout)
+            .contains("export OPENAI_BASE_URL='https://localhost:13310/v1'"),
+        "{}",
+        String::from_utf8_lossy(&env.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&forward.stdout)
+            .starts_with("would forward https://localhost:13310 "),
+        "{}",
+        String::from_utf8_lossy(&forward.stderr)
     );
 }

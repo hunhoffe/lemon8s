@@ -310,15 +310,21 @@ impl Shell {
     }
 }
 
-/// The gateway's URL: the load balancer's address where the cluster gives one, else localhost,
-/// where `l8s forward` serves it.
-pub fn gateway_url(service: &Service, os: Os) -> String {
-    let port = service
+/// The port the gateway's Service serves on, where `l8s forward` listens too.
+pub fn service_port(service: &Service) -> u16 {
+    service
         .spec
         .as_ref()
         .and_then(|s| s.ports.as_ref())
         .and_then(|p| p.first())
-        .map_or(13308, |p| p.port);
+        .and_then(|p| u16::try_from(p.port).ok())
+        .unwrap_or(13308)
+}
+
+/// The gateway's URL: the load balancer's address where the cluster gives one, else localhost,
+/// where `l8s forward` serves it.
+pub fn gateway_url(service: &Service, os: Os) -> String {
+    let port = service_port(service);
     let address = service
         .status
         .as_ref()
@@ -472,9 +478,18 @@ pub async fn logs(
 pub async fn forward(
     client: Client,
     settings: &Settings,
-    port: u16,
+    port: Option<u16>,
     dry_run: bool,
 ) -> Result<(), String> {
+    let port = match port {
+        Some(port) => port,
+        None => service_port(
+            &Api::<Service>::namespaced(client.clone(), &settings.namespace)
+                .get(&settings.release)
+                .await
+                .map_err(|e| format!("reading Service {}: {e}", settings.release))?,
+        ),
+    };
     if dry_run {
         println!(
             "would forward https://localhost:{port} to the gateway in {}",

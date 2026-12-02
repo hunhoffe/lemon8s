@@ -143,9 +143,9 @@ enum Command {
     },
     /// Serve the gateway at localhost, through the API server, until interrupted.
     Forward {
-        /// The local port.
-        #[arg(long, default_value_t = 13308)]
-        port: u16,
+        /// The local port [default: the gateway's Service's, which l8s env names].
+        #[arg(long)]
+        port: Option<u16>,
     },
     /// Print a log: Lemonade's, the gateway's, or the model download's.
     Logs {
