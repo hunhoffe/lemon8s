@@ -389,11 +389,15 @@ impl Gateway {
             budget,
             body,
         } = self.read(request).await?;
+        // A form moves in, so only its parts stay held; a JSON body is checked in place.
+        let json;
         let checked = if route == Route::Transcriptions {
+            json = Bytes::new();
             let content_type = content_type.as_ref().and_then(|v| v.to_str().ok());
-            fields::check_form(route, content_type, body.clone()).await?
+            fields::check_form(route, content_type, body).await?
         } else {
-            fields::check(route, &body)?
+            json = body;
+            fields::check(route, &json)?
         };
         let requested = checked.model.clone();
         let model = Name::new(requested.as_str()).map_err(|_| {
@@ -455,7 +459,7 @@ impl Gateway {
         let sent = Bytes::from(checked.body_for(&format!("user.{}", engine.deployment)));
         let sent_type = checked.content_type();
         drop(checked);
-        drop(body);
+        drop(json);
         let upstream = Request::post(format!(
             "{}{path}",
             (self.engine_url)(&engine.engine_service)
