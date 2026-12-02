@@ -23,7 +23,8 @@ enum Unserved {
 }
 
 fn served(tool: &Tool) -> Result<(), Unserved> {
-    if tool.spec.isolation != Isolation::PerCall {
+    // An internet tool serves public sessions only, so its one instance is the per-label one.
+    if tool.spec.isolation == Isolation::PerLabel && !tool.spec.capabilities.internet {
         Err(Unserved::PerLabelNotBuilt)
     } else if tool.spec.approval != Approval::Never {
         Err(Unserved::ApprovalNotBuilt)
@@ -43,7 +44,7 @@ impl Control {
             let (reason, message) = match unserved {
                 Unserved::PerLabelNotBuilt => (
                     "PerLabelNotBuilt",
-                    "isolation perLabel isn't built yet: use perCall",
+                    "isolation perLabel is built only for a tool that reaches the internet: use perCall",
                 ),
                 Unserved::ApprovalNotBuilt => (
                     "ApprovalNotBuilt",
@@ -337,6 +338,28 @@ mod tests {
         assert_eq!(
             message,
             "serves public sessions only, since it reaches the internet"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_per_label_tool_that_reaches_the_internet_serves_public_sessions() {
+        let mut world = world(&[&[]]);
+        let mut fetch = tool("fetch", &[], true);
+        fetch.spec.isolation = crate::crd::Isolation::PerLabel;
+        let [(_, accepted, _, message), _] = world.control.tool_conditions(&fetch);
+        assert!(accepted);
+        assert_eq!(
+            message,
+            "serves public sessions only, since it reaches the internet"
+        );
+        world
+            .tools
+            .apply_watcher_event(&watcher::Event::Apply(fetch));
+        assert_eq!(denial(&world.control, 0, "fetch"), None);
+        assert_eq!(
+            world.control.tools_config()["binds"][0]["listeners"][0]["routes"][0]["backends"][0]["mcp"]
+                ["targets"][0]["name"],
+            "fetch"
         );
     }
 
