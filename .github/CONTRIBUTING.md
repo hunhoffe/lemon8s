@@ -141,7 +141,7 @@ export OPENAI_API_KEY
 kill "$forward"
 ```
 
-Then issue keys as a member of `l8s:operators`, one closed and one expired, and run the gateway's tests, then the download Job's; both upgrade the install, so they run only with `--upgrades`. Control deletes the expired Session after every one made before it, so once it's gone, the gateway knows every key:
+Then issue keys as a member of `l8s:operators`, one closed and one expired, and run the gateway's tests, then the download Job's; both upgrade the install, so they run only with `--upgrades`. `-m "not slow"` skips the tests marked `slow`, which download more than 1 GB; run them with `-m slow`. Control deletes the expired Session after every one made before it, so once it's gone, the gateway knows every key:
 
 ```bash
 kubectl -n lemonade apply -f - <<'EOF'
@@ -170,7 +170,7 @@ export GATEWAY_CA=/tmp/l8s-e2e/l8s-ca.pem
 kubectl -n lemonade port-forward svc/lemonade 13308 >/tmp/l8s-e2e/port-forward-gateway.log 2>&1 &
 curl -sf --cacert "$GATEWAY_CA" --retry 60 --retry-delay 1 --retry-all-errors -o /dev/null https://localhost:13308/readyz
 kubectl -n lemonade wait --for=delete "session/$expired" --timeout=2m
-.venv/bin/pytest tests/e2e/test_gateway.py --backend cpu --model Qwen3-0.6B --gateway https://localhost:13308 --upgrades
+.venv/bin/pytest tests/e2e/test_gateway.py --backend cpu --model Qwen3-0.6B --gateway https://localhost:13308 --upgrades -m "not slow"
 .venv/bin/pytest tests/e2e/test_download.py --upgrades
 ```
 
