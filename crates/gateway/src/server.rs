@@ -29,6 +29,8 @@ use crate::fields::{self, Route};
 use crate::label;
 use crate::refusal::Refusal;
 
+mod mcp;
+
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 pub type Body = BoxBody<Bytes, BoxError>;
 
@@ -51,18 +53,36 @@ const PING: &[u8] = b"event: ping\ndata: {\"type\": \"ping\"}\n\n";
 /// Requests that may wait for an engine, beyond those it works on, until P5c's queue.
 const ENGINE_WAITING: usize = 32;
 
-/// The paths the gateway serves: each route's, which takes POST, and the model list's, which takes
-/// GET.
-const PATHS: [(&str, Option<Route>); 9] = [
-    ("/v1/chat/completions", Some(Route::ChatCompletions)),
-    ("/v1/responses", Some(Route::Responses)),
-    ("/v1/messages", Some(Route::Messages)),
-    ("/v1/embeddings", Some(Route::Embeddings)),
-    ("/v1/rerank", Some(Route::Rerank)),
-    ("/v1/audio/transcriptions", Some(Route::Transcriptions)),
-    ("/v1/audio/speech", Some(Route::Speech)),
-    ("/v1/images/generations", Some(Route::ImageGenerations)),
-    ("/v1/models", None),
+/// What a path serves: an engine's route, which takes POST; the model list, which takes GET; or
+/// the tools, which take POST and DELETE.
+#[derive(Clone, Copy)]
+enum Served {
+    Engine(Route),
+    Models,
+    Tools,
+}
+
+/// The paths the gateway serves.
+const PATHS: [(&str, Served); 10] = [
+    (
+        "/v1/chat/completions",
+        Served::Engine(Route::ChatCompletions),
+    ),
+    ("/v1/responses", Served::Engine(Route::Responses)),
+    ("/v1/messages", Served::Engine(Route::Messages)),
+    ("/v1/embeddings", Served::Engine(Route::Embeddings)),
+    ("/v1/rerank", Served::Engine(Route::Rerank)),
+    (
+        "/v1/audio/transcriptions",
+        Served::Engine(Route::Transcriptions),
+    ),
+    ("/v1/audio/speech", Served::Engine(Route::Speech)),
+    (
+        "/v1/images/generations",
+        Served::Engine(Route::ImageGenerations),
+    ),
+    ("/mcp", Served::Tools),
+    ("/v1/models", Served::Models),
 ];
 
 /// Told once whether an engine's answer was whole.
@@ -83,6 +103,8 @@ pub struct Gateway {
     engine_parallel: usize,
     client: Client<HttpConnector, BoxBody<Bytes, Infallible>>,
     engines: Mutex<HashMap<String, Admission>>,
+    /// agentgateway's MCP endpoint, if this install serves tools.
+    tools: Option<String>,
 }
 
 /// Admission to one engine: the first answers at once, the second those and the ones waiting.
@@ -203,7 +225,15 @@ impl Gateway {
                 .pool_max_idle_per_host(0)
                 .build(connector),
             engines: Mutex::default(),
+            tools: None,
         }
+    }
+
+    /// Serves `/mcp` through agentgateway at `url`.
+    #[must_use]
+    pub fn with_tools(mut self, url: String) -> Self {
+        self.tools = Some(url);
+        self
     }
 
     pub async fn handle<B>(
@@ -222,9 +252,15 @@ impl Gateway {
                 Err(_) => full(StatusCode::SERVICE_UNAVAILABLE, "text/plain", "not ready"),
             });
         }
-        let route = match PATHS.iter().find(|(served, _)| *served == path) {
-            Some((_, None)) if request.method() == Method::GET => None,
-            Some((_, Some(route))) if request.method() == Method::POST => Some(*route),
+        let method = request.method();
+        let served = match PATHS.iter().find(|(served, _)| *served == path) {
+            Some((_, served @ Served::Models)) if method == Method::GET => *served,
+            Some((_, served @ Served::Engine(_))) if method == Method::POST => *served,
+            Some((_, served @ Served::Tools))
+                if [Method::POST, Method::DELETE].contains(method) =>
+            {
+                *served
+            }
             Some(_) => {
                 return Ok(refused(
                     &Refusal::new(
@@ -286,12 +322,13 @@ impl Gateway {
             Ok(label) => label,
             Err(reply) => return Ok(unauthenticated(&reply.into())),
         };
-        let response = match route {
-            None => self.models(&key),
-            Some(route) => self
+        let response = match served {
+            Served::Models => self.models(&key),
+            Served::Engine(route) => self
                 .forward(route, key, request)
                 .await
                 .unwrap_or_else(|refusal| refused(&refusal, anthropic)),
+            Served::Tools => self.call_tools(key, &label, request).await,
         };
         // Once the session is known, every answer carries its label, refusals included.
         Ok(labeled(response, &label))
@@ -315,8 +352,8 @@ impl Gateway {
         }
     }
 
-    /// Reads the body once the byte budget has room for it.
-    async fn read<B>(&self, request: Request<B>) -> Result<Received, Refusal>
+    /// Reads the body, of at most `max` bytes, once the byte budget has room for it.
+    async fn read<B>(&self, request: Request<B>, max: usize) -> Result<Received, Refusal>
     where
         B: http_body::Body<Data = Bytes>,
         B::Error: Into<BoxError>,
@@ -333,9 +370,9 @@ impl Gateway {
                 .to_str()
                 .ok()
                 .and_then(|v| v.parse::<usize>().ok())
-                .filter(|n| *n <= MAX_BODY)
+                .filter(|n| *n <= max)
                 .ok_or_else(too_large)?,
-            None => MAX_BODY,
+            None => max,
         };
         let budget = tokio::time::timeout(
             BODY_TIMEOUT,
@@ -360,7 +397,7 @@ impl Gateway {
         let content_type = request.headers().get(CONTENT_TYPE).cloned();
         let collected = tokio::time::timeout(
             BODY_TIMEOUT,
-            Limited::new(request.into_body(), MAX_BODY).collect(),
+            Limited::new(request.into_body(), max).collect(),
         )
         .await
         .map_err(|_| {
@@ -396,7 +433,7 @@ impl Gateway {
             content_type,
             budget,
             body,
-        } = self.read(request).await?;
+        } = self.read(request, MAX_BODY).await?;
         // A form moves in, so only its parts stay held; a JSON body is checked in place.
         let json;
         let checked = if route == Route::Transcriptions {

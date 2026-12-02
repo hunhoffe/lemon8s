@@ -141,14 +141,18 @@ async fn run() -> Result<(), String> {
         std::env::var("L8S_TOOLS_CONFIGMAP").ok(),
     )
     .map_err(|e| e.to_string())?;
-    let gateway = Arc::new(Gateway::new(
+    let mut gateway = Gateway::new(
         control,
         lemonade_key,
         Box::new(move |service| format!("http://{service}.{namespace}.svc:{LEMONADE_PORT}")),
         BODY_BUDGET,
         Duration::from_secs(idle_seconds),
         engine_parallel,
-    ));
+    );
+    if let Ok(url) = std::env::var("L8S_AGENTGATEWAY_URL") {
+        gateway = gateway.with_tools(url);
+    }
+    let gateway = Arc::new(gateway);
     tokio::spawn(certificate.watch());
     let listener = TcpListener::bind(LISTEN)
         .await
