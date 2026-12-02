@@ -135,8 +135,10 @@ enum Command {
         /// The gateway's URL [default: its Service's].
         #[arg(long, env = "L8S_GATEWAY_URL")]
         gateway_url: Option<String>,
-        /// The certificate apps trust [default: the gateway's, saved in l8s's directory].
-        #[arg(long, env = "L8S_CA")]
+        #[arg(
+            long,
+            help = "The certificate apps trust [default: the gateway's, saved in l8s's directory]. l8s prints its path as L8S_CA, and never reads that variable, so each run saves the gateway's current one"
+        )]
         ca: Option<PathBuf>,
     },
     /// Serve the gateway at localhost, through the API server, until interrupted.
