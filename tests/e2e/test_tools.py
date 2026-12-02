@@ -190,12 +190,29 @@ def test_each_call_runs_in_a_new_sandbox_deleted_after_it(gateway, keys):
     mcp = Mcp(gateway, keys["finance"]).start()
     first = ran(mcp.run("shell", "hostname; echo left > /tmp/marker"))
     second = ran(mcp.run("shell", "hostname; cat /tmp/marker || echo none"))
+    used = {first["stdout"].split()[0], second["stdout"].split()[0]}
 
-    assert first["stdout"].split()[0] != second["stdout"].split()[0], (first, second)
+    assert len(used) == 2, (first, second)
     assert second["stdout"].split()[1] == "none", second
+    # Deleted after its call: only the warm pool's waiting sandboxes remain, none of them used.
     deadline = time.monotonic() + 60
-    while kubectl("-n", SANDBOXES, "get", "sandboxclaims,pods", "-o", "name").strip():
-        assert time.monotonic() < deadline, "a sandbox outlived its call"
+    while True:
+        claims = kubectl("-n", SANDBOXES, "get", "sandboxclaims", "-o", "name").strip()
+        pods = set(
+            kubectl(
+                "-n",
+                SANDBOXES,
+                "get",
+                "pods",
+                "-o",
+                "jsonpath={.items[*].metadata.name}",
+            ).split()
+        )
+        if not claims and not pods & used:
+            break
+        assert time.monotonic() < deadline, (
+            f"a sandbox outlived its call: {claims} {pods}"
+        )
         time.sleep(2)
 
 

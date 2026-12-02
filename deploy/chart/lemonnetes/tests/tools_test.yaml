@@ -195,7 +195,7 @@ tests:
         documentSelector: {path: kind, value: NetworkPolicy}
       - equal:
           path: spec.hard.pods
-          value: "8"
+          value: "9"
         documentSelector: {path: kind, value: ResourceQuota}
 
   - it: makes each sandbox a pod with no network, token, or grace, ready only once it reaches neither cluster DNS nor the internet
@@ -236,12 +236,12 @@ tests:
           path: spec.podTemplate.spec.runtimeClassName
           value: kata
 
-  - it: keeps no sandbox waiting, and lets the code runner claim, exec in, and delete only sandboxes
+  - it: keeps one sandbox waiting, and lets the code runner claim, exec in, and delete only sandboxes
     template: cluster.yaml
     asserts:
       - equal:
           path: spec.replicas
-          value: 0
+          value: 1
         documentSelector: {path: kind, value: SandboxWarmPool}
       - equal:
           path: rules
@@ -272,3 +272,18 @@ tests:
             name: SESSION_KEY
             valueFrom: {secretKeyRef: {name: team-agentgateway, key: key}}
         documentIndex: 1
+
+  - it: keeps no sandbox waiting when set to none, and counts waiting ones in the pod quota
+    template: cluster.yaml
+    set:
+      tools.codeRunner.warmSandboxes: 0
+      tools.codeRunner.parallel: 3
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 0
+        documentSelector: {path: kind, value: SandboxWarmPool}
+      - equal:
+          path: spec.hard.pods
+          value: "6"
+        documentSelector: {path: kind, value: ResourceQuota}

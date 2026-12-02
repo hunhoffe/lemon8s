@@ -45,6 +45,7 @@ tools:
     approvedFor: [finance]
     runSeconds: 10
     parallel: 2
+    warmSandboxes: 0
     resources:
       limits:
         memory: 128Mi

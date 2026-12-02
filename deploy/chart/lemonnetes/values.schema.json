@@ -223,6 +223,11 @@
               "minimum": 1,
               "maximum": 64
             },
+            "warmSandboxes": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 64
+            },
             "resources": {
               "type": ["object", "null"]
             },

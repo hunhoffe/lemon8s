@@ -1,5 +1,5 @@
-//! One sandbox per call: claimed from agent-sandbox's warm pool, which keeps none waiting, so each
-//! claim starts a new pod from the template; run once through the API server's exec; deleted.
+//! One sandbox per call: claimed from agent-sandbox's warm pool, which hands each claim a pod no
+//! call has used; run once through the API server's exec; deleted.
 
 use std::time::Duration;
 

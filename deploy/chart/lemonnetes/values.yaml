@@ -109,6 +109,10 @@ tools:
     # How long one program may run, in seconds, and how many run at once.
     runSeconds: 30
     parallel: 4
+    # Sandboxes started ahead of calls, so a call doesn't wait about 2 s for a new sandbox's
+    # NetworkPolicy to apply. Each call still takes a sandbox no call has used, deleted after it.
+    # Each waiting sandbox holds its resources' requests. 0: none.
+    warmSandboxes: 1
     resources:
       requests:
         cpu: 50m

@@ -325,7 +325,7 @@ Checked instead:
 
 The code runner is Lemonnetes's own MCP server, in the gateway's image, built on the MCP project's Rust SDK and kube. No open-source MCP server ran each call in a fresh sandbox: agent-sandbox's own lets the model create, name, and keep sandboxes across calls, and Pyodide-based servers run code in their own process. Its one tool, `run`, takes a Python program or a shell script. Each call:
 
-1. claims a sandbox from an agent-sandbox v1.0.12 warm pool that keeps none waiting, so the claim starts a new pod;
+1. claims a sandbox from an agent-sandbox v1.0.12 warm pool, which hands each claim a pod no call has used, one it started ahead or a new one;
 2. waits until the sandbox is ready, which it is only once it reaches neither cluster DNS nor the internet ([below](#a-sandbox-per-call-on-main));
 3. writes the program to its stdin through the API server's exec, so the sandbox has no port of its own;
 4. returns the exit code and the first 64 KiB of stdout and of stderr, with their full sizes;
@@ -333,7 +333,7 @@ The code runner is Lemonnetes's own MCP server, in the gateway's image, built on
 
 A program runs for at most `tools.codeRunner.runSeconds`, 30 by default, and the runner runs `tools.codeRunner.parallel` at once, 4 by default, answering more with a busy error. A claim carries a shutdown time, so agent-sandbox deletes it if the runner stops first. The runner is stateless and answers in JSON; it sees every label's programs and output in flight, and keeps none. Only agentgateway reaches it, and it reaches only the API server. It counts each sandbox's start and each call's outcome, on a metrics port of its own.
 
-In kind on a Strix Halo's CPU, shared with other users, a sandbox was ready a median of 2.90 s after its claim, against 0.90 s without the network check ([findings](findings.md#a-new-sandbox-reached-the-internet-and-the-api-server-before-its-networkpolicy-applied-waiting-until-it-reaches-neither-cluster-dns-nor-the-internet-made-a-sandboxs-start-290-s)).
+The pool keeps `tools.codeRunner.warmSandboxes` sandboxes waiting, 1 by default, so a call usually takes one whose policy already applies. In kind on a Strix Halo's CPU, shared with other users, a call 5 s after the one before ran 63 ms after its claim, with one sandbox waiting; with none waiting, a sandbox was ready a median of 2.90 s after its claim, against 0.90 s without the network check ([findings](findings.md#a-new-sandbox-reached-the-internet-and-the-api-server-before-its-networkpolicy-applied-waiting-until-it-reaches-neither-cluster-dns-nor-the-internet-made-a-sandboxs-start-290-s)).
 
 ### A sandbox per call (on main)
 

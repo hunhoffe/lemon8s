@@ -120,7 +120,7 @@ spec:
     - Ingress
     - Egress
 ---
-# Sandboxes past the runs at once are deleting, each within seconds.
+# Sandboxes past the runs at once are warm, or deleting, each within seconds.
 apiVersion: v1
 kind: ResourceQuota
 metadata:
@@ -130,7 +130,7 @@ metadata:
     {{- include "l8s.codeRunnerLabels" . | nindent 4 }}
 spec:
   hard:
-    pods: {{ mul .Values.tools.codeRunner.parallel 2 | quote }}
+    pods: {{ add (mul .Values.tools.codeRunner.parallel 2) .Values.tools.codeRunner.warmSandboxes | quote }}
 ---
 apiVersion: extensions.agents.x-k8s.io/v1beta1
 kind: SandboxTemplate
@@ -204,7 +204,8 @@ spec:
           emptyDir:
             sizeLimit: 64Mi
 ---
-# None waiting: each claim starts a new pod, so no call finds another's.
+# Started ahead, so a sandbox's NetworkPolicy applies before a call claims it; each claim takes a pod no
+# call has used, and deleting the claim deletes the pod.
 apiVersion: extensions.agents.x-k8s.io/v1beta1
 kind: SandboxWarmPool
 metadata:
@@ -213,7 +214,7 @@ metadata:
   labels:
     {{- include "l8s.codeRunnerLabels" . | nindent 4 }}
 spec:
-  replicas: 0
+  replicas: {{ .Values.tools.codeRunner.warmSandboxes }}
   sandboxTemplateRef:
     name: code-runner
 ---
