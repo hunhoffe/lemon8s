@@ -66,7 +66,7 @@ Everything runs on one host: Lemonade, the gateway, Coder, and the workspaces. S
 
 ### Any Kubernetes distribution in CI (on main)
 
-The chart supports Kubernetes 1.35 to 1.37. Every pull request runs the end-to-end tests, on the CPU, on K3s, kind (at 1.35 and 1.37), k0s, minikube, RKE2, upstream Kubernetes set up by kubeadm with Cilium, and Rancher Desktop on Windows. A team brings the cluster it has, and no piece of the first release depends on one distribution.
+The chart supports Kubernetes 1.35 to 1.37. Every pull request runs the end-to-end tests, on the CPU, on K3s, kind (at 1.35), k0s, minikube, RKE2, upstream Kubernetes set up by kubeadm with Cilium, and Rancher Desktop on Windows. A team brings the cluster it has, and no piece of the first release depends on one distribution.
 
 ### NetworkPolicy, enforced (on main)
 
@@ -84,7 +84,7 @@ GPU memory differs by device. A discrete GPU has its own VRAM. A Strix Halo's GP
 
 ## Serving
 
-Lemonade sits in front of every engine. Lemonnetes supports every engine and recipe Lemonade does, and the gateway and control carry no engine code, so a team gets new engines when Lemonade adds them. One Lemonade pod holds the GPU.
+Lemonade sits in front of every engine. Lemonnetes supports every engine and recipe Lemonade does, and the gateway and control carry no engine code, so a team gets new engines when Lemonade adds them. Calling llama-server directly would keep only llama.cpp, and give up Lemonade's Responses, Messages, and realtime routes and the fixes it makes to each request for its engine. One Lemonade pod holds the GPU.
 
 ### An engine per label (on main)
 
@@ -102,6 +102,8 @@ Checked instead:
 - **One engine per model, with a cache key per request.** vLLM and SGLang accept a per-request `cache_salt`, and LocalAI salts its cache per user, but llama.cpp, FastFlowLM, and Lemonade have no per-request key. This waits on upstream.
 - **Routing by subset,** where an engine trusted for `{finance, legal}` also serves `{finance}` keys. It saves weight copies, but puts two labels in one engine.
 - **One copy of the weights shared between engines.** Two processes shared one GPU buffer through dma-buf, but llama.cpp has no loader for one, and a model file can't be imported without a copy: libdrm's userptr takes only anonymous memory, and GGUF tensors are never 4 KiB-aligned.
+- **A mixture-of-experts model's experts on the CPU,** where engines share them through the page cache. On a Strix Halo with ROCm, a second engine cost 1.49 GiB instead of 16.65 GiB, but decoded 38% and prefilled 35% slower (one run), and pages shared between labels may open a timing channel.
+- **Smaller engines,** through a quantized KV cache or lower-bit weights, both lossy; or prefill and decode split into separate engines, which on an APU still share the same compute units and memory.
 
 ### The prompt cache, shared within a label (on main)
 
@@ -116,6 +118,7 @@ Checked instead:
 - **The cache off everywhere,** at the cost above.
 - **A label per person** for need-to-know work, such as `{legal, alice}`. Each person gets an engine of their own, at a weight copy each, with no code; it suits a few people on small models.
 - **A cache per Session.** It keeps a conversation's reuse of its own history without sharing between people, and waits on a per-request key in llama.cpp (roadmap).
+- **A slot per Session,** picked by the gateway through `id_slot`. It would put llama.cpp's slot logic in the gateway, and its gain shrinks as Sessions outnumber slots.
 
 ### llama.cpp's host-memory cache, off (on main)
 
@@ -154,16 +157,18 @@ Models on the `vllm` and `flm` recipes can't be pinned file by file yet, so the 
 
 llama-server divides its context among N slots, one for each request it works on at once. Each engine gets `--parallel N` and a fixed `ctx_size` of N times the context one request needs, and the chart refuses a model whose own arguments set `--parallel`. N is 4 by default (`engineParallel`), matching the gateway's 4 running requests per engine.
 
-Left to itself, Lemonade sizes the context to the free GPU memory: on a Strix Halo, Qwen3-4B Q4_K_M got 262,144 tokens and 40,155 MiB of GTT, and a second engine got the 22,197 MiB that remained (136,154 tokens).
+Left to itself, Lemonade sizes the context to the free GPU memory: on a Strix Halo, Qwen3-4B Q4_K_M got 262,144 tokens and 40,155 MiB of GTT, and a second engine got the 22,197 MiB that remained (136,154 tokens). On the CPU, it sizes the context from the host's free memory, not the pod's limit: in a container capped at 3 GB, Lemonade 2026.48.3 gave Qwen3-0.6B 40,960 tokens, and llama-server was killed for memory, where 8,192 tokens loaded in 1.56 GiB ([Lemonade issue 4302](https://github.com/lemonade-sdk/lemonade/issues/4302)).
 
 ### Engine flags (planned)
 
 Every engine runs with `-fa on`, and mixture-of-experts models with `-b 2048 -ub 2048`. No engine gets thread, priority, poll, or CPU-mask flags, or speculative decoding. On a Strix Halo, with llama-server b12233 on Vulkan and one engine start per setting:
 
-- turning flash attention off cost 19–30% of idle decode;
+- turning flash attention off cost 19–30% of idle decode and 40–46% of idle prefill;
 - the larger batches added 25% to Qwen3-30B-A3B's prefill;
 - the thread, priority, poll, and CPU-mask flags moved idle decode by −1.4% to +1.4%;
 - a Qwen3-0.6B Q8_0 draft model made decode 30–47% slower at idle, and changed greedy outputs.
+
+Larger batches cost the other conversations in an engine, since each step of llama-server carries up to a batch of prompt tokens beside every running slot's next token. In [llama.cpp issue 29175](https://github.com/ggml-org/llama.cpp/issues/29175), a 39K-token prompt gave a worst gap between tokens of 30.7 s at `-b 16384` and 8.1 s at `-b 4096`; the gap at `-b 2048` isn't measured.
 
 ### Models pinned file by file (on main)
 
@@ -181,7 +186,7 @@ Lemonade's pod holds every label's conversations in flight and runs engine build
 
 ## The gateway
 
-The gateway is Lemonnetes's own Rust program, and the only way in. It terminates TLS, checks each request's key, picks the engine by the key's label, checks the request's fields, and streams the answer back. Control runs in the same process: a library that reads people, keys, models, and engines from the Kubernetes API and decides each request. It sees metadata, never prompts. The gateway runs as one Deployment, with one replica and a `Recreate` rollout, so a restart is a short outage of the front door. Kubernetes restarts it when it stops answering its liveness probe, which it answers in plain HTTP on a port of its own that only its node reaches, so neither a stalled API server nor a TLS port whose every connection is taken restarts it.
+The gateway is Lemonnetes's own Rust program, and the only way in. It terminates TLS, checks each request's key, picks the engine by the key's label, checks the request's fields, and streams the answer back. Control runs in the same process: a library that reads people, keys, models, and engines from the Kubernetes API and decides each request. It sees metadata, never prompts. The gateway runs as one Deployment, with one replica and a `Recreate` rollout, so a restart is a short outage of the front door. Two replicas would each admit an engine's full `engineParallel`, so Lemonade would get twice that and queue the excess where the gateway can't see it. Kubernetes restarts it when it stops answering its liveness probe, which it answers in plain HTTP on a port of its own that only its node reaches, so neither a stalled API server nor a TLS port whose every connection is taken restarts it.
 
 Control defines five custom resources:
 
@@ -197,11 +202,13 @@ The API server refuses any change to a ModelDeployment, and to a Model's source,
 
 Lemonnetes's decisions read its own Users and Sessions, and no existing proxy made them without a plugin of Lemonnetes's own. Checked:
 
-- **Envoy 1.40.2 and agentgateway 1.7.0** each needed a 740-line Rust plugin in front of control, and added 3.1 and 3.5 ms to the first token at p50 (on the Strix Halo's CPU, with Qwen2.5-0.5B, mostly single runs). The plugin, the queue, and the cuts would still be Lemonnetes's own, so a proxy would replace only the HTTP and TLS layer, which maintained Rust libraries (hyper, rustls, and tokio-rustls) already provide.
+- **Envoy 1.40.2 and agentgateway 1.7.0** each needed a 740-line Rust plugin in front of control, and added 3.1 and 3.5 ms to the first token at p50 (on the Strix Halo's CPU, with Qwen2.5-0.5B, mostly single runs). The plugin, the queue, and the cuts would still be Lemonnetes's own, so a proxy would replace only the HTTP and TLS layer, which maintained Rust libraries (hyper, rustls, and tokio-rustls) already provide. Envoy also failed open: when the plugin refused a 5 MiB message and closed its stream, Envoy forwarded the request by the client's own routing header.
 - **agentgateway** also documents that "a request that is already in flight when you delete a key can still complete". In the same tests it ended cut streams without an error event, and let the engine generate 1,500 tokens over 5 cut streams, against 31 through Envoy. Its default request log records the URL path, where a test canary appeared once.
-- **Envoy Gateway's** API-key filter keeps keys inline in its configuration, and it adds a controller and two sets of CRDs to every single-host install.
-- **The Gateway API Inference Extension and the llm-d router** don't wait for a slot among a subset of trusted engines; llm-d closed [issue 3077](https://github.com/llm-d/llm-d-router/issues/3077) by deprecating endpoint subsetting, which it plans to remove in v1.3 or later ([issue 4759](https://github.com/llm-d/llm-d-router/issues/4759)).
-- **Traefik's** ForwardAuth can't choose the backend or cut a stream.
+- **Envoy Gateway's** API-key filter keeps keys in plain text in a Secret, and it adds a controller and two sets of CRDs to every single-host install. Two credentials with the same value make every route the policy covers answer 500 (read at v1.10.0).
+- **The Gateway API Inference Extension and the llm-d router** don't wait for a slot among a subset of trusted engines; llm-d closed [issue 3077](https://github.com/llm-d/llm-d-router/issues/3077) by deprecating endpoint subsetting, which it plans to remove in v1.3 or later ([issue 4759](https://github.com/llm-d/llm-d-router/issues/4759)). On kind, requests with no body, such as `GET /slots`, skipped the Endpoint Picker's filters and reached any engine.
+- **Traefik's** ForwardAuth can't choose the backend or cut a stream, and its JWT, OIDC, and API-key middlewares come only with Traefik Hub.
+
+Lemonnetes's gateway could give way to agentgateway and the llm-d router once llama.cpp takes a cache key per request, and agentgateway ends a revoked key's answers in flight with an error event.
 
 Planned before the first release: the gateway's own overhead, measured on the GPU, and a comparison with Agent Router v1.3.0 on the same host.
 
@@ -209,8 +216,8 @@ Planned before the first release: the gateway's own overhead, measured on the GP
 
 The gateway serves HTTPS on port 13308. What a client that trusts Lemonnetes's certificate also trusts depends on where the certificate comes from:
 
-- **With cert-manager installed,** a CA of the install's own signs the gateway's certificate. The CA carries `nameConstraints` built from the certificate's names and addresses, so it can vouch only for those addresses and those names, subdomains included.
-- **Without cert-manager,** the chart makes a self-signed certificate, with no CA, and keeps it across upgrades, so trusting it trusts that one certificate.
+- **With cert-manager installed,** a CA of the install's own signs the gateway's certificate. The CA carries `nameConstraints` built from the certificate's names and addresses, so it can vouch only for those addresses and those names, subdomains included. cert-manager doesn't check a certificate's names against its CA's constraints, so the chart builds both from one list. Helm's `genCA` can't add `nameConstraints`, so a constrained CA needs cert-manager.
+- **Without cert-manager,** the chart makes a self-signed certificate, with no CA, valid for 825 days, the longest Apple's platforms accept, and keeps it across upgrades, so trusting it trusts that one certificate.
 - **With `tls.existingSecret`,** the operator brings the certificate and its CA, and Lemonnetes doesn't constrain what that CA may vouch for.
 
 In every case, the client must still check that the certificate names the address it connects to.
@@ -221,7 +228,19 @@ The gateway's Service defaults to `LoadBalancer`, and the docs give a table of l
 
 ### A key per person (on main)
 
-A key is `l8s-` followed by 32 random bytes in hex. An operator runs `l8s session create` under their own Kubernetes credentials; it checks the label against the person's clearance, creates the Session, and prints the key once. Lemonnetes keeps only the key's SHA-256, as the Session's name. Clients send the key as `Authorization: Bearer` or `x-api-key`, on every route. Lifetimes are capped install-wide, at 30 days by default. An admission policy lets only the `l8s:operators` group create Sessions, so the API server's audit log names who issued each key.
+A key is `l8s-` followed by 32 random bytes in hex. An operator runs `l8s session create` under their own Kubernetes credentials; it checks the label against the person's clearance, creates the Session, and prints the key once. Lemonnetes keeps only the key's SHA-256, as the Session's name. Clients send the key as `Authorization: Bearer` or `x-api-key`, on every route. Lifetimes are capped install-wide, at 30 days by default. An admission policy lets only the `l8s:operators` group create Sessions, so the API server's audit log names who issued each key. An admission policy can't read another object, so the clearance check runs in the CLI, and again in control at every request. A Session is owned by its User, so deleting the User deletes its Sessions. That deletion runs later, and a User created again under the same name has a new UID, so control also checks each Session's owner by UID.
+
+The CLI is a Rust binary, so it runs on Windows too, where a kubectl plugin script would lack bash and `sha256sum`.
+
+Open WebUI's server-side connection sends one key for all of its users, so they share one person and label.
+
+Checked instead:
+
+- **Kubernetes ServiceAccount tokens.** Checking one costs a TokenReview, an API round trip, per request, or an offline check that accepts the token until it expires, even after its ServiceAccount is deleted.
+- **Dex, Keycloak, and Authelia** handle logins, not keys that apps hold.
+- **Authorino and Envoy's ext_authz** check a request once, when it starts.
+- **LiteLLM and Portkey** issue keys, but have no labels or clearances.
+- **A policy engine.** The label check is a subset test, written in control; OPA would add a second process.
 
 ### Routing by the key's exact label (on main)
 
@@ -241,7 +260,7 @@ llama.cpp has a Messages route of its own, but Lemonade's converter works for ev
 
 ### Field rules per route (on main)
 
-On every route, `/v1/messages` included, the gateway refuses the top-level fields that belong to the operator (`ctx_size`, `n_ctx`, `lora`, and any field ending in `_args`) and the cache and slot controls (`cache_prompt`, `n_cache_reuse`, and `id_slot`, which picks an engine's slot), and passes every other field to Lemonade. Lemonade hands request fields on to the engine, so these would let a client steer it: `ctx_size`, for one, reloads a model. Two fields that touch the cache or the context pass: `cache_salt`, which vLLM mixes into its prefix cache's hashes, so it only narrows sharing within the label's engine; and `n_discard`, whose negative values made llama-server write out of bounds until llama.cpp clamped it (CVE-2026-21869), a fix in every llama.cpp build Lemonade 2026.48.3 pins. On the Responses API, the gateway also refuses references to stored responses and items, and forces `store` off. The other engines' routes take only the fields Lemonade's API reference lists for each, less `ctx_size`, and refuse any other with `field_not_served`, so OpenMOSS's voice cloning (`reference_wav_b64`), llama-server's own embedding fields, and any field Lemonade adds later stay out until the gateway allows them. One Lemonade pod holds every label's engines, so the gateway also bounds the work one request starts, and refuses more with `field_out_of_range`: one image a request, of 256, 512, 768, or 1,024 pixels a side, in at most 50 steps (diffusers' default; Lemonade's stable-diffusion.cpp models default to 20 at most), and at most 4,096 characters of text to speak, OpenAI's limit.
+On every route, `/v1/messages` included, the gateway refuses the top-level fields that belong to the operator (`ctx_size`, `n_ctx`, `lora`, and any field ending in `_args`) and the cache and slot controls (`cache_prompt`, `n_cache_reuse`, and `id_slot`, which picks an engine's slot), and passes every other field to Lemonade. Lemonade hands request fields on to the engine, so these would let a client steer it: `ctx_size`, for one, reloads a model. The rules name what to refuse rather than what to allow, because Lemonade translates fields for each engine, and an allowlist would have to follow every engine's fields and Lemonade's; the cost is that a new field that steers an engine passes until the list names it. Two fields that touch the cache or the context pass: `cache_salt`, which vLLM mixes into its prefix cache's hashes, so it only narrows sharing within the label's engine; and `n_discard`, whose negative values made llama-server write out of bounds until llama.cpp clamped it (CVE-2026-21869), a fix in every llama.cpp build Lemonade 2026.48.3 pins. On the Responses API, the gateway also refuses references to stored responses and items, and forces `store` off. The other engines' routes are the exception, since each serves one kind of engine: each takes only the fields Lemonade's API reference lists for each, less `ctx_size`, and refuse any other with `field_not_served`, so OpenMOSS's voice cloning (`reference_wav_b64`), llama-server's own embedding fields, and any field Lemonade adds later stay out until the gateway allows them. One Lemonade pod holds every label's engines, so the gateway also bounds the work one request starts, and refuses more with `field_out_of_range`: one image a request, of 256, 512, 768, or 1,024 pixels a side, in at most 50 steps (diffusers' default; Lemonade's stable-diffusion.cpp models default to 20 at most), and at most 4,096 characters of text to speak, OpenAI's limit. Lemonade passes an image's settings to stable-diffusion.cpp in a `<sd_cpp_extra_args>` block it appends to the prompt, and stable-diffusion.cpp's server reads the first such block, so the gateway refuses a prompt that holds one with `prompt_control`: on Lemonade 2026.48.3, a block in the prompt turned a request for 256x256 into a 128x192 image.
 
 ### The label on answers to a valid key (on main)
 
@@ -255,13 +274,13 @@ There's no cap on output either: the gateway passes a request's `max_tokens` thr
 
 ### Revocation (on main)
 
-Closing a key, its expiry, deleting the person's User, or narrowing their clearance refuses the key's new requests at once. If one of control's watches of the Kubernetes API stalls or fails, control refuses everything within 80 seconds. Concurrency tests run control under thousands of schedules with shuttle: every request ends exactly once, nothing stays open with a dead key, and nothing is granted after a revocation.
+Closing a key, its expiry, deleting the person's User, or narrowing their clearance refuses the key's new requests at once. If one of control's watches of the Kubernetes API stalls or fails, control refuses everything within 80 seconds. The bound is long on purpose: failing closed refuses every request, so a short one would turn a brief stall of the API server into an outage. Concurrency tests run control under thousands of schedules with shuttle: every request ends exactly once, nothing stays open with a dead key, and nothing is granted after a revocation.
 
 An answer already streaming runs to its end, bounded by its `max_tokens` over the decode rate ([derived above](#bounds-before-and-after-the-key-on-main)). Cutting live answers is the roadmap's [live cuts](proposals/live-cuts.md).
 
 ### Audit (on main)
 
-The gateway writes one content-free JSON line per decision to stdout, with OpenTelemetry's field names where they exist, a tool call's tool among them, never its arguments. The cluster's log collector ships them off the host. Lemonnetes keeps no log of its own.
+The gateway writes one content-free JSON line per decision to stdout, with OpenTelemetry's field names where they exist, a tool call's tool among them, never its arguments. The cluster's log collector ships them off the host, and must rejoin lines the container runtime splits, at 16 KiB on containerd. Without a collector, they share the kubelet's log rotation, 5 files of 10 MiB by default. Root on the host controls the writer, so the lines carry no hash chain, and tamper evidence belongs to the collector. Lemonnetes keeps no log of its own.
 
 ## Tools
 
@@ -344,9 +363,10 @@ Checked:
 
 - **Zero to JupyterHub** gives each person a browser terminal with no PostgreSQL, and others have run Claude Code in it against their own base URL. Its user pods need three added settings to meet restricted Pod Security (`runAsNonRoot`, dropped capabilities, and a seccomp profile), and it isn't trialed with Lemonnetes yet.
 - **code-server** serves one person per install, so each person would be a Helm release that Lemonnetes manages.
-- **kubernetes-sigs/agent-sandbox** runs any image as a sandbox, and leaves the way a person reaches the agent, a terminal or a web page, to the platform built on it, which Lemonnetes would then write.
+- **kubernetes-sigs/agent-sandbox** runs any image as a sandbox, and leaves the way a person reaches the agent, a terminal or a web page, to the platform built on it, which Lemonnetes would then write. Its default NetworkPolicy allows egress to the internet, and at v1.0.12 a warm pool can't hand out a person's key.
+- **E2B** runs on Kubernetes only as a single-node package, and **Docker Sandboxes** isn't open source.
 - **OpenHands, kagent, and Mastra** each center on their own agent framework.
-- **PrimusClaw** runs agent CLIs in a sandbox for each session, and by design puts the caller's model key in every sandbox, and in ordinary sessions their stored GitHub, Hugging Face, and W&B tokens too. Its sandboxes run under runc by default, its optional egress proxy needs `NET_ADMIN` and `NET_RAW`, which only privileged Pod Security admits, and its chart's defaults request 13.2 CPUs and 33 GiB before any sandbox (read at claw-v0.6.6). **IronClaw** runs as a single process with its tools sandboxed in WebAssembly, and has no Kubernetes packaging.
+- **PrimusClaw** runs agent CLIs in a sandbox for each session, and by design puts the caller's model key in every sandbox, and in ordinary sessions their stored GitHub, Hugging Face, and W&B tokens too. Its sandboxes run under runc by default, its optional egress proxy needs `NET_ADMIN` and `NET_RAW`, which only privileged Pod Security admits, and its chart's defaults request 13.2 CPUs and 33 GiB before any sandbox (read at claw-v0.6.6). **IronClaw** runs as a single process with its tools sandboxed in WebAssembly, and has no Kubernetes packaging; its last release, 1.4.1, is from 2026-09-29, with updates to its WebAssembly runtime unmerged since.
 
 Coder's core is AGPL-3.0, and Coder needs PostgreSQL 11 or newer and ships none. So Lemonnetes doesn't make Coder's chart a dependency, which `helm package` would bundle into Lemonnetes's chart. Operators install Coder from Coder's own chart, with a values file Lemonnetes ships and tests. Coder's free tier caps "Active Coder Agents" at 5, which, by Coder's docs, counts Coder's own agent product, not agents run in workspace templates; Coder hasn't confirmed that in writing. The release's licensing check covers both.
 
@@ -428,9 +448,11 @@ A GPU-memory resource that Kubernetes counts is on the roadmap, with a [worked-o
 
 On a workstation, the docs give its owner a systemd drop-in, `CPUWeight=10000` on `user.slice`, so the desktop keeps priority over pods. On a Strix Halo under the 48-agent load, the share of a synthetic desktop's 4 ms frames finishing more than 1 ms late fell from 66.4% to 3.8% (difference −62.4 points, 95% t-interval [−66.2, −58.6], Holm-adjusted p = 1.7 × 10⁻⁵), and p99 frame lateness from 4.43 to 3.10 ms (ratio 0.698 [0.634, 0.769], Holm-adjusted p = 0.00097), over 5 randomized blocks. Scheduler wake-ups late by more than 1 ms rose from 0.17–0.37% to 0.59–0.70% of samples. Windows has no equivalent, since Rancher Desktop's K3s runs in WSL2.
 
+Checked instead: the kubelet's `systemReserved`, which would have to hold back about 29 of a Strix Halo's 32 CPUs from pods to bring their weight down to the desktop's 100 (derived); and CPU limits on engines, whose throttling adds tail latency.
+
 ### No eviction steps yet
 
-Under memory pressure, the kernel's OOM killer and the kubelet act alone, and an OOM kill in the Lemonade pod ends every engine on the host. The roadmap's [eviction ladder](proposals/gpu-memory-ledger.md#the-eviction-ladder) adds gentler steps first.
+Under memory pressure, the kernel's OOM killer and the kubelet act alone, and an OOM kill in the Lemonade pod ends every engine on the host. GTT counts in no process's memory, so on a workstation the kernel's OOM killer can pick the owner's desktop processes before the engine that holds it (from the kernel's rules, not measured). The roadmap's [eviction ladder](proposals/gpu-memory-ledger.md#the-eviction-ladder) adds gentler steps first.
 
 ## Releases and tests
 
@@ -441,4 +463,4 @@ Under memory pressure, the kernel's OOM killer and the kubelet act alone, and an
   - licensing closed: a source offer for the GPL and LGPL code in Lemonnetes's images, the models' licenses, and Coder installed as its own AGPL chart, never bundled;
   - the alpha banner, with a support statement and a bug form.
 - **Upgrades:** Helm never upgrades CRDs, so every upgrade first applies `crds/` with `kubectl apply --server-side`, as the upgrade job tests.
-- **Restore (planned):** after restoring the cluster's state from a backup, the runbook deletes every Session and reapplies Users, so a restore never brings back a revoked key; people get new keys.
+- **Restore (planned):** a restored cluster holds the backup's Sessions, revoked ones included, so the runbook keeps the gateway stopped until it has deleted every Session and every User and reapplied the Users from Git. People and workspaces then get new keys, and the restore drill checks that a key and a User revoked after the backup stay refused. K3s's server token decrypts its backups, so it's kept apart from them.

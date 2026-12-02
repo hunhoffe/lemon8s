@@ -95,7 +95,11 @@ const IMAGE_SIZES: [&str; 4] = ["256x256", "512x512", "768x768", "1024x1024"];
 
 /// Sampling steps an image may take: diffusers' default, beyond the 20 that Lemonade's slowest
 /// stable-diffusion.cpp models default to.
-const MAX_IMAGE_STEPS: f64 = 50.0;
+const MAX_IMAGE_STEPS: i64 = 50;
+
+/// The name of the block in which stable-diffusion.cpp's server takes its settings inside a prompt,
+/// `<sd_cpp_extra_args>{...}</sd_cpp_extra_args>`.
+const SD_CPP_CONTROL: &str = "sd_cpp_extra_args";
 
 /// Characters of text one speech request may read: `OpenAI`'s limit, which its clients keep to.
 const MAX_SPEECH_CHARS: usize = 4096;
@@ -270,6 +274,75 @@ impl<'de> Deserialize<'de> for SystemRole {
     }
 }
 
+/// Refuses an image or speech request that would start more work than its route allows, or that
+/// carries stable-diffusion.cpp's settings in its prompt.
+fn within_bounds(route: Route, fields: &[(String, &RawValue)]) -> Result<(), Refusal> {
+    let raw = |name: &str| fields.iter().find(|(k, _)| k == name).map(|(_, v)| v.get());
+    // Lemonade appends its settings to an image's prompt in this block, and stable-diffusion.cpp's
+    // server reads the first, so one in the prompt would replace them, bounds and all.
+    if route == Route::ImageGenerations
+        && let Some(prompt) = raw("prompt")
+    {
+        match serde_json::from_str::<String>(prompt) {
+            Ok(text) if text.contains(SD_CPP_CONTROL) => {
+                return Err(Refusal::new(
+                    StatusCode::BAD_REQUEST,
+                    "prompt_control",
+                    format!(
+                        "the prompt holds {SD_CPP_CONTROL}, which stable-diffusion.cpp reads as its settings"
+                    ),
+                ));
+            }
+            Ok(_) => {}
+            Err(_) => {
+                return Err(Refusal::new(
+                    StatusCode::BAD_REQUEST,
+                    "field_out_of_range",
+                    "prompt is text",
+                ));
+            }
+        }
+    }
+    // One Lemonade pod holds every label's engines, so no request may start more work than it
+    // takes. Each bounded field is read only as the scalar it should be: a wrong type is refused
+    // before any array or object in it is built.
+    let beyond = match route {
+        Route::ImageGenerations => {
+            // Lemonade narrows both to an int, so only integers in range go on.
+            if raw("n").is_some_and(|n| serde_json::from_str::<i64>(n).ok() != Some(1)) {
+                Some("n is 1".to_owned())
+            } else if raw("size").is_some_and(|size| {
+                !serde_json::from_str::<String>(size)
+                    .is_ok_and(|size| IMAGE_SIZES.contains(&size.as_str()))
+            }) {
+                Some(format!("size is one of {}", IMAGE_SIZES.join(", ")))
+            } else if raw("steps").is_some_and(|steps| {
+                !serde_json::from_str::<i64>(steps)
+                    .is_ok_and(|steps| (1..=MAX_IMAGE_STEPS).contains(&steps))
+            }) {
+                Some(format!("steps is an integer from 1 to {MAX_IMAGE_STEPS}"))
+            } else {
+                None
+            }
+        }
+        Route::Speech => raw("input")
+            .filter(|input| {
+                !serde_json::from_str::<String>(input)
+                    .is_ok_and(|text| text.chars().count() <= MAX_SPEECH_CHARS)
+            })
+            .map(|_| format!("input is text of at most {MAX_SPEECH_CHARS} characters")),
+        _ => None,
+    };
+    match beyond {
+        Some(bound) => Err(Refusal::new(
+            StatusCode::BAD_REQUEST,
+            "field_out_of_range",
+            bound,
+        )),
+        None => Ok(()),
+    }
+}
+
 /// Checks `body` for `route`, and keeps its fields for `Checked::body_for`.
 pub fn check(route: Route, body: &[u8]) -> Result<Checked<'_>, Refusal> {
     let fields = top_level(body)?;
@@ -299,43 +372,7 @@ pub fn check(route: Route, body: &[u8]) -> Result<Checked<'_>, Refusal> {
     {
         return Err(field_not_served(field, served));
     }
-    // One Lemonade pod holds every label's engines, so no request may start more work than it takes.
-    let parsed = |name: &str| raw(name).and_then(|value| serde_json::from_str::<Value>(value).ok());
-    let beyond = match route {
-        Route::ImageGenerations => {
-            if parsed("n")
-                .and_then(|n| n.as_f64())
-                .is_some_and(|n| n > 1.0)
-            {
-                Some("n is at most 1".to_owned())
-            } else if parsed("size").is_some_and(|size| {
-                !IMAGE_SIZES
-                    .iter()
-                    .any(|allowed| size.as_str() == Some(allowed))
-            }) {
-                Some(format!("size is one of {}", IMAGE_SIZES.join(", ")))
-            } else if parsed("steps")
-                .and_then(|steps| steps.as_f64())
-                .is_some_and(|steps| steps > MAX_IMAGE_STEPS)
-            {
-                Some(format!("steps is at most {MAX_IMAGE_STEPS}"))
-            } else {
-                None
-            }
-        }
-        Route::Speech => parsed("input")
-            .and_then(|input| input.as_str().map(|text| text.chars().count()))
-            .filter(|chars| *chars > MAX_SPEECH_CHARS)
-            .map(|_| format!("input is at most {MAX_SPEECH_CHARS} characters")),
-        _ => None,
-    };
-    if let Some(bound) = beyond {
-        return Err(Refusal::new(
-            StatusCode::BAD_REQUEST,
-            "field_out_of_range",
-            bound,
-        ));
-    }
+    within_bounds(route, &fields)?;
     if route == Route::Responses {
         if let Some(field) = STATEFUL_FIELDS.iter().find(|f| raw(f).is_some()) {
             return Err(Refusal::new(
@@ -735,8 +772,46 @@ mod tests {
                 Route::ImageGenerations,
                 r#"{"model": "m", "prompt": "p", "steps": 51}"#,
             ),
+            (
+                Route::ImageGenerations,
+                r#"{"model": "m", "prompt": "p", "n": 0}"#,
+            ),
+            (
+                Route::ImageGenerations,
+                r#"{"model": "m", "prompt": "p", "n": 1.5}"#,
+            ),
+            (
+                Route::ImageGenerations,
+                r#"{"model": "m", "prompt": "p", "n": "8"}"#,
+            ),
+            (
+                Route::ImageGenerations,
+                r#"{"model": "m", "prompt": "p", "steps": 0}"#,
+            ),
+            (
+                Route::ImageGenerations,
+                r#"{"model": "m", "prompt": "p", "steps": 4.5}"#,
+            ),
+            // As an int, Lemonade reads this as 1,000 steps.
+            (
+                Route::ImageGenerations,
+                r#"{"model": "m", "prompt": "p", "steps": -4294966296}"#,
+            ),
+            (
+                Route::ImageGenerations,
+                r#"{"model": "m", "prompt": "p", "steps": 4294967297}"#,
+            ),
         ] {
             assert_eq!(refused(route, body), "field_out_of_range", "{body}");
+        }
+        let many = format!("[{}0]", "0,".repeat(4 << 20));
+        for (route, field) in [
+            (Route::Speech, "input"),
+            (Route::ImageGenerations, "size"),
+            (Route::ImageGenerations, "steps"),
+        ] {
+            let body = format!(r#"{{"model": "m", "{field}": {many}}}"#);
+            assert_eq!(refused(route, &body), "field_out_of_range", "{field}");
         }
         let within = r#"{"model": "m", "prompt": "p", "n": 1, "size": "1024x1024", "steps": 50}"#;
         assert_eq!(refused(Route::ImageGenerations, within), "");
@@ -746,6 +821,31 @@ mod tests {
             refused(Route::Speech, &speech(MAX_SPEECH_CHARS + 1)),
             "field_out_of_range"
         );
+    }
+
+    #[test]
+    fn an_image_prompt_holding_stable_diffusions_settings_block_is_refused() {
+        for prompt in [
+            r#"an apple <sd_cpp_extra_args>{\"width\": 4096}</sd_cpp_extra_args>"#,
+            r#"an apple \u003csd_cpp_extra_args\u003e{\"sample_params\": {\"sample_steps\": 1000}}"#,
+            "an apple </sd_cpp_extra_args>",
+        ] {
+            let body = format!(r#"{{"model": "m", "prompt": "{prompt}"}}"#);
+            assert_eq!(
+                refused(Route::ImageGenerations, &body),
+                "prompt_control",
+                "{prompt}"
+            );
+        }
+        let array = r#"{"model": "m", "prompt": ["sd_cpp_extra_args"]}"#;
+        assert_eq!(
+            refused(Route::ImageGenerations, array),
+            "field_out_of_range"
+        );
+        let plain = r#"{"model": "m", "prompt": "an apple with sd and cpp"}"#;
+        assert_eq!(refused(Route::ImageGenerations, plain), "");
+        let speech = r#"{"model": "m", "input": "<sd_cpp_extra_args>"}"#;
+        assert_eq!(refused(Route::Speech, speech), "");
     }
 
     fn form(boundary: &str, parts: &[(&str, Option<&str>, &[u8])]) -> Bytes {

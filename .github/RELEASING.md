@@ -49,6 +49,15 @@ gh attestation verify l8s-linux-amd64 --repo lemonade-sdk/lemonnetes \
 
 Verifying protects users from a file that didn't come from an admin's release: only the Release workflow, run for a `v*` tag, makes these attestations. That rests on this repository's settings: only admins can create `v*` tags, a published release can't change, and the `release` environment needs an admin's approval.
 
+## Why it works this way
+
+- **A draft first:** a published release can't take new files, and one published before its files are built leaves its tag behind for good if the build fails.
+- **An admin's tag:** a workflow that created the tag would need a bypass of the tag ruleset, since its bot isn't an admin.
+- **No bot-opened release pull request:** a pull request opened with `GITHUB_TOKEN` runs no checks, so a bot would need a long-lived token.
+- **Attestations, not Helm's `.prov` files:** a `.prov` file needs a long-lived PGP key, and covers only the chart.
+- **Helm checked against a pinned SHA-256:** azure/setup-helm checks its download against a `.sha256` from the same server.
+- **`--signer-workflow`:** the attestation GitHub makes for an immutable release doesn't name the workflow that built it.
+
 ## When something goes wrong
 
 - **Wrong version, before merging:** fix it on the pull request's branch, or close the pull request and delete its branch.

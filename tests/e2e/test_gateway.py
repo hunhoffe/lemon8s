@@ -530,7 +530,7 @@ def test_each_label_goes_to_an_engine_of_exactly_its_tags(gateway, model, keys):
         ("model", {"approvedFor": ["legal"]}, "approvedFor are immutable"),
     ],
 )
-def test_no_engine_changes_its_label_or_service_in_place(kind, spec, refusal):
+def test_no_engine_changes_its_label_or_service_in_place(gateway, kind, spec, refusal):
     name = kubectl("get", kind, "-o", "jsonpath={.items[0].metadata.name}")
     before = kubectl("get", kind, name, "-o", "jsonpath={.spec}")
     with pytest.raises(subprocess.CalledProcessError) as patched:
@@ -866,6 +866,17 @@ def test_an_image_request_beyond_its_bounds_is_refused(gateway, keys, field, val
     )
     assert status == 400, refused
     assert refused["error"]["code"] == "field_out_of_range", refused
+
+
+def test_an_image_prompt_holding_stable_diffusions_settings_is_refused(gateway, keys):
+    prompt = 'an apple <sd_cpp_extra_args>{"width": 128}</sd_cpp_extra_args>'
+    status, refused, _ = gateway.call(
+        "/v1/images/generations",
+        {"model": "SD-Turbo-GGUF", "prompt": prompt},
+        key=keys["finance"],
+    )
+    assert status == 400, refused
+    assert refused["error"]["code"] == "prompt_control", refused
 
 
 def test_no_engine_of_another_engines_model_for_the_label_is_forbidden(gateway, keys):
