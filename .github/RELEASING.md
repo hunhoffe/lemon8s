@@ -8,13 +8,13 @@ Check: the pull request changes only those lines, and **Checks** passes. It fail
 
 ## 2. Merge
 
-The release notes are generated at the merge, from the pull requests merged since the last release, so first label any that break something `breaking`, and fixes `fix`. Merge when the checks pass.
+The release notes are generated at the merge, from the pull requests merged since the last release and grouped by label, so first label each one: `breaking` if an upgrade needs a step, `security` for a security fix, `enhancement` for something new, `bug` for a fix, and `documentation` for docs alone. Dependabot labels its own `dependencies`. Merge when the checks pass.
 
 Check: **Releases** has a draft, `v<version>`, marked **Pre-release**, with notes that start with the alpha warning and nine files attached: the chart, `lemonnetes-<version>.tgz`; the `l8s` CLI for Linux, macOS, and Windows, each on amd64 and arm64; `NOTICES.html`, the licenses of the third-party code in the gateway and the CLI; and `SHA256SUMS`. The chart pins the gateway's image, built for amd64 and arm64, by its digest.
 
 ## 3. Publish
 
-Edit the draft. For a breaking change, add the upgrade steps and the expected downtime below the warning. Keep the warning first and **Set as a pre-release** ticked. Then **Publish release**. In the **Release** run that starts, choose **Review deployments**, then **Approve and deploy**.
+Edit the draft. Below the warning, say in a few lines what changed for people who run Lemonnetes, above the generated list. For a breaking change, add the upgrade steps and the expected downtime there too. Keep the warning first and **Set as a pre-release** ticked. Then **Publish release**. In the **Release** run that starts, choose **Review deployments**, then **Approve and deploy**.
 
 The run builds every file again from the tag, and stops unless each matches the draft's byte for byte. Then it pushes the chart and the gateway's image to ghcr.io, and attests them and the CLI.
 
