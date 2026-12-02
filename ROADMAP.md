@@ -182,19 +182,20 @@ Lemonnetes aims to run on any host Lemonade serves from, with a GPU, an NPU, or 
 - **Evidence:** in its bring-your-own-key mode, PrimusClaw gives each sandbox the key the person brings, as its design intends, so a key made for it should reach one label only.
 - **Brought in by:** the first agent host outside Lemonnetes that connects.
 
-### A code runner, through `/mcp`
+### The code runner's sandboxes in VMs
 
-- **What it is:** `/mcp` on the gateway passes tool calls to a code runner for the key's exact label, and each call runs in a cold-booted Firecracker VM with no network and no credentials, discarded after.
-- **Why:** a chat client with no sandbox of its own can then run code without giving it the network or a key.
-- **Evidence:** none yet. Claude Code runs its tools in its own workspace, so the demo makes no `/mcp` call.
-- **Brought in by:** a chat client asking for code execution.
+- **What it is:** the code runner's sandboxes under a VM runtime class, through `tools.codeRunner.sandbox.runtimeClassName`, so a program from a tool call no longer shares the host's kernel.
+- **Why:** each call already runs in a new container with no network, deleted after it ([design.md](docs/design.md#a-sandbox-per-call-on-main)), but a kernel exploit from that container reaches the host.
+- **Evidence:** the setting is in the chart; no VM runtime class is installed or measured on any distribution in CI.
+- **Brought in by:** [Agents in Firecracker microVMs](#agents-in-firecracker-microvms), or a team running code from untrusted sources.
 
 ### Tools beyond the code runner
 
-- **What it is:** web-fetch and data tools, each holding its own credential; pinned tool definitions and idempotency keys with the first tool that has side effects; labels carried on tool results; and agentgateway or rmcp as the broker once a second tool server arrives.
-- **Why:** a tool with egress or a credential at a label other than the public one is a way out for that label's data.
-- **Evidence:** design analysis.
-- **Brought in by:** the code runner, plus a team asking for a tool with egress or a credential.
+- **What it is:** a tool server per label in use, with team documents search, each label's documents mounted read-only into its own instance; web search through a self-hosted SearXNG, for public sessions only, with untrusted results; the gateway holding a call until the person approves it, through `l8s approvals` or MCP elicitation; and agents' keys, which name the agent and the tools it may call.
+- **Why:** the code runner keeps nothing between calls, but a tool with data, egress, or side effects needs per-label instances, the internet rule, and a person's approval.
+- **Evidence:** design analysis, and agentgateway v1.8.1 and agent-sandbox v1.0.12, measured with the code runner.
+- **Brought in by:** the code runner, plus a team asking for document search, web search, or approvals.
+- **Design:** [Shared tools](docs/proposals/tools.md), discussed in [issue 53](https://github.com/lemonade-sdk/lemonnetes/issues/53).
 
 ### Cloud models for public data
 

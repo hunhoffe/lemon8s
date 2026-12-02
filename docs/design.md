@@ -20,7 +20,8 @@ With the first release, a team can:
 - serve models through Lemonade, with the recipes Lemonade serves on Linux from inside a pod ([which ones](#every-recipe-lemonade-serves-on-linux-on-main)), and a separate engine for each label;
 - give each person a key of their own at one label, which an operator can revoke;
 - reach it over HTTPS from any client that speaks OpenAI's chat completions or Responses API, or Anthropic's Messages API, such as curl, the OpenAI SDKs, Open WebUI, Goose, Continue's chat, and Claude Code;
-- host any agent that runs from a container image, in a browser workspace per person, with the gateway as the agent's only path to a model.
+- host any agent that runs from a container image, in a browser workspace per person, with the gateway as the agent's only path to a model;
+- give keys shared tools over MCP, starting with a code runner that runs each call in a sandbox of its own.
 
 Four rules shape the design:
 
@@ -182,12 +183,13 @@ Lemonade's pod holds every label's conversations in flight and runs engine build
 
 The gateway is Lemonnetes's own Rust program, and the only way in. It terminates TLS, checks each request's key, picks the engine by the key's label, checks the request's fields, and streams the answer back. Control runs in the same process: a library that reads people, keys, models, and engines from the Kubernetes API and decides each request. It sees metadata, never prompts. The gateway runs as one Deployment, with one replica and a `Recreate` rollout, so a restart is a short outage of the front door. Kubernetes restarts it when it stops answering its liveness probe, which it answers in plain HTTP on a port of its own that only its node reaches, so neither a stalled API server nor a TLS port whose every connection is taken restarts it.
 
-Control defines four custom resources:
+Control defines five custom resources:
 
 - a **User**: a person and the tags they're cleared for;
 - a **Session**: one key, stored as its SHA-256, with its person, its label, and its expiry;
 - a **Model**: Lemonade's definition of a model, with each file's pin;
-- a **ModelDeployment**: an engine, a model served for one label.
+- a **ModelDeployment**: an engine, a model served for one label;
+- a **Tool**: an MCP server that keys reach through `/mcp` ([below](#tools)).
 
 The API server refuses any change to a ModelDeployment, and to a Model's source, checkpoints, or approvals, so no engine's label changes while it holds a prompt cache: a new label is a new engine.
 
@@ -227,7 +229,7 @@ For each request, control lists the ready engines whose label equals the key's l
 
 ### The routes (on main)
 
-The gateway serves chat completions, the model list, the Responses API, Anthropic's Messages API, embeddings (`/v1/embeddings`), reranking (`/v1/rerank`), speech to text (`/v1/audio/transcriptions`), text to speech (`/v1/audio/speech`), and image generation (`/v1/images/generations`), and nothing else of Lemonade's API. Each routes by the key's label, to an engine per label. An answer that isn't streamed is cut off with `engine_answer_truncated` past 8 MiB, such as a long reading as a WAV file. Lemonade's routes that take an image, such as image edits, and streamed speech aren't served.
+The gateway serves chat completions, the model list, the Responses API, Anthropic's Messages API, embeddings (`/v1/embeddings`), reranking (`/v1/rerank`), speech to text (`/v1/audio/transcriptions`), text to speech (`/v1/audio/speech`), and image generation (`/v1/images/generations`), and nothing else of Lemonade's API. It also serves tools, at `/mcp` ([below](#tools)), never Lemonade's own `/mcp`. Each routes by the key's label, to an engine per label. An answer that isn't streamed is cut off with `engine_answer_truncated` past 8 MiB, such as a long reading as a WAV file. Lemonade's routes that take an image, such as image edits, and streamed speech aren't served.
 
 Speech to text takes a multipart form, as OpenAI's clients send it. The gateway reads the form and sends Lemonade one it builds anew, from the fields it allows, with the file's name cut to its extension, so Lemonade sees only what the gateway checked. Lemonade's route reads only the uploaded bytes, never a path on the server, so the audio reaches whisper.cpp's decoding in Lemonade's pod, a risk [security.md](security.md) states. An upload, like every request body, is at most 16 MiB.
 
@@ -259,7 +261,64 @@ An answer already streaming runs to its end, bounded by its `max_tokens` over th
 
 ### Audit (on main)
 
-The gateway writes one content-free JSON line per decision to stdout, with OpenTelemetry's field names where they exist. The cluster's log collector ships them off the host. Lemonnetes keeps no log of its own.
+The gateway writes one content-free JSON line per decision to stdout, with OpenTelemetry's field names where they exist, a tool call's tool among them, never its arguments. The cluster's log collector ships them off the host. Lemonnetes keeps no log of its own.
+
+## Tools
+
+Keys reach shared tools through the gateway's `/mcp`, in MCP's streamable HTTP, from chat apps such as Open WebUI and from agents such as Claude Code. The gateway checks the key and sets the session's tags; agentgateway, an existing MCP proxy, sends each call to its tool's server only if the tool is approved for every one of those tags. The code runner is the first tool. This is the first of four parts that the [tools proposal](proposals/tools.md) describes; per-label tool servers, web search, and approvals follow.
+
+```mermaid
+flowchart LR
+  client["A chat app or an agent"] -->|"HTTPS /mcp, a key"| gateway["Gateway"]
+  gateway -->|"l8s-tags, from the key's Session"| agw["agentgateway"]
+  agw --> runner["Code runner"]
+  runner -->|"claims, runs in, deletes"| sandbox["A sandbox per call: no network, no token"]
+  control["Control, in the gateway"] -->|"its configuration, from the Tools"| agw
+```
+
+### A Tool, and the sessions it serves (on main)
+
+A Tool names its server, a Service in the gateway's namespace; states whether it reaches the internet, holds a credential, or has side effects; lists the tags it's approved for; and sets its isolation, `perCall` or `perLabel`, and its approval rule, `never`, `always`, or `agent`. The API server keeps all but the approval rule fixed, as it does a Model's approvals: a new label is a new Tool. Its name is the prefix of its tools' names, as agentgateway gives them, such as `code-runner_run`.
+
+A tool serves a session whose every tag it's approved for: a code runner approved for `[finance, legal]` serves `{}`, `{finance}`, `{legal}`, and `{finance, legal}`. An engine serves exactly one label because it keeps a prompt cache; a per-call tool keeps nothing between calls. A tool that reaches the internet serves public sessions only, whatever it's approved for. Until per-label instances and approvals are built, control refuses a `perLabel` Tool and any approval rule but `never`, with the reason in the Tool's status, so no rule looks enforced while it isn't. Each Tool's status says whom it serves, and whether its Service has a ready endpoint.
+
+### `/mcp` on the gateway (on main)
+
+`/mcp` takes POST, each request one JSON-RPC message, and DELETE, which ends an MCP session. GET, which opens a stream for the server's own messages, gets 405, as MCP allows; what a tool sends back during a call comes on that call's own stream. The gateway builds the request to agentgateway afresh: it passes `Accept`, `Mcp-Session-Id`, and `MCP-Protocol-Version` on, keeps the key, and sets `l8s-tags` to the key's tags, so no label header a client sends reaches agentgateway.
+
+A body is one JSON-RPC 2.0 object of at most 1 MiB. The gateway refuses a batch: MCP's streamable HTTP has taken none since its 2025-06-18 revision, and a batch would carry several calls past one decision. It passes the methods tools need, `initialize`, `ping`, `tools/list`, `tools/call`, and their notifications, and responses to agentgateway's own requests; resources, prompts, completions, logging, and sampling wait until a tool needs them. MCP's 2026-07-28 revision replaces `initialize` with `server/discover`, which the gateway doesn't pass yet, so a client speaks the 2025-11-25 revision or an earlier one. For each `tools/call`, control decides from the tool its name starts with, before the call leaves, and writes the decision to the audit log; a refused call comes back as a JSON-RPC error, so the model reads why. Answers carry the `L8s-Label` header, as on every route.
+
+### agentgateway behind the gateway (on main)
+
+agentgateway v1.8.1 runs standalone, a Deployment with a configuration file and no CRDs or controller. Control writes that file into a ConfigMap from the Tools: one route, `/mcp`, to every Tool control serves, each allowed by a CEL rule on the tags header, such as `request.headers["l8s-tags"].split(",").all(t, t in ["finance", "legal"])`. agentgateway applies the same rules to `tools/list`, so a session lists only the tools it may call. The file changes only when a Tool does; the kubelet updates the mounted ConfigMap up to about a minute later, and agentgateway then reloads it, while control refuses a call to a deleted Tool at once. CI checks both.
+
+agentgateway skips a tool server that doesn't answer, where by default one would fail every session's `initialize`, and waits up to 600 seconds for a tool's answer, as the gateway waits for agentgateway, where by default it waits 10. A NetworkPolicy lets only the gateway reach it, since it trusts the tags header, and lets it reach only tool servers, whose pods carry `l8s.io/tool-server: "true"`, and DNS. Its pod resolves with `ndots` at 1, so a tool server's name is looked up as given first, not after each of the host's search domains, which a network may answer slowly or not at all. It seals its MCP session IDs with a key from a Secret the chart makes and keeps.
+
+Checked instead:
+
+- **A route per label with a live key.** A new label's first key would wait up to a minute for the kubelet; the rule per tool doesn't.
+- **agentgateway's controller, through the Gateway API.** Its 1.3.1 CRDs fail on K3s 1.37, with 51 CEL rules over the cost budget; 1.4.0 and later install, but the standalone binary needs neither CRDs nor a controller.
+- **kmcp 0.4.0 and ToolHive 0.73.0,** operators for MCP servers: kmcp has no tool allowlist or egress fields, and ToolHive's broker and authorization repeat the gateway's and agentgateway's.
+
+### The code runner (on main)
+
+The code runner is Lemonnetes's own MCP server, in the gateway's image, built on the MCP project's Rust SDK and kube. No open-source MCP server ran each call in a fresh sandbox: agent-sandbox's own lets the model create, name, and keep sandboxes across calls, and Pyodide-based servers run code in their own process. Its one tool, `run`, takes a Python program or a shell script. Each call:
+
+1. claims a sandbox from an agent-sandbox v1.0.12 warm pool that keeps none waiting, so the claim starts a new pod;
+2. waits until the sandbox is ready, which it is only once it can't reach the API server ([below](#a-sandbox-per-call-on-main));
+3. writes the program to its stdin through the API server's exec, so the sandbox has no port of its own;
+4. returns the exit code and the first 64 KiB of stdout and of stderr, with their full sizes;
+5. deletes the claim, which deletes the pod at once, with no grace period.
+
+A program runs for at most `tools.codeRunner.runSeconds`, 30 by default, and the runner runs `tools.codeRunner.parallel` at once, 4 by default, answering more with a busy error. A claim carries a shutdown time, so agent-sandbox deletes it if the runner stops first. The runner is stateless and answers in JSON; it sees every label's programs and output in flight, and keeps none. Only agentgateway reaches it, and it reaches only the API server. It counts each sandbox's start and each call's outcome, on a metrics port of its own.
+
+In kind on a Strix Halo's CPU, shared with other users, a sandbox was ready a median of 1.90 s after its claim, against 0.90 s without the network check ([findings](findings.md#a-new-sandbox-reached-the-internet-and-the-api-server-before-its-networkpolicy-applied-waiting-for-it-doubled-a-sandboxs-start-to-190-s)).
+
+### A sandbox per call (on main)
+
+Sandboxes run in a namespace of their own, `<namespace>-sandboxes`, under restricted Pod Security, denying all traffic, with a pod quota, so the runner's right to exec reaches only them. Each is a pod with no service-account token, no service links, a read-only root, a 64 MiB `/tmp`, CPU and memory limits, and no grace period. agent-sandbox's own NetworkPolicy lets sandboxes reach the internet, so the template sets it to deny everything. A network plugin may apply NetworkPolicy to a new pod only after its network is up: in kind, a new sandbox's first connections reached the internet and the API server before its policy applied, while an older pod in the same namespace was blocked. So a sandbox's readiness check passes only once it can't reach the API server, and the runner runs a program only in a ready sandbox. A cluster admin installs agent-sandbox first, from its release's manifest; the chart doesn't bundle it, since Helm never upgrades a dependency's CRDs.
+
+The sandbox is a container, not a VM, so it shares the host's kernel, a risk [security.md](security.md) states. `tools.codeRunner.sandbox.runtimeClassName` runs it under a VM runtime class once one is installed, as the [Firecracker proposal](proposals/firecracker-agents.md) describes.
 
 ## Hosted agents
 

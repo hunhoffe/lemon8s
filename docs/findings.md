@@ -590,6 +590,16 @@ On main, each label gets its own engines, and the prompt cache is shared only wi
 - **What it means for a workspace (derived):** a workspace that reaches its memory limit loses every process in it, the agent and its tools together.
 - **Grade:** one session, and published (Kubernetes documentation).
 
+### A new sandbox reached the internet and the API server before its NetworkPolicy applied; waiting for it doubled a sandbox's start, to 1.90 s
+
+- **Device:** the Strix Halo's CPU, shared with other users; no GPU involved.
+- **Evidence:**
+  - Through the code runner, a sandbox's program connected to 1.1.1.1 on port 443 and to the API server, and then failed to connect to the gateway, while the sandbox's namespace denied all traffic, and agent-sandbox's own policy for it denied all traffic too. A pod started earlier in the same namespace was refused all three.
+  - With the sandbox ready only once it can't reach the API server, the same program's connections all failed, and a sandbox was ready a median of 1.90 s after its claim (0.91–2.92 s, n = 10), against 0.90 s (0.90–1.39 s, n = 10) without that check. The check runs once a second, so a sandbox whose first check reaches the API server waits for a later one.
+- **Conditions:** kind v0.33.0 with Kubernetes v1.35.8 and kindnetd v20260820, agent-sandbox v1.0.12, Python 3.14 in the sandbox, host kernel 7.0.0-42, 2026-12-02. Times are the code runner's, from creating the claim until it was Ready, sequential calls with one sandbox at a time.
+- **Limits:** one network plugin; others may apply policy before a pod's network is up, or later. One session.
+- **Grade:** one session.
+
 ## 6. Does a workstation's owner notice?
 
 ### Under busy agents and an engine, 66.4% of the owner's frames ran more than 1 ms late, until the owner's session got a higher CPU weight
