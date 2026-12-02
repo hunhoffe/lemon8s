@@ -79,6 +79,63 @@ tests:
           path: spec.selector["app.kubernetes.io/component"]
           value: gateway
 
+  - it: leaves the gateway's externalTrafficPolicy to Kubernetes unless told
+    template: service.yaml
+    documentIndex: 0
+    asserts:
+      - notExists:
+          path: spec.externalTrafficPolicy
+
+  - it: keeps clients' addresses with externalTrafficPolicy Local on a LoadBalancer
+    template: service.yaml
+    documentIndex: 0
+    set:
+      service.externalTrafficPolicy: Local
+    asserts:
+      - equal:
+          path: spec.externalTrafficPolicy
+          value: Local
+      - equal:
+          path: spec.type
+          value: LoadBalancer
+
+  - it: keeps clients' addresses with externalTrafficPolicy Local on a NodePort
+    template: service.yaml
+    documentIndex: 0
+    set:
+      service.type: NodePort
+      service.externalTrafficPolicy: Local
+    asserts:
+      - equal:
+          path: spec.externalTrafficPolicy
+          value: Local
+
+  - it: refuses externalTrafficPolicy on a ClusterIP Service, which Kubernetes rejects
+    template: service.yaml
+    set:
+      service.type: ClusterIP
+      service.externalTrafficPolicy: Local
+    asserts:
+      - failedTemplate:
+          errorPattern: "service.externalTrafficPolicy needs service.type LoadBalancer or NodePort"
+
+  - it: refuses externalTrafficPolicy without the gateway, whose Service it sets
+    template: service.yaml
+    set:
+      gateway.enabled: false
+      service.externalTrafficPolicy: Local
+    asserts:
+      - failedTemplate:
+          errorPattern: "service.externalTrafficPolicy sets the gateway's Service"
+
+  - it: refuses an externalTrafficPolicy Kubernetes doesn't have
+    template: service.yaml
+    set:
+      service.externalTrafficPolicy: local
+    asserts:
+      - failedTemplate:
+          errorPattern: "at '/service/externalTrafficPolicy'"
+
   - it: labels Lemonade's own Service as an engine's, so control sees its readiness
     template: service.yaml
     documentIndex: 1
@@ -539,13 +596,13 @@ tests:
       - failedTemplate:
           errorPattern: "model Qwen3-0.6B sets llama-server's slots; set engineParallel instead"
 
-  - it: refuses engines without the Node they run on
+  - it: refuses engines without the Node they run on, where Helm can't read the cluster's Nodes
     template: engines.yaml
     set:
       node: ""
     asserts:
       - failedTemplate:
-          errorPattern: "engines need node"
+          errorPattern: "set node to the Node Lemonade and its engines run on: the chart picks the cluster's only Node, but the cluster has more than one, or Helm can't read them here, as with helm template"
 
   - it: refuses an engine of a model that models doesn't list
     template: download.yaml

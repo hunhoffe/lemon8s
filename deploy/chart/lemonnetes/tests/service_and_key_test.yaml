@@ -8,6 +8,7 @@ release:
 tests:
   - it: serves on port 13308 unless told otherwise
     template: service.yaml
+    documentIndex: 0
     asserts:
       - equal:
           path: spec.ports[0].port
@@ -17,6 +18,7 @@ tests:
     template: service.yaml
     set:
       service.port: 13310
+    documentIndex: 0
     asserts:
       - equal:
           path: spec.ports[0].port

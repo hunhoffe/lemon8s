@@ -1,4 +1,4 @@
-image: ghcr.io/lemonade-sdk/lemonade-server:v2026.48.3@sha256:2eafd3b82eb35cf49dd53be95b3edc7c8dd0120aef2748b60081ec9250a909ea
+image: ghcr.io/lemonade-sdk/lemonade-server:v2026.49.0@sha256:cf0fae58107144eb1a1746ce7f53b814b2b76af5b6c4b48f2d507de028d4869e
 
 # Lemonade's llama.cpp backend, such as vulkan, rocm, or cpu, or auto to let Lemonade choose.
 backend: auto
@@ -19,7 +19,9 @@ models: []
 # The engines people reach through the gateway: each serves one of models, under its own name,
 # to keys of exactly one set of tags, so data of different tags never shares an engine. Each
 # is a full copy of its model in GPU memory, with a fixed context, so size them to fit; the
-# playbook has a budget table.
+# playbook has a budget table. Empty: with the gateway, one engine for each chat model, for keys
+# with no tags, with a ctxSize of 4096; an agent needs more, as the agents playbook says for the
+# GPU demo model, Qwen3.6-35B-A3B.
 #   - name: qwen-finance
 #     model: Qwen3-0.6B
 #     tags: [finance]
@@ -41,13 +43,14 @@ engineMemoryMiB: 1024
 # preempts running pods. 0: none.
 priority: 100000
 
-# The Node Lemonade runs on, from `kubectl get nodes`, where each engine is placed. Required
-# with engines.
+# The Node Lemonade runs on, from `kubectl get nodes`, where each engine is placed. Empty: with
+# the gateway, the cluster's only Node, read at install.
 node: ""
 
 gateway:
   # Serve Lemonade through the gateway: HTTPS, a key per person, and engines by tags of data.
-  enabled: false
+  # false: Lemonade's own Service, reached through a port-forward with Lemonade's key.
+  enabled: true
   # The gateway's image. A released chart pins the one its release published; a chart from the
   # repository needs one built from crates/Dockerfile.
   image: ""
@@ -66,8 +69,8 @@ gateway:
   # a stream as cut off after 10 minutes of silence, or this long if it's longer.
   idleTimeoutSeconds: 60
   # Connections one address may hold at once, of the gateway's 512, before any key is checked.
-  # With a LoadBalancer that rewrites clients' addresses, every client shares one; set the Service's
-  # externalTrafficPolicy to Local where the distribution supports it.
+  # With a LoadBalancer that rewrites clients' addresses, every client shares one; where the
+  # distribution supports it, --set service.externalTrafficPolicy=Local keeps them apart.
   connectionsPerSource: 64
   # The API server's addresses and ports, which NetworkPolicies let the gateway reach, and with
   # models, the Jobs that stop and start Lemonade. Empty: read at install from the default
@@ -85,6 +88,7 @@ tls:
   # A kubernetes.io/tls Secret of your own, with tls.crt, tls.key, and ca.crt.
   existingSecret: ""
   # Names and IP addresses apps reach the gateway at, such as the host's, for the certificate.
+  # With neither, the node's InternalIP and ExternalIP, read at install.
   dnsNames: []
   ipAddresses: []
 
@@ -106,10 +110,13 @@ devices:
 # `getent group render | cut -d: -f3`. Use an empty list if they need none.
 deviceGroups: null
 
-# The gateway's Service: HTTPS on this port. LoadBalancer reaches it from other machines.
+# The gateway's Service: HTTPS on this port. LoadBalancer reaches it from other computers.
 service:
   port: 13308
   type: LoadBalancer
+  # The gateway's externalTrafficPolicy: Local keeps clients' addresses, where the distribution
+  # supports it. Empty: Kubernetes's default, Cluster.
+  externalTrafficPolicy: ""
 
 apiKey:
   # Lemonade's own keys, which only the gateway (api-key) and an operator in the pod

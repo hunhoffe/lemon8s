@@ -187,6 +187,8 @@ Lemonade's pod holds every label's conversations in flight and runs engine build
 
 The gateway is Lemonnetes's own Rust program, and the only way in. It terminates TLS, checks each request's key, picks the engine by the key's label, checks the request's fields, and streams the answer back. Control runs in the same process: a library that reads people, keys, models, and engines from the Kubernetes API and decides each request. It sees metadata, never prompts. The gateway runs as one Deployment, with one replica and a `Recreate` rollout, so a restart is a short outage of the front door. Two replicas would each admit an engine's full `engineParallel`, so Lemonade would get twice that and queue the excess where the gateway can't see it. Kubernetes restarts it when it stops answering its liveness probe, which it answers in plain HTTP on a port of its own that only its node reaches, so neither a stalled API server nor a TLS port whose every connection is taken restarts it.
 
+The gateway is on by default, and `gateway.enabled=false` keeps Lemonade's own Service instead. An install names its models from the chart's pinned catalog, or declares them in full. When values don't set them, the node is the cluster's only Node, the certificate names that node's InternalIP and ExternalIP, and each chat model gets one engine, for keys with no tags, at a `ctxSize` of 4,096. A model's first request loads it.
+
 Control defines four custom resources:
 
 - a **User**: a person and the tags they're cleared for;
