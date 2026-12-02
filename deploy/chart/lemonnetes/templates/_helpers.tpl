@@ -413,3 +413,34 @@ while read -r id role scope pins; do
   }
 done < /etc/lemonade/models.txt
 {{- end }}
+
+{{- define "l8s.agentgatewaySelectorLabels" -}}
+app.kubernetes.io/name: l8s
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/component: agentgateway
+{{- end }}
+
+{{- define "l8s.agentgatewayLabels" -}}
+{{ include "l8s.agentgatewaySelectorLabels" . }}
+{{ include "l8s.chartLabels" . }}
+{{- end }}
+
+{{- /* The port agentgateway serves MCP on: control's AGENTGATEWAY_PORT, which its configuration binds. */}}
+{{- define "l8s.agentgatewayPort" -}}
+3000
+{{- end }}
+
+{{- define "l8s.codeRunnerSelectorLabels" -}}
+app.kubernetes.io/name: l8s
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/component: code-runner
+{{- end }}
+
+{{- define "l8s.codeRunnerLabels" -}}
+{{ include "l8s.codeRunnerSelectorLabels" . }}
+{{ include "l8s.chartLabels" . }}
+{{- end }}
+
+{{- define "l8s.sandboxNamespace" -}}
+{{- .Values.tools.sandboxNamespace | default (printf "%s-sandboxes" .Release.Namespace) }}
+{{- end }}

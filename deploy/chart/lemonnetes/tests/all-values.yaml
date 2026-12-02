@@ -32,6 +32,29 @@ gateway:
   apiServer:
     cidrs: [192.0.2.1/32]
     ports: [6443]
+tools:
+  enabled: true
+  agentgateway:
+    image: cr.agentgateway.dev/agentgateway:v1.8.1@sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695
+    existingSecret: team-agentgateway
+    resources:
+      limits:
+        memory: 128Mi
+  sandboxNamespace: team-sandboxes
+  codeRunner:
+    approvedFor: [finance]
+    runSeconds: 10
+    parallel: 2
+    resources:
+      limits:
+        memory: 128Mi
+    sandbox:
+      image: docker.io/library/python:3.14-slim-trixie@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604
+      runtimeClassName: kata
+      resources:
+        limits:
+          cpu: 500m
+          memory: 256Mi
 tls:
   source: existing
   existingSecret: gateway-cert

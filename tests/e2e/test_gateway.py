@@ -72,29 +72,8 @@ MULTIPLY = {
 
 
 @pytest.fixture(scope="module")
-def gateway(pytestconfig: pytest.Config) -> Lemonade:
-    url = pytestconfig.getoption("--gateway")
-    if not url:
-        pytest.skip("run with --gateway URL against an install with the gateway")
-    ca = os.environ.get("GATEWAY_CA")
-    if not ca:
-        raise pytest.UsageError("set GATEWAY_CA to the gateway's CA certificate")
-    return Lemonade(url, "", ca)
-
-
-@pytest.fixture(scope="module")
 def model(pytestconfig: pytest.Config) -> str:
     return pytestconfig.getoption("--model")
-
-
-@pytest.fixture(scope="module")
-def keys() -> dict[str, str]:
-    """Keys issued by the workflow, by the person or state they stand for."""
-    names = ["FINANCE", "FINANCE_LEGAL", "LEGAL", "CLOSED", "EXPIRED"]
-    missing = [n for n in names if not os.environ.get(f"KEY_{n}")]
-    if missing:
-        raise pytest.UsageError(f"set KEY_{', KEY_'.join(missing)}")
-    return {n.lower(): os.environ[f"KEY_{n}"] for n in names}
 
 
 def gateway_setting(name: str) -> str:

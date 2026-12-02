@@ -167,6 +167,76 @@
         }
       }
     },
+    "tools": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "agentgateway": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "image": {
+              "type": "string"
+            },
+            "existingSecret": {
+              "type": "string"
+            },
+            "resources": {
+              "type": ["object", "null"]
+            }
+          }
+        },
+        "sandboxNamespace": {
+          "type": "string",
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$",
+          "maxLength": 63
+        },
+        "codeRunner": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "approvedFor": {
+              "type": ["array", "null"],
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._:/-]+$"
+              }
+            },
+            "runSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 600
+            },
+            "parallel": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 64
+            },
+            "resources": {
+              "type": ["object", "null"]
+            },
+            "sandbox": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "image": {
+                  "type": "string"
+                },
+                "runtimeClassName": {
+                  "type": "string"
+                },
+                "resources": {
+                  "type": ["object", "null"]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "tls": {
       "type": "object",
       "additionalProperties": false,

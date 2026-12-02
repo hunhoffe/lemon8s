@@ -58,6 +58,18 @@ runs:
           fi
         } > "$RUNNER_TEMP/gateway.yaml"
 
+    - name: Install agent-sandbox, which the gateway's tools need, as the playbook does
+      if: inputs.gateway == 'true'
+      shell: bash
+      env:
+        AGENT_SANDBOX: https://github.com/kubernetes-sigs/agent-sandbox/releases/download/v1.0.12/sandbox-with-extensions.yaml
+        AGENT_SANDBOX_SHA256: 1fe83dff2536a643edf7d001c4585d77155176f6d570204f408159d9ac9d0fe5
+      run: |
+        curl -fsSL -o "$RUNNER_TEMP/agent-sandbox.yaml" "$AGENT_SANDBOX"
+        echo "$AGENT_SANDBOX_SHA256  $RUNNER_TEMP/agent-sandbox.yaml" | sha256sum -c
+        kubectl apply --server-side -f "$RUNNER_TEMP/agent-sandbox.yaml"
+        kubectl -n agent-sandbox-system rollout status deploy/agent-sandbox-controller --timeout=5m
+
     - name: Install Lemonnetes on the CPU with the test model, and the gateway unless the base chart comes first
       shell: bash
       env:
@@ -263,7 +275,7 @@ runs:
         kubectl -n lemonade wait --for=delete "session/$expired" --timeout=2m
         kubectl -n lemonade get modeldeployments
         if [ "$SLOW" = true ]; then markers=""; else markers="not slow"; fi
-        python -m pytest tests/e2e/test_gateway.py --backend cpu --model Qwen3-0.6B --gateway "$url" --upgrades -m "$markers"
+        python -m pytest tests/e2e/test_gateway.py tests/e2e/test_tools.py --backend cpu --model Qwen3-0.6B --gateway "$url" --upgrades -m "$markers"
 
     - name: The download Job, which takes turns with Lemonade; a wrong pin fails the upgrade, and an added model downloads before Lemonade serves it
       shell: bash

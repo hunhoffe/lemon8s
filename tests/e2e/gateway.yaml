@@ -69,3 +69,8 @@ models:
 # gateway's, hold a stream open.
 gateway:
   idleTimeoutSeconds: 2
+# The code runner, for finance data: keys at finance or public run code, and keys with legal don't.
+tools:
+  enabled: true
+  codeRunner:
+    approvedFor: [finance]
