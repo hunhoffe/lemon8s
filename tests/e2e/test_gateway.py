@@ -848,6 +848,7 @@ def test_speech_to_text_writes_down_what_was_said(gateway, keys, spoken):
         ),
         ("audio/speech", {"input": SPOKEN, "stream": True}, "field_not_served"),
         ("audio/speech", {"input": "a" * 4097}, "field_out_of_range"),
+        ("audio/speech", {"input": SPOKEN, "speed": 0.01}, "field_out_of_range"),
     ],
 )
 def test_the_other_engines_routes_take_only_the_fields_lemonade_lists_for_them(
