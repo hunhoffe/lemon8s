@@ -14,7 +14,7 @@ Check: **Releases** has a draft, `v<version>`, marked **Pre-release**, with note
 
 ## 3. Publish
 
-Edit the draft. Below the warning, say in a few lines what changed for people who run Lemonnetes, above the generated list. For a breaking change, add the upgrade steps and the expected downtime there too. Keep the warning first and **Set as a pre-release** ticked. Then **Publish release**. In the **Release** run that starts, choose **Review deployments**, then **Approve and deploy**.
+Edit the draft. Below the warning, say in a few lines what changed for people who run Lemonnetes, above the generated list; the first release has no list, so its lines say what it includes. For a breaking change, add the upgrade steps and the expected downtime there too. Keep the warning first and **Set as a pre-release** ticked. Then **Publish release**. In the **Release** run that starts, choose **Review deployments**, then **Approve and deploy**.
 
 The run builds every file again from the tag, and stops unless each matches the draft's byte for byte. Then it pushes the chart and the gateway's image to ghcr.io, and attests them and the CLI.
 

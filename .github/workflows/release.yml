@@ -379,7 +379,7 @@ jobs:
           name: release
           path: ${{ runner.temp }}
 
-      - name: Draft a pre-release of this commit, with the chart, the CLI, the notices, the checksums, and generated notes
+      - name: Draft a pre-release of this commit, with the chart, the CLI, the notices, the checksums, and notes generated since the last release
         env:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
@@ -390,9 +390,10 @@ jobs:
             exit 1
           fi
           previous=$(gh release list --exclude-drafts --limit 1 --json tagName --jq '.[].tagName')
+          # The first release would list every pull request ever merged, so its publisher writes a summary instead.
           gh release create "v$VERSION" "$RUNNER_TEMP"/release/* --draft --prerelease \
             --target "$GITHUB_SHA" --title "Lemonnetes $VERSION" --notes-file "$RUNNER_TEMP/notes/notes.md" \
-            --generate-notes ${previous:+--notes-start-tag "$previous"}
+            ${previous:+--generate-notes --notes-start-tag "$previous"}
 
   publish:
     name: Push the chart and the image to ghcr.io, and attest every file
