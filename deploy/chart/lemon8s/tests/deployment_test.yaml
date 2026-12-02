@@ -207,6 +207,20 @@ tests:
               cpu: "8"
               amd.com/gpu: 1
 
+  - it: is ready while Lemonade answers, and restarted only once it hasn't for five minutes, longer than any model load
+    template: deployment.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe
+          value: {httpGet: {path: /live, port: http}, periodSeconds: 1}
+      - equal:
+          path: spec.template.spec.containers[0].livenessProbe
+          value:
+            httpGet: {path: /live, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 10
+            failureThreshold: 30
+
   - it: has Vulkan clear the GPU's local memory between engines
     template: deployment.yaml
     asserts:

@@ -4,7 +4,7 @@ Status: on the [roadmap](../../ROADMAP.md#agents-in-firecracker-microvms), not b
 
 ## The problem
 
-In the first release, a hosted agent runs in a hardened container ([design.md](../design.md#the-hardened-workspace-pod-planned)). Two risks remain:
+In the first release, a hosted agent runs in a hardened container ([design.md](../design.md#the-hardened-workspace-pod-on-main)). Two risks remain:
 
 - **The agent shares the host's kernel.** A container escape reaches the host, its Secrets, the cluster's database, and the gateway's CA.
 - **The key sits in the agent's container.** A steered agent can read it and use it until it expires, though it can only reach the gateway, Coder, and DNS.
@@ -52,6 +52,8 @@ The supervisor, estimated at 250 lines, cold-boots the VM with transparent huge 
 - **At most 8 hours.** Each run is a Job with `activeDeadlineSeconds: 28800`, `backoffLimit: 0`, and `podReplacementPolicy: Failed`, and one Job name per agent, so one agent runs once at a time.
 - **An idle stop after 15 minutes.** A run is idle when no gateway call is in flight or finished within the window, and the `vmm` container's CPU, read from metrics.k8s.io, stays under 5% of one vCPU for a minute. The 5% is a starting value, to be checked against a busy build that makes no model calls.
 
+Both bounds are AWS Bedrock AgentCore Runtime's defaults for a session's microVM (`maxLifetime` of 28,800 s and `idleRuntimeSessionTimeout` of 900 s), and published sessions outlast them: in FreeInference's trace, 10% of human-driven coding-agent sessions ran past 8.1 hours, and on one day of GitHub Copilot's coding-agent data, 10% of the gaps between turns exceeded 1,917 s (our computation; [findings](../findings.md#7-what-do-real-chat-and-agent-workloads-look-like)).
+
 On a stop or a SIGTERM, the supervisor asks the guest to stop the agent, waits up to the pod's 30-second grace period for the workspace to flush and unmount, ends the VM, and exits. The run's memory is gone; the next run starts fresh from the image plus the workspace's files. Cold boots mean no templates, no snapshots, and no reseeding of cloned guests. Snapshots come back only if agent frameworks turn out not to resume from their files.
 
 Resources: the pod is Burstable, with a CPU request of 50m, a CPU limit equal to the VM's vCPUs, and a memory request equal to its limit.
@@ -64,7 +66,7 @@ An unprivileged Job with no network streams the agent's OCI image into an ext4 f
 
 A device plugin built from source hands out `/dev/kvm`. If squat/generic-device-plugin passes the test of two engines sharing the GPU from separate pods ([engine pods](engine-pods.md)), it hands out `/dev/kvm` too, so there's one plugin to build, scan, and attest. If it doesn't, analogsea's kvm-device-plugin v0.2.0 does. lemon8s builds either one from source, so it can scan and attest the image itself. containerd's `device_ownership_from_security_context` keeps the pod non-root.
 
-Firecracker's releases are unsigned, so lemon8s pins Firecracker 1.18 by SHA-256 and checks it in CI, and never runs a version below 1.17 ([advisory GHSA-48ww-rqpp-2mgm](https://github.com/firecracker-microvm/firecracker/security/advisories/GHSA-48ww-rqpp-2mgm)).
+Firecracker's releases are unsigned, so lemon8s pins Firecracker 1.18 by SHA-256 and checks it in CI, and never runs a version that [advisory GHSA-48ww-rqpp-2mgm](https://github.com/firecracker-microvm/firecracker/security/advisories/GHSA-48ww-rqpp-2mgm) affects, 1.16.1 or earlier.
 
 ### The agent controller
 
@@ -90,7 +92,7 @@ Measured on a Strix Halo (Ryzen AI Max+ 395, 128 GB), with Firecracker 1.18 and 
 - **Memory:** an awake synthetic agent (1 vCPU, a 1 GiB guest, 300 MiB of unique data touched, 5 ms of work every 10 s) cost 370.0–371.3 MiB of host memory, at 100 agents and at the largest counts that fit. Pausing agents freed none of it.
 - **Inference beside idle agents:** with 0 to 176 agents awake beside Qwen3-4B Q4_K_M, time to first token stayed at 978–1,017 ms and decode at 67.2–68.1 tok/s (n = 10 each; the 0-agent baseline ran 6 hours earlier, so differences under 3% aren't resolved).
 - **Boot:** for a guest that touches 300 MiB before it reports ready, transparent huge pages brought a cold boot from 1,207 ms to 199 ms.
-- **In a pod:** in a privileged K3s pod without Firecracker's jailer, every median was within −12.5% to +1.0% of the same run on the host. Host and pod ran in sessions 4 hours apart, so session and pod effects aren't separated.
+- **In a pod:** in a privileged K3s pod without Firecracker's jailer, the 15 Firecracker medians rerun there were within −12.5% to +1.0% of the same runs on the host. The Cloud Hypervisor, free page reporting, and inference runs weren't rerun in a pod. Host and pod ran in sessions 4 hours apart, so session and pod effects aren't separated.
 - **Resizing:** growing a guest by 1 GiB took 112 ms with virtio-mem and 180 ms with the balloon, and shrinking it 239 and 238 ms (n = 10).
 - **The root filesystem:** an image streamed through the filter into ext4 booted in Firecracker 3 of 3 times, with `docker export` in place of `crane export`.
 - **`/dev/kvm` in a restricted pod:** reached on kind, as a functional check only.

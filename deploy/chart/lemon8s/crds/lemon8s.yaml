@@ -47,7 +47,8 @@
                       "type": "string"
                     },
                     "maxItems": 64,
-                    "type": "array"
+                    "type": "array",
+                    "x-kubernetes-list-type": "set"
                   }
                 },
                 "required": [
@@ -130,7 +131,8 @@
                       "type": "string"
                     },
                     "maxItems": 64,
-                    "type": "array"
+                    "type": "array",
+                    "x-kubernetes-list-type": "set"
                   }
                 },
                 "required": [
@@ -252,7 +254,8 @@
                       "type": "string"
                     },
                     "maxItems": 64,
-                    "type": "array"
+                    "type": "array",
+                    "x-kubernetes-list-type": "set"
                   }
                 },
                 "required": [
@@ -263,8 +266,8 @@
                 "type": "object",
                 "x-kubernetes-validations": [
                   {
-                    "message": "node and model are immutable: create a new ModelDeployment",
-                    "rule": "self.node == oldSelf.node && self.model == oldSelf.model"
+                    "message": "a ModelDeployment never changes: create a new one",
+                    "rule": "self == oldSelf"
                   }
                 ]
               },
@@ -399,7 +402,8 @@
                       "type": "string"
                     },
                     "maxItems": 64,
-                    "type": "array"
+                    "type": "array",
+                    "x-kubernetes-list-type": "set"
                   },
                   "checkpoints": {
                     "additionalProperties": {
@@ -492,8 +496,8 @@
                 "type": "object",
                 "x-kubernetes-validations": [
                   {
-                    "message": "source and checkpoints are immutable: create a new Model",
-                    "rule": "self.source == oldSelf.source && self.checkpoints == oldSelf.checkpoints"
+                    "message": "source, checkpoints, and approvedFor are immutable: create a new Model",
+                    "rule": "self.source == oldSelf.source && self.checkpoints == oldSelf.checkpoints && self.approvedFor == oldSelf.approvedFor"
                   }
                 ]
               }

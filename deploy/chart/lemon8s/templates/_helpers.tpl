@@ -195,9 +195,9 @@ app.kubernetes.io/component: gateway
 {{ include "lemon8s.chartLabels" . }}
 {{- end }}
 
-{{- /* A Model's source and checkpoints, and a ModelDeployment's node and model, can't change, and
-a Model's approvals decide its engines' labels, so their names carry a hash of them: changing one in
-values makes new objects in place of the old, and no live object changes its label. */}}
+{{- /* A Model's source, checkpoints, and approvals can't change, nor can any of a ModelDeployment,
+whose Service is the release's, so their names carry a hash of the rest: changing one in values makes
+new objects in place of the old, and no live object changes its label. */}}
 {{- define "lemon8s.modelObject" -}}
 {{- $root := index . 0 }}
 {{- $name := index . 1 }}

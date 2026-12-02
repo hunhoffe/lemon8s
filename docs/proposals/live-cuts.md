@@ -61,7 +61,8 @@ After it merges, a measurement on the GPU: time from a revocation to the stream'
 On a prototype gateway on a Strix Halo, with Qwen3-30B-A3B Q4_0 on Vulkan and a control design different from lemon8s's:
 
 - narrowing a clearance cut a live stream 11–22 ms after control applied the change (n not recorded), and 312–962 ms after an operator's `kubectl patch`, `kubectl` included (six runs);
-- a killed engine's streams ended as `engine_stream_truncated` 0.9 s after the kill (two runs).
+- a killed engine's stream ended as `engine_stream_truncated` 0.84 s after one SIGTERM to its llama-server, and the engine was reloaded 8.8 s after it (one run);
+- when a second host was stopped with `k3s-killall.sh`, its 3 streams ended the same way 0.9 s after (two runs).
 
 These aren't claims about lemon8s's gateway until the measurement above runs. Among existing proxies, agentgateway documents that "a request that is already in flight when you delete a key can still complete", and Envoy Gateway checks a request once.
 

@@ -98,12 +98,22 @@ spec:
           ports:
             - name: https
               containerPort: 13308
+            - name: health
+              containerPort: 13309
           readinessProbe:
             httpGet:
               path: /readyz
               port: https
               scheme: HTTPS
             periodSeconds: 2
+          # Without control or the TLS port's connections, so neither a stalled API server nor a full TLS port restarts the gateway; only its Node reaches this port.
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: health
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
           securityContext:
             {{- include "lemon8s.containerSecurityContext" . | nindent 12 }}
           {{- with .Values.gateway.resources }}

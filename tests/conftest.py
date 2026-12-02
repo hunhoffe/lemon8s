@@ -138,7 +138,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption(
         "--upgrades",
         action="store_true",
-        help="upgrade the install and roll it back, to test its download Job",
+        help="upgrade the install and roll it back, to test what an upgrade changes",
     )
 
 

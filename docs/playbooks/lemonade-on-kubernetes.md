@@ -39,7 +39,7 @@ On Windows, lemon8s runs on the CPU in [Rancher Desktop](https://rancherdesktop.
    helm install lemonade deploy/chart/lemon8s --namespace lemonade -f models.yaml --set devices=null --set backend=cpu
    ```
 
-The GPU, which WSL2 offers only as `/dev/dxg`, doesn't work there yet, and WSL2 doesn't offer the NPU.
+The GPU, which WSL2 offers only as `/dev/dxg`, doesn't work there yet, and WSL2 doesn't offer the NPU. The gateway works there too; its step 1 in [Give each person a key](#give-each-person-a-key-through-the-gateway) says how to build it on Windows.
 
 ## Change a setting
 
@@ -48,6 +48,8 @@ The GPU, which WSL2 offers only as `/dev/dxg`, doesn't work there yet, and WSL2 
 ```bash
 helm -n lemonade upgrade lemonade deploy/chart/lemon8s --reset-then-reuse-values --set backend=rocm
 ```
+
+On ROCm, an engine leaves its GPU local memory for the next process on the GPU to read, which Vulkan engines, with the chart's `radv_clear_lds=true`, don't: [security.md](../security.md#threats) states the risk.
 
 Other settings work the same way:
 
@@ -121,6 +123,24 @@ The gateway serves HTTPS on port 13308 to apps on other machines. Each person ge
    docker build -t lemon8s-gateway:dev crates
    docker build --target cli --output . crates
    docker save lemon8s-gateway:dev | sudo k3s ctr images import -
+   ```
+
+   Other distributions take an image you built in their own way:
+
+   | Distribution | Load an image you built |
+   | --- | --- |
+   | K3s | `docker save <image> \| sudo k3s ctr images import -` |
+   | RKE2 | `docker save <image> \| sudo /var/lib/rancher/rke2/bin/ctr --address /run/k3s/containerd/containerd.sock -n k8s.io images import -` |
+   | kubeadm, with containerd | `docker save <image> \| sudo ctr -n k8s.io images import -` |
+   | k0s | `docker save <image> \| sudo k0s ctr images import -` |
+   | kind | `kind load docker-image <image>` |
+   | minikube | `minikube image load <image>` |
+
+   On Windows, in Git Bash, Rancher Desktop's `nerdctl` builds both: the image, where its Kubernetes finds it, and the CLI for Windows, `lemon8s.exe`:
+
+   ```bash
+   nerdctl --namespace k8s.io build -t lemon8s-gateway:dev crates
+   nerdctl build --target cli-windows --output type=local,dest=. crates
    ```
 
 2. Declare the engines in a values file, each serving one of your [declared models](#declare-models) to one set of tags:
@@ -208,7 +228,7 @@ The gateway serves HTTPS on port 13308 to apps on other machines. Each person ge
    - **Node.js:** `NODE_EXTRA_CA_CERTS=lemon8s-ca.pem` adds it to Node's own.
    - **Other apps:** most take the URL, the key, and a CA file in their settings.
 
-   They ask for a model by its name in `models`. The gateway serves `/v1/chat/completions`, `/v1/responses`, Anthropic's `/v1/messages`, and `/v1/models`, which lists only the models an engine serves for their key's tags. Every route also takes the key as `x-api-key`, as Anthropic's SDKs send it. Every answer carries a `Lemon8s-Label` header, such as `{"version":1,"confidentiality":["finance"],"integrity":"untrusted"}`, refusals included, once the gateway knows the key's session; answers to a missing or invalid key, and to paths it doesn't serve, carry none. It's version 1 of lemon8s's label, which the chart's [label.schema.json](../../deploy/chart/lemon8s/label.schema.json) describes: `confidentiality` lists the tags of data the answer holds, in ascending order, and an empty list is public data; `integrity` is always `untrusted`, since a model's output can be steered by what went into it. An answer that isn't streamed names the model as they asked for it; a streamed one names the engine's model in Lemonade, until a later release.
+   They ask for a model by its name in `models`. The gateway serves `/v1/chat/completions`, `/v1/responses`, Anthropic's `/v1/messages`, and `/v1/models`, which lists only the models an engine serves for their key's tags. Every route also takes the key as `x-api-key`, as Anthropic's SDKs send it. Every answer carries a `Lemon8s-Label` header, such as `{"version":1,"confidentiality":["finance"],"integrity":"untrusted"}`, refusals included, once the gateway knows the key's session; answers to a missing or invalid key, and to paths it doesn't serve, carry none. It's version 1 of lemon8s's label, which the chart's [label.schema.json](../../deploy/chart/lemon8s/label.schema.json) describes: `confidentiality` lists the tags of data the answer holds, in ascending order, and an empty list is public data; `integrity` is always `untrusted`, since a model's output can be steered by what went into it. Every answer names the model as they asked for it, streamed or not.
 
 Requests with the same tags share their engine's prompt cache, so a later turn of a conversation reuses the earlier ones instead of processing them again. A llama.cpp engine keeps that cache only in its `engineParallel` slots, one conversation each, since it runs with `--cache-ram 0`, so with more sessions taking turns on it than it has slots, a turn may process its whole conversation again. Anyone with a key for those tags can therefore tell, from how fast an answer starts or from its count of cached tokens, whether someone else with those tags sent a prompt they guess; an engine serves only one label, so the cache never crosses tags. [security.md](../security.md) states what that risks. The gateway refuses fields that steer the engine or its cache, such as `id_slot`, `cache_prompt`, or `ctx_size`, and, on the Responses API, references to stored responses or items. On the Messages API, it passes the rest on for Lemonade to convert: Lemonade builds the engine's request only from the fields and content blocks it converts, and drops the others, such as `cache_control`, `metadata`, a `document`, or an image inside a tool result; the answer's `warnings` list most of what it dropped. The gateway sends each engine `engineParallel` requests at once and holds 32 more for up to 30 seconds; past that, it answers 429 with `Retry-After`. It holds at most 128 MiB of request bodies at once, counting each twice, as read and as sent on, and never parses one into more, and a stream silent for `gateway.idleTimeoutSeconds`, 60 by default, ends as cut off. On `/v1/chat/completions` and `/v1/responses`, Lemonade sends a comment every second while it works, prefill included. On `/v1/messages`, Lemonade sends nothing until prefill ends, so the gateway sends Anthropic's `ping` event every second while Lemonade is silent between events, and ends the stream as cut off after 10 minutes of silence, or `gateway.idleTimeoutSeconds` if that's longer. Before it checks a key, the gateway gives a client 10 seconds to send a request's headers, lets one address hold at most `gateway.connectionsPerSource` of its 512 connections, 64 by default, and closes the connection after refusing a missing or invalid key. Behind a LoadBalancer that rewrites clients' addresses, they all count as one; set the Service's `externalTrafficPolicy` to `Local` where your distribution supports it.
 

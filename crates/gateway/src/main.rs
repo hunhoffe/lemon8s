@@ -21,6 +21,7 @@ mod server;
 mod sources;
 mod tls;
 
+use std::convert::Infallible;
 use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
@@ -44,6 +45,9 @@ use crate::server::Gateway;
 use crate::sources::Sources;
 
 const LISTEN: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::UNSPECIFIED), 13308);
+/// Kubelet's liveness probe, in plain HTTP, apart from the TLS port's connections.
+const HEALTH: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::UNSPECIFIED), 13309);
+const HEALTH_CONNECTIONS: usize = 4;
 const CERTIFICATE: &str = "/etc/lemon8s/tls/tls.crt";
 const KEY: &str = "/etc/lemon8s/tls/tls.key";
 /// Lemonade's port, which the chart's engine Service exposes.
@@ -151,7 +155,11 @@ async fn run() -> Result<(), String> {
     let listener = TcpListener::bind(LISTEN)
         .await
         .map_err(|e| format!("{LISTEN}: {e}"))?;
-    tracing::info!(listen = %LISTEN, "serving");
+    let health = TcpListener::bind(HEALTH)
+        .await
+        .map_err(|e| format!("{HEALTH}: {e}"))?;
+    tokio::spawn(serve_health(health));
+    tracing::info!(listen = %LISTEN, health = %HEALTH, "serving");
     let mut terminate = signal(SignalKind::terminate()).map_err(|e| e.to_string())?;
     let graceful = GracefulShutdown::new();
     let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
@@ -206,4 +214,61 @@ async fn run() -> Result<(), String> {
         tracing::warn!("stopped with answers still streaming");
     }
     Ok(())
+}
+
+/// Answers the liveness probe on `listener`, with connections of its own: a TLS port whose every
+/// connection is taken stays live, and a stuck runtime doesn't.
+async fn serve_health(listener: TcpListener) {
+    let connections = Arc::new(Semaphore::new(HEALTH_CONNECTIONS));
+    loop {
+        let Ok(permit) = connections.clone().acquire_owned().await else {
+            return;
+        };
+        let Ok((stream, _)) = listener.accept().await else {
+            tokio::time::sleep(ACCEPT_RETRY).await;
+            continue;
+        };
+        tokio::spawn(async move {
+            let _held = permit;
+            let service =
+                service_fn(|request| async move { Ok::<_, Infallible>(server::live(&request)) });
+            let connection = http1::Builder::new()
+                .timer(TokioTimer::new())
+                .header_read_timeout(HEADER_TIMEOUT)
+                .keep_alive(false)
+                .serve_connection(TokioIo::new(stream), service);
+            if let Err(error) = connection.await {
+                tracing::debug!(%error, "a probe's connection ended with an error");
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn the_health_port_answers_the_liveness_probe_however_many_probes_came_before() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(serve_health(listener));
+        for _ in 0..HEALTH_CONNECTIONS * 2 {
+            let mut probe = TcpStream::connect(address).await.unwrap();
+            probe
+                .write_all(b"GET /livez HTTP/1.1\r\nhost: gateway\r\n\r\n")
+                .await
+                .unwrap();
+            let mut answer = String::new();
+            tokio::time::timeout(Duration::from_secs(5), probe.read_to_string(&mut answer))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
+            assert!(answer.ends_with("\r\n\r\nok"), "{answer}");
+        }
+    }
 }

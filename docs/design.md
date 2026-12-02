@@ -17,7 +17,7 @@ lemon8s runs [Lemonade](https://github.com/lemonade-sdk/lemonade), AMD's local L
 With the first release, a team can:
 
 - install the chart on one host, on any Kubernetes distribution in lemon8s's CI, on Linux or Windows;
-- serve models through Lemonade, with the recipes Lemonade serves on Linux from inside a pod ([which ones](#every-recipe-lemonade-serves-on-linux-on-main-checks-planned)), and a separate engine for each label;
+- serve models through Lemonade, with the recipes Lemonade serves on Linux from inside a pod ([which ones](#every-recipe-lemonade-serves-on-linux-on-main)), and a separate engine for each label;
 - give each person a key of their own at one label, which an operator can revoke;
 - reach it over HTTPS from any client that speaks OpenAI's chat completions or Responses API, or Anthropic's Messages API, such as curl, the OpenAI SDKs, Open WebUI, Goose, Continue's chat, and Claude Code;
 - host any agent that runs from a container image, in a browser workspace per person, with the gateway as the agent's only path to a model.
@@ -47,9 +47,9 @@ flowchart TB
   lemonade --- gpu["GPU"]
 ```
 
-### The demo: Claude Code, hosted and answered by Lemonade (planned)
+### The demo: Claude Code, hosted and answered by Lemonade (on main)
 
-A person opens their Coder workspace in a browser and runs `claude`. Claude Code runs in the workspace's container, and every model call goes to the gateway's `/v1/messages`, then through Lemonade's converter to a llama.cpp engine on the host's GPU. No cloud model is called, and the workspace reaches only the gateway, Coder, and cluster DNS. Anthropic doesn't support Claude Code against other models through a gateway, so the demo's checks are lemon8s's own. The *Host agents with Coder* playbook (planned) sets it up, from the files in `deploy/coder/`.
+A person opens their Coder workspace in a browser and runs `claude`. Claude Code runs in the workspace's container, and every model call goes to the gateway's `/v1/messages`, then through Lemonade's converter to a llama.cpp engine on the host's GPU. No cloud model is called, and the workspace reaches only the gateway, Coder, and cluster DNS. Anthropic doesn't support Claude Code against other models through a gateway, so the demo's checks are lemon8s's own. The [Host agents with Coder](playbooks/agents-with-coder.md) playbook sets it up with `deploy/coder/demo.sh`, from the files in `deploy/coder/`.
 
 A trial ran this path without the gateway, which didn't serve `/v1/messages` yet. On kind v0.33.0, on a second Strix Halo's CPU, shared with other users, it hosted Claude Code 2.1.334 in a Coder 2.40.0 workspace under restricted Pod Security, with egress only to cluster DNS, Coder, and Lemonade 2026.48.3 (llama-server b12233), serving Qwen3-0.6B Q4_0 at a `ctx_size` of 32,768. Each check ran once:
 
@@ -57,7 +57,7 @@ A trial ran this path without the gateway, which didn't serve `/v1/messages` yet
 - A repeated 9,460-token prompt reused 9,459 tokens from llama-server's prompt cache, and its first token came in 0.041 s, against 10.150 s for the first call.
 - Claude Code assumed a 1,000,000-token context window until `CLAUDE_CODE_MAX_CONTEXT_TOKENS=32768` set it to 32,768.
 
-The trial didn't test the gateway, per-person keys, a model large enough for real tasks, a GPU, Windows, other distributions, or a person typing in Coder's browser terminal. Two questions remain before the demo, both covered under [Claude Code's settings](#claude-codes-settings-planned): whether Claude Code's automatic compaction works with the chosen model, and which model drives its tools on a Strix Halo.
+The trial didn't test the gateway, per-person keys, a model large enough for real tasks, a GPU, Windows, other distributions, or a person typing in Coder's browser terminal. CI runs the demo's path through the gateway, with a person's key, on every distribution and on Windows ([below](#coder-hosts-the-agents-on-main)). On a Strix Halo's GPU, with Claude Code calling Lemonade directly, Qwen3.6-35B-A3B passed 15 of 15 small tasks, and after Claude Code compacted its context, still answered with a code it had read before ([findings](findings.md#on-a-strix-halos-gpu-qwen36-35b-a3b-and-gpt-oss-120b-each-passed-15-of-15-claude-code-tasks-and-recalled-a-planted-code-after-compaction)). So it's the demo's model on a GPU host, with Qwen3-Coder-30B-A3B, which passed 14, as the fallback; [Claude Code's settings](#claude-codes-settings-on-main) gives the details.
 
 ## The host and the cluster
 
@@ -71,9 +71,9 @@ The chart supports Kubernetes 1.35 to 1.37. Every pull request runs the end-to-e
 
 Every boundary between pods rests on NetworkPolicy: only the gateway reaches Lemonade, and workspaces reach only the gateway, Coder, and DNS. So the cluster's network plugin must enforce it. The README says so, and CI checks it on every distribution: a probe pod is refused, then reaches Lemonade once the policy is deleted.
 
-### Linux and Windows (on main; the Windows CLI is planned)
+### Linux and Windows (on main)
 
-On Windows, Rancher Desktop runs K3s in WSL2, which gives pods no GPU or NPU, so engines run on the CPU. The `lemon8s` CLI will build for Windows, and the Windows CI job will run `lemon8s session create`.
+On Windows, Rancher Desktop runs K3s in WSL2, which gives pods no GPU or NPU, so engines run on the CPU. The `lemon8s` CLI builds for Windows, and the Windows CI job runs `lemon8s session create`.
 
 ### The hardware
 
@@ -118,7 +118,7 @@ Checked instead:
 
 ### llama.cpp's host-memory cache, off (on main)
 
-llama.cpp engines, on the `llamacpp` and `llamacpp-hrx` recipes, run with `--cache-ram 0 --no-cache-idle-slots`. llama-server's prompt cache in host memory, 8 GiB per engine by default, can restore one conversation's content into another's answer with no attacker involved ([llama.cpp issue 27148](https://github.com/ggml-org/llama.cpp/issues/27148)). The chart puts the flags after a model's own arguments, so they win, and refuses a model whose arguments set them, quoted or not. The flags stay until a Lemonade release ships the fix.
+llama.cpp engines, on the `llamacpp` and `llamacpp-hrx` recipes, run with `--cache-ram 0 --no-cache-idle-slots`. llama-server's prompt cache in host memory, up to 8 GiB per engine by default, can restore one conversation's content into another's answer with no attacker involved ([llama.cpp issue 27148](https://github.com/ggml-org/llama.cpp/issues/27148)). The chart puts the flags after a model's own arguments, so they win, and refuses a model whose arguments set them, quoted or not. The flags stay until a Lemonade release ships the fix.
 
 ### The back end, and GPU local memory cleared (on main)
 
@@ -126,15 +126,15 @@ The chart's `backend: auto` lets Lemonade choose the GPU back end, and on a Stri
 
 A GPU program has a small on-chip scratch memory per workgroup, the local data share (LDS). Under Mesa's defaults on a Strix Halo's iGPU, one process can read what another left there, the LeftoverLocals pattern (CVE-2023-4969). Mesa's RADV setting `radv_clear_lds=true` clears it at the end of each shader, but only in the process that sets it, so the chart sets it in Lemonade's pod, for every Vulkan engine.
 
-On a Strix Halo with Mesa 25.2.8, a listening process recovered a writer's canary in 225 of 446 iterations, and in 0 of 430 with the setting in the writer. The setting showed no decode cost: paired within each block, decode with it ran at 0.9945–1.0045 of decode without it in three of four conditions, and 1.0233 in the fourth (llama-server b12233; Qwen3-4B and Qwen3-30B-A3B, idle and under load; 3–4 runs per setting, one session).
+On a Strix Halo with Mesa 25.2.8, a listening process recovered a writer's canary in 225 of 446 iterations, and in 0 of 430 with the setting in the writer. No decode cost of the setting was detected: paired within each block, decode with it ran at 0.9945–1.0045 of decode without it in three of four conditions, and 1.0233 in the fourth (llama-server b12233; Qwen3-4B and Qwen3-30B-A3B, idle and under load; 3–4 runs per setting, one session). With so few runs, a cost of about 2% isn't excluded on Qwen3-30B-A3B under load.
 
-ROCm engines are allowed, with two costs that [security.md](security.md) states: `radv_clear_lds` is a Vulkan setting, so the LDS leak stays open between ROCm engines, and ROCm's `/dev/kfd` adds to what an escaped engine can reach. [Lemonade issue 3228](https://github.com/lemonade-sdk/lemonade/issues/3228), open, is a further leak between conversations on ROCm. ROCm's udmabuf path, which charges GTT to the pod's own memory, isn't used: on a Strix Halo it prefilled 5.5% and decoded 3.9% slower than ROCm's default path, and on kernel 7.0 it panicked the host once large folios reached it. The kernel fix is in Linux 7.2.
+ROCm engines are allowed, with a cost that [security.md](security.md) states: `radv_clear_lds` is a Vulkan setting, and ROCm has no counterpart: on a Strix Halo, a ROCm process left all of its local memory for the next process, ROCm or Vulkan, to read, 512 KiB in every iteration of the listener, on both ROCm runtimes measured ([findings](findings.md#on-a-strix-halo-llamacpp-and-vllm-on-rocm-ran-in-a-restricted-pod-and-a-rocm-process-left-all-of-its-gpu-local-memory-for-the-next-process-to-read)). `/dev/kfd`, ROCm's compute interface, adds to what an escaped engine can reach, and AMD's device plugin gives it to every GPU pod, so Vulkan engines hold it too. [Lemonade issue 3228](https://github.com/lemonade-sdk/lemonade/issues/3228), open, is a further leak between conversations on ROCm. ROCm's udmabuf path, which charges GTT to the pod's own memory, isn't used: on a Strix Halo it prefilled 5.5% and decoded 3.9% slower than ROCm's default path, and on kernel 7.0 it panicked the host once, likely when large folios reached it. The likely fix is in Linux 7.2.
 
-### Every recipe Lemonade serves on Linux (on main; checks planned)
+### Every recipe Lemonade serves on Linux (on main)
 
 Lemonade serves models through recipes, such as `llamacpp`, `vllm`, and `flm` (FastFlowLM, on the NPU). lemon8s's models schema accepts every recipe Lemonade serves chat with on Linux from inside a pod: `llamacpp`, `llamacpp-hrx`, `vllm`, and `flm`. From Lemonade's source, read on 2026-12-01:
 
-- **Checked before the first release:** `llamacpp`, in CI on the CPU and on a Strix Halo with Vulkan and ROCm; and `vllm` on ROCm, on a Strix Halo.
+- **Checked before the first release:** `llamacpp`, in CI on the CPU and on a Strix Halo with Vulkan and ROCm; and `vllm` on ROCm, on a Strix Halo. On ROCm, both loaded, served, returned a streamed `/v1/messages` tool call, and reused a cached prefix in a restricted pod as the chart's uid 10001, with no devices beyond the GPU's and no added capabilities or shared memory ([findings](findings.md#on-a-strix-halo-llamacpp-and-vllm-on-rocm-ran-in-a-restricted-pod-and-a-rocm-process-left-all-of-its-gpu-local-memory-for-the-next-process-to-read)). vLLM needs a uid listed in the image's `/etc/passwd`, which the chart's 10001 is; as a uid missing from it, vLLM crashed at import.
 - **Accepted, and listed as untested until each passes the checks below, after the release:** `llamacpp-hrx`, and `flm`, which also needs the NPU device in the pod.
 - **Excluded:** Lemonade's container back ends (nathanw, halobox, DS4, Gufo, Halogen, and ROCm FPX), which it starts through the `docker` or `podman` CLI that a restricted pod can't run; and Ryzen AI LLM, which runs on Windows only, where pods get no NPU.
 
@@ -166,11 +166,11 @@ Every engine runs with `-fa on`, and mixture-of-experts models with `-b 2048 -ub
 
 ### Models pinned file by file (on main)
 
-Operators declare models in values, with the SHA-256 of every file. The download Job checks each file against its pin once it's downloaded, and Lemonade's pod checks them again every time it starts, before Lemonade does. Lemonade on its own checks a download against Hugging Face's listing at download time, not against a pin, and offers no fixed revision. Lemonade's server image is unsigned, and Lemonade publishes no hash for its engine builds, so lemon8s's pins on the image and the builds rest on what it first downloaded; [security.md](security.md) states it.
+Operators declare models in values, with the SHA-256 of every file. The download Job checks each file against its pin once it's downloaded, and Lemonade's pod checks them again every time it starts, before Lemonade does. Lemonade on its own checks a download against Hugging Face's listing at download time, by the SHA-256 in `lfs.oid` for files in LFS, otherwise by the Git blob hash ([its source](https://github.com/lemonade-sdk/lemonade/blob/v2026.48.3/src/cpp/server/model_registry.cpp#L379-L441)), not against a pin, and offers no fixed revision. Lemonade's server image is unsigned, and Lemonade lists a SHA-256 for only a few engine builds, `llamacpp-hrx`'s among them, and none for llama.cpp's own builds, vLLM, FastFlowLM, or the ROCm runtime, so lemon8s's pins on the image and those builds rest on what it first downloaded; [security.md](security.md) states it.
 
 ### Lemonade's keys, held by the gateway (on main)
 
-Each install has two Lemonade keys, in their own Secret: `api-key`, for calling Lemonade's API, and `admin-api-key`, which can also change Lemonade's settings. A NetworkPolicy lets only the gateway reach Lemonade. The gateway holds the `api-key`, and so does Prometheus when the opt-in PodMonitor is on; the `admin-api-key` stays in Lemonade's pod, for `lemonade` commands run there. Clients never see either.
+Each install has two Lemonade keys, in their own Secret: `api-key`, for calling Lemonade's API, and `admin-api-key`, which can also change Lemonade's settings. A NetworkPolicy lets only the gateway reach Lemonade. The gateway holds the `api-key`, and so does Prometheus when the opt-in PodMonitor is on; the `admin-api-key` stays in Lemonade's pod, for `lemonade` commands run there. Both keys are in the environment of Lemonade's pod, and every engine Lemonade starts inherits it, so a compromised engine holds both, a risk [security.md](security.md) states. Clients never see either.
 
 ### Lemonade never reaches the internet (on main)
 
@@ -180,7 +180,7 @@ Lemonade's pod holds every label's conversations in flight and runs engine build
 
 ## The gateway
 
-The gateway is lemon8s's own Rust program, and the only way in. It terminates TLS, checks each request's key, picks the engine by the key's label, checks the request's fields, and streams the answer back. Control runs in the same process: a library that reads people, keys, models, and engines from the Kubernetes API and decides each request. It sees metadata, never prompts. The gateway runs as one Deployment, with one replica and a `Recreate` rollout, so a restart is a short outage of the front door.
+The gateway is lemon8s's own Rust program, and the only way in. It terminates TLS, checks each request's key, picks the engine by the key's label, checks the request's fields, and streams the answer back. Control runs in the same process: a library that reads people, keys, models, and engines from the Kubernetes API and decides each request. It sees metadata, never prompts. The gateway runs as one Deployment, with one replica and a `Recreate` rollout, so a restart is a short outage of the front door. Kubernetes restarts it when it stops answering its liveness probe, which it answers in plain HTTP on a port of its own that only its node reaches, so neither a stalled API server nor a TLS port whose every connection is taken restarts it.
 
 Control defines four custom resources:
 
@@ -189,6 +189,8 @@ Control defines four custom resources:
 - a **Model**: Lemonade's definition of a model, with each file's pin;
 - a **ModelDeployment**: an engine, a model served for one label.
 
+The API server refuses any change to a ModelDeployment, and to a Model's source, checkpoints, or approvals, so no engine's label changes while it holds a prompt cache: a new label is a new engine.
+
 ### A gateway of lemon8s's own (on main)
 
 lemon8s's decisions read its own Users and Sessions, and no existing proxy made them without a plugin of lemon8s's own. Checked:
@@ -196,7 +198,7 @@ lemon8s's decisions read its own Users and Sessions, and no existing proxy made 
 - **Envoy 1.40.2 and agentgateway 1.7.0** each needed a 740-line Rust plugin in front of control, and added 3.1 and 3.5 ms to the first token at p50 (on the Strix Halo's CPU, with Qwen2.5-0.5B, mostly single runs). The plugin, the queue, and the cuts would still be lemon8s's own, so a proxy would replace only the HTTP and TLS layer, which maintained Rust libraries (hyper, rustls, and tokio-rustls) already provide.
 - **agentgateway** also documents that "a request that is already in flight when you delete a key can still complete". In the same tests it ended cut streams without an error event, and let the engine generate 1,500 tokens over 5 cut streams, against 31 through Envoy. Its default request log records the URL path, where a test canary appeared once.
 - **Envoy Gateway's** API-key filter keeps keys inline in its configuration, and it adds a controller and two sets of CRDs to every single-host install.
-- **The Gateway API Inference Extension and the llm-d router** don't wait for a slot among a subset of trusted engines; llm-d closed [issue 3077](https://github.com/llm-d/llm-d-router/issues/3077) by dropping endpoint subsetting.
+- **The Gateway API Inference Extension and the llm-d router** don't wait for a slot among a subset of trusted engines; llm-d closed [issue 3077](https://github.com/llm-d/llm-d-router/issues/3077) by deprecating endpoint subsetting, which it plans to remove in v1.3 or later ([issue 4759](https://github.com/llm-d/llm-d-router/issues/4759)).
 - **Traefik's** ForwardAuth can't choose the backend or cut a stream.
 
 Planned before the first release: the gateway's own overhead, measured on the GPU, and a comparison with Agent Router v1.3.0 on the same host.
@@ -221,11 +223,11 @@ A key is `l8s-` followed by 32 random bytes in hex. An operator runs `lemon8s se
 
 ### Routing by the key's exact label (on main)
 
-For each request, control lists the ready engines whose label equals the key's label exactly and that serve the model asked for. The gateway sends the request to one of them, through the engine's Service name, and rewrites `model` to that engine's per-label name in Lemonade. Nothing a client sends changes the label. An engine counts as ready only when every ready endpoint of its Service, in any of its EndpointSlices, is on the engine's node; with several hosts, a pod that becomes ready on another node in the moment before control's watch sees it could still take one request, so connecting to the [verified endpoint's address](../ROADMAP.md#connect-to-the-verified-engine-endpoint) comes with several hosts.
+For each request, control lists the ready engines whose label equals the key's label exactly and that serve the model asked for. The gateway sends the request to one of them, through the engine's Service name, and rewrites `model` to that engine's per-label name in Lemonade; the answer, and each event of a streamed one, gets back the name the client asked for. Nothing a client sends changes the label. An engine counts as ready only when every ready endpoint of its Service, in any of its EndpointSlices, is on the engine's node; with several hosts, a pod that becomes ready on another node in the moment before control's watch sees it could still take one request, so connecting to the [verified endpoint's address](../ROADMAP.md#connect-to-the-verified-engine-endpoint) comes with several hosts.
 
 ### The routes (on main)
 
-The gateway serves chat completions, the model list, the Responses API, and Anthropic's Messages API, and nothing else of Lemonade's API. It serves `/v1/messages` because Claude Code speaks only Anthropic's Messages API. It's a pass-through, like chat completions: the gateway refuses the same fields as on every route ([below](#field-rules-per-route-on-main)), sets the model, and adds the label header. Everything else, including `thinking`, `cache_control`, `metadata`, blocks it doesn't know, such as documents, and images, goes to Lemonade, whose converter uses only what it names. The converter maps Messages to chat completions and back, with tools, images, and streamed tool-call deltas; it drops `thinking`, `metadata`, and `context_management` with a warning, and ignores `cache_control`. Lemonade drops images inside tool results, with a warning, so a Claude Code session survives reading an image file; it hands images in a person's own message to the engine, which reads them if the model has vision. So a pasted image reaches the engine's image decoding, a risk [security.md](security.md) states. A text-only model refuses it: a base64 image in a person's message to Qwen3-0.6B, through Lemonade 2026.48.3, got Lemonade's HTTP 500, "image input is not supported", with a hint to provide the model's `mmproj` file. A vision model declared with its `mmproj` file reads the image. Neither Lemonade nor the gateway serves `/v1/messages/count_tokens`, and Claude Code ran without it in the trial.
+The gateway serves chat completions, the model list, the Responses API, and Anthropic's Messages API, and nothing else of Lemonade's API. It serves `/v1/messages` because Claude Code takes no OpenAI format from a gateway: it takes Anthropic's Messages API, Amazon Bedrock's InvokeModel, or Google Cloud's rawPredict, and Lemonade serves the first. It's a pass-through, like chat completions: the gateway refuses the same fields as on every route ([below](#field-rules-per-route-on-main)), sets the model, and adds the label header. Everything else, including `thinking`, `cache_control`, `metadata`, blocks it doesn't know, such as documents, and images, goes to Lemonade, whose converter uses only what it names. The converter maps Messages to chat completions and back, with tools, images, and streamed tool-call deltas; it drops `thinking`, `metadata`, and `context_management` with a warning, and ignores `cache_control`. Lemonade drops images inside tool results, with a warning, so a Claude Code session survives reading an image file; it hands images in a person's own message to the engine, which reads them if the model has vision. So a pasted image reaches the engine's image decoding, a risk [security.md](security.md) states. A text-only model refuses it: a base64 image in a person's message to Qwen3-0.6B, through Lemonade 2026.48.3, got Lemonade's HTTP 500, "image input is not supported", with a hint to provide the model's `mmproj` file. A vision model declared with its `mmproj` file reads the image. Neither Lemonade nor the gateway serves `/v1/messages/count_tokens`, and Claude Code ran without it in the trial.
 
 On `/v1/messages`, refusals come in Anthropic's error shape. Lemonade sends nothing while the engine reads the prompt, so the gateway sends Anthropic's `ping` event each second Lemonade is silent, and ends the stream as cut off only after at least 10 minutes of silence. Claude Code can send its reminders as `system` messages in mid-conversation, which Lemonade's converter would drop with a warning; the gateway refuses such a message in the words Claude Code's own fallback recognizes, so Claude Code retries with the reminders in user turns.
 
@@ -257,7 +259,7 @@ The gateway writes one content-free JSON line per decision to stdout, with OpenT
 
 ## Hosted agents
 
-An agent is a program that calls a model in a loop and acts with tools: it edits files, runs commands, and calls the model again with the results. lemon8s hosts the agent and its sandbox through Coder, an existing Helm chart. Each person gets a workspace: a pod built from a Terraform template, reached from a browser. A workspace runs whatever agent its image carries. Claude Code is the documented example, tested by hand, and agents that speak chat completions, such as Goose and OpenHands' CLI, don't need `/v1/messages`. The *Host agents with Coder* playbook (planned) installs it, from the values, template, and policies in `deploy/coder/`.
+An agent is a program that calls a model in a loop and acts with tools: it edits files, runs commands, and calls the model again with the results. lemon8s hosts the agent and its sandbox through Coder, an existing Helm chart. Each person gets a workspace: a pod built from a Terraform template, reached from a browser. A workspace runs whatever agent its image carries. Claude Code is the documented example, tested by hand, and agents that speak chat completions, such as Goose and OpenHands' CLI, don't need `/v1/messages`. The [Host agents with Coder](playbooks/agents-with-coder.md) playbook installs it, from the values, template, and policies in `deploy/coder/`.
 
 ```mermaid
 flowchart LR
@@ -271,9 +273,9 @@ flowchart LR
   gateway --> lemonade["Lemonade"]
 ```
 
-### Coder hosts the agents (planned)
+### Coder hosts the agents (on main)
 
-Coder 2.40.0, from its own chart `coder-v2/coder`, hosts arbitrary agents through templates, and the trial hosted Claude Code with no lemon8s code: a template of 160 lines and 100 lines of namespace, RBAC, and NetworkPolicy YAML. CI will run the demo's path on every distribution and on Windows (planned): a check workspace from the same template sends a streamed `/v1/messages` request with one tool, using the person's key, and checks that it can't reach the internet or Lemonade directly. CI doesn't build or run Claude Code itself. Coder is actively maintained: its last five releases, from 2026-11-24 to 2026-12-01, were on five release lines, and it publishes security advisories.
+Coder 2.40.0, from its own chart `coder-v2/coder`, hosts arbitrary agents through templates, and the trial hosted Claude Code with no lemon8s code: a template of 160 lines and 100 lines of namespace, RBAC, and NetworkPolicy YAML. CI runs the demo's script, `deploy/coder/demo.sh`, on every distribution and on Windows: a check workspace from the same template sends a streamed `/v1/messages` request with one tool through the gateway, using the person's key, and the script checks that the workspace reaches the gateway but not the internet or Lemonade's pod. CI doesn't build or run Claude Code itself. Coder is actively maintained: its last five releases, from 2026-11-24 to 2026-12-01, were on five release lines, and it publishes security advisories.
 
 Checked:
 
@@ -281,59 +283,59 @@ Checked:
 - **code-server** serves one person per install, so each person would be a Helm release that lemon8s manages.
 - **kubernetes-sigs/agent-sandbox** runs any image as a sandbox, and leaves the way a person reaches the agent, a terminal or a web page, to the platform built on it, which lemon8s would then write.
 - **OpenHands, kagent, and Mastra** each center on their own agent framework.
-- **PrimusClaw** runs its own agent loop, with a sandbox for each session, and serves Anthropic's Managed Agents API, where lemon8s needs to host an agent's own CLI, such as Claude Code. **IronClaw** runs as a single process with its tools sandboxed in WebAssembly, and has no Kubernetes packaging.
+- **PrimusClaw** runs agent CLIs in a sandbox for each session, and by design puts the caller's model key in every sandbox, and in ordinary sessions their stored GitHub, Hugging Face, and W&B tokens too. Its sandboxes run under runc by default, its optional egress proxy needs `NET_ADMIN` and `NET_RAW`, which only privileged Pod Security admits, and its chart's defaults request 13.2 CPUs and 33 GiB before any sandbox (read at claw-v0.6.6). **IronClaw** runs as a single process with its tools sandboxed in WebAssembly, and has no Kubernetes packaging.
 
 Coder's core is AGPL-3.0, and Coder needs PostgreSQL 11 or newer and ships none. So lemon8s doesn't make Coder's chart a dependency, which `helm package` would bundle into lemon8s's chart. Operators install Coder from Coder's own chart, with a values file lemon8s ships and tests. Coder's free tier caps "Active Coder Agents" at 5, which, by Coder's docs, counts Coder's own agent product, not agents run in workspace templates; Coder hasn't confirmed that in writing. The release's licensing check covers both.
 
-### Coder's Kubernetes template (planned)
+### Coder's Kubernetes template (on main)
 
-Workspaces come from Coder's Kubernetes template (Terraform, with the `coder/coder` and `hashicorp/kubernetes` providers). Coder's Docker template needs the host's Docker socket, which is root on the host; the Kubernetes template needs only the right to create workspaces in one namespace. Coder's own Agents, Chats, and Tasks products run Coder's own agent loop, not other agents, so lemon8s doesn't use them.
+Workspaces come from a Kubernetes template, `deploy/coder/template` (Terraform, with the `coder/coder` and `hashicorp/kubernetes` providers). Coder's Docker template needs the host's Docker socket, which is root on the host; the Kubernetes template needs only the right to create workspaces in one namespace. Coder's own Agents, Chats, and Tasks products run Coder's own agent loop, not other agents, so lemon8s doesn't use them.
 
-### Coder's control plane (planned)
+### Coder's control plane (on main)
 
-Coder's control plane, coderd, provisions workspaces and relays people's browser sessions to them. It runs with one replica, telemetry off, PostgreSQL on a persistent volume, and a ServiceAccount that creates Deployments, pods, and PVCs only in the workspace namespace. More replicas are a Coder Enterprise feature. Coder's guidance for its control plane is 2 CPUs, 4 GB of memory, and 20 GB of disk; its footprint beside the engines on one host, and what it needs to reach outside the cluster, aren't measured yet.
+Coder's control plane, coderd, provisions workspaces and relays people's browser sessions to them. It runs with one replica, telemetry off, PostgreSQL on a persistent volume, and a ServiceAccount that creates Deployments, pods, and PVCs only in the workspace namespace, through a Role that Coder's chart makes there. More replicas are a Coder Enterprise feature. Coder's guidance for its control plane is 2 CPUs, 4 GB of memory, and 20 GB of disk; its footprint beside the engines on one host, and what it needs to reach outside the cluster, aren't measured yet.
 
-### The hardened workspace pod (planned)
+### The hardened workspace pod (on main)
 
-A workspace is one pod in a namespace that enforces restricted Pod Security: uid and gid 1000, `runAsNonRoot`, seccomp `RuntimeDefault`, no privilege escalation, every capability dropped, no ServiceAccount token, and a PVC for the home directory. The template sets `runAsNonRoot` in the container's own block: otherwise Coder's Terraform provider writes `false` there, and Kubernetes refused the trial's first pod.
+A workspace is one pod in a namespace that enforces restricted Pod Security: uid and gid 1000, `runAsNonRoot`, seccomp `RuntimeDefault`, no privilege escalation, every capability dropped, no ServiceAccount token, and a PVC for the home directory. The template sets `runAsNonRoot` in the container's own block: otherwise the `hashicorp/kubernetes` provider writes `false` there, and Kubernetes refused the trial's first pod.
 
-The sandbox is a plain container, not a VM. Kata Containers and Firecracker need `/dev/kvm`, which no option gives on every distribution and on Windows, and Kata and gVisor each need a RuntimeClass and containerd configuration on every node. kata-deploy 4.4.0 needs systemd on the node, which the K3s-in-Docker test cluster lacks, so Kata isn't measured here. Agents in Firecracker microVMs are on the roadmap, with a [worked-out design](proposals/firecracker-agents.md). Meanwhile agents share the host's kernel, a risk [security.md](security.md) states.
+The sandbox is a plain container, not a VM. Kata Containers and Firecracker need `/dev/kvm`, which no option gives on every distribution and on Windows, and Kata and gVisor each need a RuntimeClass and containerd configuration on every node. kata-deploy 4.4.0 needs a machine ID and systemd on the node, and finds K3s only through its systemd unit, which the K3s-in-Docker test cluster lacks, so Kata isn't measured here. Agents in Firecracker microVMs are on the roadmap, with a [worked-out design](proposals/firecracker-agents.md). Meanwhile agents share the host's kernel, a risk [security.md](security.md) states.
 
 ### User namespaces where supported (planned)
 
-With `hostUsers: false`, the pod gets its own user namespace, so root inside it maps to an unprivileged user on the host, and an escape that relies on root's identity lands with no privilege on the host. A kernel or container-runtime exploit can still escalate, as [security.md](security.md) states. The workspace sets it on the distributions that support it: it's checked on K3s before the first release, the other distributions after it, and the docs list the results. The typed Terraform provider doesn't expose `host_users` ([terraform-provider-kubernetes issue 2818](https://github.com/hashicorp/terraform-provider-kubernetes/issues/2818)), so the template writes the pod with `kubernetes_manifest`. On kind, every user-namespaced pod failed to start (`error mounting "sysfs" to rootfs at "/sys": operation not permitted`), since a kind node is itself a container.
+With `hostUsers: false`, the pod gets its own user namespace, so root inside it maps to an unprivileged user on the host, and an escape that relies on root's identity lands with no privilege on the host. A kernel or container-runtime exploit can still escalate, as [security.md](security.md) states. The workspace sets it on the distributions that support it: it's checked on K3s before the first release, the other distributions after it, and the docs list the results. The typed Terraform provider doesn't expose `host_users` ([terraform-provider-kubernetes issue 2818](https://github.com/hashicorp/terraform-provider-kubernetes/issues/2818)), so the template writes the pod with `kubernetes_manifest`. On kind, every user-namespaced pod failed to start (`error mounting "sysfs" to rootfs at "/sys": operation not permitted`), because kind mounts files over the node's sysfs, so the kernel won't mount sysfs in a user namespace there ([kind issue 3436](https://github.com/kubernetes-sigs/kind/issues/3436)); a second sysfs mount on each node works around it, which wasn't tried. User namespaces are beta, on by default, in Kubernetes 1.35, and stable from 1.36.
 
-### The agent comes in the image (planned)
+### The agent comes in the image (on main)
 
-The workspace image carries the agent, pinned: in the trial, `@anthropic-ai/claude-code@2.1.334` on `node:24-bookworm-slim`, by digest. Nothing installs when a workspace starts, since the workspace has no internet.
+The workspace image carries the agent, pinned: Claude Code 2.1.334's Linux build from npm, `@anthropic-ai/claude-code-linux-x64`, checked by its SHA-256, on `debian:trixie-slim` by digest. Claude Code's license doesn't let others redistribute it, so lemon8s publishes no image with it, and the operator builds the image from `deploy/coder/claude-code`. Nothing installs when a workspace starts, since the workspace has no internet.
 
-### Claude Code's settings (planned)
+### Claude Code's settings (on main)
 
 The template sets:
 
 - `ANTHROPIC_BASE_URL` to the gateway, and `ANTHROPIC_AUTH_TOKEN` to the person's key, which Claude Code sends as `Authorization: Bearer`;
 - `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`, and `CLAUDE_CODE_SUBAGENT_MODEL` all to the label's one model, so Claude Code's background calls don't need a second engine and a second weight copy;
-- `CLAUDE_CODE_MAX_CONTEXT_TOKENS` to the engine's context for one request, since Claude Code assumes 1,000,000 tokens for a model it doesn't recognize;
+- `CLAUDE_CODE_MAX_CONTEXT_TOKENS` to the engine's context for one request, since Claude Code assumes 1,000,000 tokens for a model it doesn't recognize, and `CLAUDE_CODE_MAX_OUTPUT_TOKENS` to 4,096, the room it keeps for an answer inside that context;
 - `CLAUDE_CODE_ATTRIBUTION_HEADER=0`, without which the prompt changes on every call and the prompt cache misses;
 - `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` and `DISABLE_AUTOUPDATER=1`;
 - `NODE_EXTRA_CA_CERTS` to the gateway's CA.
 
-`lemonade launch claude` writes the same model settings. Two questions remain before the demo:
+`lemonade launch claude` writes the same model settings. A measurement on a Strix Halo's GPU, with Claude Code calling Lemonade directly, chose the model and checked compaction ([findings](findings.md#on-a-strix-halos-gpu-qwen36-35b-a3b-and-gpt-oss-120b-each-passed-15-of-15-claude-code-tasks-and-recalled-a-planted-code-after-compaction)):
 
-- **Compaction.** Claude Code saw 0 for every usage count, because Lemonade's Messages route doesn't ask llama-server for usage when it streams; llama-server b12233 reports usage when asked with `stream_options.include_usage`, as Lemonade already asks of vLLM, so the fix is a two-line change upstream. Claude Code estimates its context itself, though. In the same trial, three turns reading a 6,000-word file with `CLAUDE_CODE_MAX_CONTEXT_TOKENS=16384` (the engine's context stayed 32,768), Claude Code refused the over-long prompt on the first two turns and started its automatic compaction on the third, with every count at 0. The compaction then failed, because Qwen3-0.6B returned an empty summary. What's left is to show that the demo's model writes a usable summary.
-- **The model.** Which model drives Claude Code's tools on a Strix Halo is open. A measurement will run five small tasks, each passed or failed by a test command, 3 times per task per model in randomized order, and rank by task success, not tokens per second. The models, in order: Qwen3-Coder-30B-A3B-Instruct; Qwen3-30B-A3B-Instruct-2507, the only one measured on a Strix Halo so far; gpt-oss-20b; then Qwen3.6-35B-A3B, if Lemonade's registry has a GGUF of it; and gpt-oss-120b only if it loads with at least 2 GiB of GTT left free. On a Strix Halo with 120 GB of GTT configured, [lhl's strix-halo-testing](https://github.com/lhl/strix-halo-testing) measured gpt-oss-120b's resident peak at 62.68 GiB, above the default 62.5 GiB cap, and [llama.cpp issue 32624](https://github.com/ggml-org/llama.cpp/issues/32624), open, is a bug on gfx1151 in gpt-oss's tool-call arguments.
+- **Compaction.** Claude Code saw 0 for every usage count, because Lemonade's Messages route doesn't ask llama-server for usage when it streams; llama-server b12233 reports usage when asked with `stream_options.include_usage`, as Lemonade already asks of vLLM, so the fix is a two-line change upstream. Claude Code estimates its context itself, though, and compacts on its own: in the trial, Qwen3-0.6B returned an empty summary, but on the Strix Halo, with Claude Code's context at 24,576 tokens, Qwen3.6-35B-A3B's 3 summaries kept a code planted in the first file it read, and the next turn answered with that code from memory. At that context, Claude Code refused every prompt without sending it until `CLAUDE_CODE_MAX_OUTPUT_TOKENS=4096` was set, since it reserves its default output budget inside the context. At the demo's 32,768 tokens without it, through the gateway on the same GPU, Claude Code compacted in every one of 15 task runs, 12 of them three times, where it stops with "Autocompact is thrashing", and refused some prompts as too long; with it, Claude Code compacted once and the next turn answered with the planted code. So the template sets it.
+- **The model.** Over five small tasks, each passed or failed by a test command, 3 times per task per model in randomized order, Qwen3.6-35B-A3B passed 15 of 15, at a median of 28.3 s per run. gpt-oss-120b also passed 15 of 15, at 27.8 s, but loaded, it left 3,076 MiB of the 64,043 MiB of GTT free for anything else on the host. So Qwen3.6-35B-A3B is the demo's model on a GPU host, and Qwen3-Coder-30B-A3B, which passed 14, its fallback. Qwen3-30B-A3B-Instruct-2507 passed 10, and so did gpt-oss-20b, which got 43 HTTP 500 errors from llama-server's output parser and waits on a fix to that parser in llama.cpp; [llama.cpp issue 32624](https://github.com/ggml-org/llama.cpp/issues/32624), open, is a bug on gfx1151 in gpt-oss's tool-call arguments.
 
-### The person's key in the workspace (planned)
+### The person's key in the workspace (on main)
 
-Each workspace holds a key owned by its person, at one label. The operator runs `lemon8s session create` for the person and stores the key in a Secret named for their Coder user, which the template mounts into that person's workspace only. It needs no lemon8s code in Coder. The key then sits in the agent's container, where a steered agent can read it, and coderd and anyone who edits templates can read it too: risks [security.md](security.md) states. A sidecar that holds the key, so the agent's container holds none, is on the [roadmap](../ROADMAP.md#a-key-holding-sidecar). Also considered: the person pastes their key into a sensitive workspace parameter, which Coder stores in PostgreSQL and in its Terraform state.
+Each workspace holds a key owned by its person, at one label. The operator runs `lemon8s session create` for the person and stores the key in a Secret named for their Coder user ID, which stays theirs when usernames change. The template passes that Secret only to that person's workspaces, as `ANTHROPIC_AUTH_TOKEN`. It needs no lemon8s code in Coder. The key then sits in the agent's container, where a steered agent can read it, and coderd and anyone who edits templates can read it too: risks [security.md](security.md) states. A sidecar that holds the key, so the agent's container holds none, is on the [roadmap](../ROADMAP.md#a-key-holding-sidecar). Also considered: the person pastes their key into a sensitive workspace parameter, which Coder stores in PostgreSQL and in its Terraform state.
 
-### Only the gateway, Coder, and DNS (planned)
+### Only the gateway, Coder, and DNS (on main)
 
-The workspace namespace denies all traffic by default. Workspaces may reach the gateway on 13308, Coder's control plane (Coder's workspace agent connects out to it), and cluster DNS on 53. So the gateway is the agent's only path to a model, and workspaces can't reach each other or Lemonade. In the trial, `curl` from the workspace to the internet got no HTTP response.
+The workspace namespace denies all traffic by default. Workspaces may reach the gateway on 13308, Coder's control plane (Coder's workspace agent connects out to it), and cluster DNS on 53. So the gateway is the agent's only path to a model, and workspaces can't reach each other or Lemonade. `demo.sh`, in CI on every distribution and on Windows, checks from a workspace that the gateway answers, and that the internet and Lemonade's pod don't.
 
-### Reaching the agent (planned)
+### Reaching the agent (on main; Coder on the LAN over TLS planned)
 
-A person logs in to Coder, with Coder's own accounts or OIDC, and opens the workspace's browser terminal, where a button runs `claude`. `coder ssh` and VS Code Remote also work. Coder's Service faces the LAN over TLS.
+A person logs in to Coder, with Coder's own accounts or OIDC, and opens the workspace's browser terminal, where a button runs `claude`. `coder ssh` and VS Code Remote also work. Coder's Service is a ClusterIP, which the demo reaches through `kubectl port-forward` on 127.0.0.1; a Service facing the LAN over TLS is planned.
 
 ## Resources
 
@@ -343,11 +345,11 @@ Kubernetes divides CPU and host memory among pods by their requests and limits. 
 
 Lemonade's pod holds the whole GPU through the GPU vendor's device plugin (AMD's, on the Strix Halo), and requests host memory for its engines. A CPU request sized for prefill comes next. Busy agents slow the engine through CPU time, memory bandwidth, and the chip's power budget, and of these, Kubernetes controls only CPU: on a Strix Halo, 48 agents busy in their caches cut decode to 0.740 of the engine alone, and 48 streaming memory cut it to 0.506 ([findings](findings.md#busy-agents-slow-the-engine-even-when-they-move-no-memory-and-more-when-they-do)).
 
-In a stress test on a Strix Halo, 48 synthetic agents, each saturating a vCPU and allocating and filling memory at 88.9 GB/s in total, ran beside Qwen3-4B Q4_K_M (llama-server b12109, `-c 8192`, a 1,995-token prompt and 256 output tokens). Decode fell to 0.667 [0.654, 0.679] of the engine alone: 46.3 against 69.7 tok/s. Raising the engine's CPU weight to 10,000 and capping the agents at 16 CPUs gave 1.229 [1.204, 1.254] of the unmitigated rate: 57.2 tok/s. Both are per-block ratios over 5 randomized blocks, with 95% t-intervals; their Holm-adjusted p-values are 5.6 × 10⁻⁶ and 6.4 × 10⁻⁵. That run wrote the CPU weights by hand, on BestEffort pods; the weights Kubernetes sets from CPU requests and limits aren't tested yet.
+In a stress test on a Strix Halo, 48 synthetic agents, each saturating a vCPU and allocating and filling memory at 88.9 GB/s in total, ran beside Qwen3-4B Q4_K_M (llama-server b12109, `-c 8192`, a 1,995-token prompt and 256 output tokens). Decode fell to 0.667 [0.654, 0.679] of the engine alone: 46.3 against 69.7 tok/s. Raising the engine's CPU weight to 10,000 and capping the agents at 16 CPUs gave 1.229 [1.204, 1.254] of the unmitigated rate: 57.2 tok/s. Both are per-block ratios over 5 randomized blocks, with 95% t-intervals; their Holm-adjusted p-values are 5.6 × 10⁻⁶ and 6.4 × 10⁻⁵. That run wrote the CPU weights by hand, on BestEffort pods; the weights Kubernetes sets from CPU requests and limits aren't tested yet. A CPU request can't reach that weight of 10,000: on K3s v1.37.2, the kubelet sets a pod's weight to 1 + (shares − 2) × 9,999 ÷ 262,142, with 1,024 shares per CPU requested, so a pod requesting 4 CPUs gets 157, against 1 for BestEffort agents, and only a pod requesting all 32 of a Strix Halo's CPUs gets 1,250 (derived). So the 1.229 doesn't carry over to a CPU request.
 
-### Workspaces' share (planned)
+### Workspaces' share (requests and limits on main, the quota planned)
 
-Workspaces are Burstable: the trial's template requests 250m of CPU and 512 MiB, with limits of 2 CPUs and 2 GiB. A ResourceQuota bounds the workspace namespace. The CPU limit is the agents' cap above. The memory limit is a value each team sets: published agent sandboxes held a median of 396–635 MB per container at the end of a task (Can et al., arXiv 2611.35212, on 100 SWE-bench Verified and 100 DABStep tasks), and one session peaked at 28 GB during compilation and unit tests (Chang et al., AgentSysBench, arXiv 2608.15127).
+Workspaces are Burstable: the template requests 250m of CPU and 512 MiB, with limits of 2 CPUs and 2 GiB. A ResourceQuota will bound the workspace namespace. The CPU limit is the agents' cap above. The memory limit is a value each team sets: published agent sandboxes held a median of 396–635 MB per container at the end of a task (Can et al., arXiv 2611.35212, on 100 SWE-bench Verified and 100 DABStep tasks), and one session peaked at 28 GB during compilation and unit tests (Chang et al., AgentSysBench, arXiv 2608.15127).
 
 ### Engines sized under the GPU's memory (planned)
 
@@ -372,7 +374,7 @@ Under memory pressure, the kernel's OOM killer and the kubelet act alone, and an
 - **CI:** every job runs on every pull request, and all are required: lint, schema checks, two renders of the chart, actionlint, shellcheck, and zizmor; Rust `fmt`, `clippy`, tests, `cargo deny`, `cargo about`, and shuttle; the end-to-end tests on every distribution; and an upgrade from main's chart. A weekly Trivy scan reports to the Security tab.
 - **Releases:** versions are `0.MINOR.PATCH-alpha`, marked as alpha everywhere a release shows. The release workflow builds the chart, the gateway image, and the CLI for Linux, Windows, and macOS, attests them with `actions/attest` (provenance, and an SBOM by Trivy), and pins image digests in the packaged chart. Nothing publishes from main.
 - **What the first release, 0.1.0-alpha, waits for:**
-  - the demo passing in CI on every distribution and on Windows, and on a Strix Halo with the chosen model;
+  - the demo passing in CI on every distribution and on Windows, as `demo.sh` does on every pull request, and on a Strix Halo with Qwen3.6-35B-A3B, through the gateway;
   - licensing closed: a source offer for the GPL and LGPL code in lemon8s's images, the models' licenses, and Coder installed as its own AGPL chart, never bundled;
   - the alpha banner, with a support statement and a bug form.
 - **Upgrades:** Helm never upgrades CRDs, so every upgrade first applies `crds/` with `kubectl apply --server-side`, as the upgrade job tests.

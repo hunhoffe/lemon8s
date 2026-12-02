@@ -5,6 +5,7 @@ import email.message
 import json
 import os
 import pathlib
+import subprocess
 import time
 import urllib.request
 
@@ -12,13 +13,10 @@ import fastjsonschema
 import pytest
 from conftest import Lemonade, kubectl
 
+CHART = pathlib.Path(__file__).parents[2] / "deploy/chart/lemon8s"
 # The label header's schema, as the chart ships it.
 validate_label = fastjsonschema.compile(
-    json.loads(
-        (
-            pathlib.Path(__file__).parents[2] / "deploy/chart/lemon8s/label.schema.json"
-        ).read_text()
-    )
+    json.loads((CHART / "label.schema.json").read_text())
 )
 
 ANSWER = {
@@ -213,6 +211,48 @@ def test_the_responses_api_answers_too(gateway, model, keys):
     assert "42" in responses_text(response), response
     assert response["model"] == model, response
     assert label(headers)["confidentiality"] == ["finance"]
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/v1/chat/completions", ANSWER),
+        ("/v1/messages", MESSAGE),
+        (
+            "/v1/responses",
+            {
+                "input": ANSWER["messages"][0]["content"],
+                "max_output_tokens": 32,
+                "reasoning": {"effort": "none"},
+            },
+        ),
+    ],
+)
+def test_a_streamed_answer_names_only_the_model_asked_for(
+    gateway, model, keys, path, body
+):
+    request = gateway.request(
+        path, {"model": model, **body, "stream": True}, key=keys["finance"]
+    )
+    with urllib.request.urlopen(
+        request, timeout=600, context=gateway.context
+    ) as answer:
+        streamed = answer.read()
+    events = [
+        json.loads(line.removeprefix(b"data:"))
+        for line in streamed.splitlines()
+        if line.startswith(b"data:") and line != b"data: [DONE]"
+    ]
+    named = [
+        carrier["model"]
+        for event in events
+        for carrier in (event, event.get("message"), event.get("response"))
+        if isinstance(carrier, dict) and "model" in carrier
+    ]
+    assert named, streamed
+    assert set(named) == {model}, named
+    assert b"user.lemonade-" not in streamed, streamed
+    assert b".gguf" not in streamed, streamed
 
 
 def test_the_messages_api_answers_with_what_claude_code_sends(gateway, model, keys):
@@ -454,6 +494,31 @@ def test_each_label_goes_to_an_engine_of_exactly_its_tags(gateway, model, keys):
     assert len(granted) == 2, granted
 
 
+@pytest.mark.parametrize(
+    ("kind", "spec", "refusal"),
+    [
+        (
+            "modeldeployment",
+            {"trustedFor": ["legal"]},
+            "a ModelDeployment never changes",
+        ),
+        (
+            "modeldeployment",
+            {"engineService": {"name": "elsewhere"}},
+            "a ModelDeployment never changes",
+        ),
+        ("model", {"approvedFor": ["legal"]}, "approvedFor are immutable"),
+    ],
+)
+def test_no_engine_changes_its_label_or_service_in_place(kind, spec, refusal):
+    name = kubectl("get", kind, "-o", "jsonpath={.items[0].metadata.name}")
+    before = kubectl("get", kind, name, "-o", "jsonpath={.spec}")
+    with pytest.raises(subprocess.CalledProcessError) as patched:
+        kubectl("patch", kind, name, "--type=merge", "-p", json.dumps({"spec": spec}))
+    assert refusal in patched.value.stderr, patched.value.stderr
+    assert kubectl("get", kind, name, "-o", "jsonpath={.spec}") == before
+
+
 def test_the_model_list_shows_what_the_key_may_use(gateway, model, keys):
     status, models, _ = gateway.call("/v1/models", key=keys["finance"])
     assert status == 200, models
@@ -478,6 +543,28 @@ def test_no_engine_for_the_label_is_forbidden(gateway, model, keys):
     )
     assert status == 403, body
     assert body["error"]["code"] == "no_deployment_for_label", body
+
+
+def test_the_gateway_is_live_on_its_health_port_which_its_tls_port_doesnt_serve(
+    gateway,
+):
+    status, body, headers = gateway.call("/livez", authorized=False)
+    assert status == 404, body
+    assert "lemon8s-label" not in headers, headers
+    (pod,) = json.loads(
+        kubectl(
+            "get", "pods", "-l", "app.kubernetes.io/component=gateway", "-o", "json"
+        )
+    )["items"]
+    unhealthy = kubectl(
+        "get",
+        "events",
+        "--field-selector",
+        f"involvedObject.name={pod['metadata']['name']},reason=Unhealthy",
+        "-o",
+        "jsonpath={.items[*].message}",
+    )
+    assert "Liveness" not in unhealthy, unhealthy
 
 
 @pytest.mark.parametrize("which", ["closed", "expired", "unknown", "missing"])
@@ -628,3 +715,78 @@ def test_other_routes_are_not_served(gateway, keys, method, path):
         path, {} if method == "POST" else None, key=keys["finance"], method=method
     )
     assert status == 404, body
+
+
+def test_an_upgrade_that_changes_an_engines_tags_replaces_it_and_routing_follows(
+    pytestconfig, tmp_path, gateway, model, keys
+):
+    if not pytestconfig.getoption("--upgrades"):
+        pytest.skip("run with --upgrades, which upgrades the install and rolls it back")
+    helm = ["helm", "-n", "lemonade"]
+    values = subprocess.run(
+        [*helm, "get", "values", "lemonade", "-o", "json"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    engines = [
+        {**engine, "tags": ["legal"]}
+        if sorted(engine["tags"]) == ["finance", "legal"]
+        else engine
+        for engine in json.loads(values.stdout)["engines"]
+    ]
+    (tmp_path / "engines.json").write_text(json.dumps({"engines": engines}))
+    before = {
+        item["metadata"]["name"]: item["spec"]["trustedFor"]
+        for item in json.loads(kubectl("get", "modeldeployments", "-o", "json"))[
+            "items"
+        ]
+    }
+    upgraded = subprocess.run(
+        [*helm, "upgrade", "lemonade", str(CHART), "--reset-then-reuse-values"]
+        + ["--timeout=10m", "-f", str(tmp_path / "engines.json")],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    try:
+        assert upgraded.returncode == 0, upgraded.stderr
+        kubectl("rollout", "status", "deploy/lemonade", "--timeout=15m")
+        after = {
+            item["metadata"]["name"]: item["spec"]["trustedFor"]
+            for item in json.loads(kubectl("get", "modeldeployments", "-o", "json"))[
+                "items"
+            ]
+        }
+        assert {n: t for n, t in after.items() if t != ["legal"]} == {
+            n: t for n, t in before.items() if t != ["finance", "legal"]
+        }, (before, after)
+        (replaced,) = [n for n, t in after.items() if t == ["legal"]]
+        assert replaced not in before, (before, after)
+        deadline = time.monotonic() + 300
+        while True:
+            status, chat, headers = gateway.call(
+                "/v1/chat/completions", {"model": model, **ANSWER}, key=keys["legal"]
+            )
+            if status == 200 or time.monotonic() > deadline:
+                break
+            time.sleep(2)
+        assert status == 200, chat
+        assert label(headers)["confidentiality"] == ["legal"]
+        assert granted_deployment("legal") == replaced
+        status, refused, _ = gateway.call(
+            "/v1/chat/completions",
+            {"model": model, **ANSWER},
+            key=keys["finance_legal"],
+        )
+        assert status == 403, refused
+        assert refused["error"]["code"] == "no_deployment_for_label", refused
+    finally:
+        rolled = subprocess.run(
+            [*helm, "rollback", "lemonade", "--timeout=10m"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        assert rolled.returncode == 0, rolled.stderr
+        kubectl("rollout", "status", "deploy/lemonade", "--timeout=15m")

@@ -10,7 +10,7 @@ lemon8s aims to run on any host Lemonade serves from, with a GPU, an NPU, or onl
 
 ### GPU memory that Kubernetes counts
 
-- **What it is:** GPU memory as a resource on each node (`lemon8s.io/gtt-mib`, or VRAM on a discrete GPU) that engine pods request; a check when the chart renders that its engines fit; and the kernel's GTT limit and the kubelet's reservation set at the same budget. Later, GPU-memory metrics per engine, and Kubernetes' Dynamic Resource Allocation (DRA) or the GPU driver's own accounting in place of the extended resource.
+- **What it is:** GPU memory as a resource on each node (`lemon8s.io/gtt-mib`, or VRAM on a discrete GPU) that engine pods request; a check when the chart renders that its engines fit; and the kernel's GTT limit and the kubelet's reservation set at the same budget. Later, GPU-memory metrics per engine, and Kubernetes' Dynamic Resource Allocation (DRA) or the GPU driver's own accounting, once it exists, in place of the extended resource.
 - **Why:** Kubernetes can't see GPU memory, the VRAM of a discrete GPU or the GTT of a Strix Halo, so it can't refuse an engine that doesn't fit, and on a Strix Halo an engine past the cap spills into host memory with no warning.
 - **Evidence:** on a Strix Halo, loading Qwen3-4B at a 262,144-token context took 40,155 MiB of GTT, while the pod's `memory.current` rose 158 MiB ([more in the proposal](docs/proposals/gpu-memory-ledger.md#the-evidence)).
 - **Brought in by:** a second GPU host joining, an engine that Kubernetes places, or a spill seen on one host.
@@ -20,7 +20,7 @@ lemon8s aims to run on any host Lemonade serves from, with a GPU, an NPU, or onl
 
 - **What it is:** levers past CPU requests and limits: Kubernetes' static CPU manager with L3 alignment, memory-bandwidth allocation (MBA) on the agents' cores, a frequency cap on those cores, a cap on vCPU overcommit per host, and the kubelet's memory QoS.
 - **Why:** busy agents slow the engine through three shared resources, CPU time, memory bandwidth, and the chip's power budget, and requests and limits reach only the first.
-- **Evidence:** on a Strix Halo, with 48 busy synthetic agents beside Qwen3-4B, the engine's CPU weight plus a 16-CPU cap on the agents gave 1.229 [1.204, 1.254] times the unmitigated decode rate; adding a memory-bandwidth cap of 18.25 GB/s on the agents gave 1.276 [1.252, 1.301], 85.1% of the engine alone. With the agents on their own chiplet behind that bandwidth cap, capping their cores at 3,000 MHz gave 92.6% of the engine alone, with the agents' work unchanged ([findings](docs/findings.md#cpu-priority-for-the-engine-and-a-cpu-cap-on-the-agents-recover-part-of-the-loss-at-a-cost-to-the-agents), [and on power](docs/findings.md#on-a-strix-halo-power-is-a-third-shared-resource-busy-cpu-cores-lower-the-gpus-clock-and-capping-their-frequency-gave-the-fastest-decode-measured-under-load)). The static levers cost idle cores and a drain of the node.
+- **Evidence:** on a Strix Halo, with 48 busy synthetic agents beside Qwen3-4B, the engine's CPU weight plus a 16-CPU cap on the agents gave 1.229 [1.204, 1.254] times the unmitigated decode rate; adding a memory-bandwidth cap on the agents, 9.125 GB/s on each of the CPU's two L3 domains, gave 1.276 [1.252, 1.301], 85.1% of the engine alone. With the agents on their own chiplet, behind an 18.25 GB/s cap on its L3 domain, capping their cores at 3,000 MHz gave 92.6% of the engine alone, with the agents' work unchanged ([findings](docs/findings.md#cpu-priority-for-the-engine-and-a-cpu-cap-on-the-agents-recover-part-of-the-loss-at-a-cost-to-the-agents), [and on power](docs/findings.md#on-a-strix-halo-power-is-a-third-shared-resource-busy-cpu-cores-lower-the-gpus-clock-and-capping-their-frequency-raised-decode-under-load-to-926-of-the-engine-alone)). The static levers cost idle cores and a drain of the node.
 - **Brought in by:** people's first tokens missing the chat target under real agent load, with requests and limits in place.
 
 ### Engines as their own pods, scaled to zero
@@ -49,7 +49,7 @@ lemon8s aims to run on any host Lemonade serves from, with a GPU, an NPU, or onl
 
 ### The owner's activity and sleep guard
 
-- **What it is:** on workstations, more than the CPU weight: memory protected for the owner (`MemoryLow`) once agents run on workstations, a guard that yields to an active owner and to sleep, and Wake-on-LAN.
+- **What it is:** on workstations, more than the CPU weight: memory protected for the owner (`MemoryLow`), a guard that yields to an active owner and to sleep, and Wake-on-LAN.
 - **Why:** a workstation that serves others must stay responsive for its owner, and sleep when they want it to.
 - **Evidence:** on a Strix Halo, the owner's CPU weight cut the share of the owner's frames running more than 1 ms late from 66.4% to 3.8% ([findings](docs/findings.md#under-busy-agents-and-an-engine-664-of-the-owners-frames-ran-more-than-1-ms-late-until-the-owners-session-got-a-higher-cpu-weight)). A mix of desktop apps beside engines and agents isn't measured.
 - **Brought in by:** an owner's frame p99 passing the team's target with the CPU weight alone, measured with a real desktop mix.
@@ -73,7 +73,7 @@ lemon8s aims to run on any host Lemonade serves from, with a GPU, an NPU, or onl
 ### Several hosts
 
 - **What it is:** several hosts in one cluster behind one gateway. Hosts join and leave with one command; admins set each host's trust and owner labels, checked against the owner's clearance; a workstation's owner consents at join; and a conformance check keeps engines off a host until it passes.
-- **Why:** one host is a single point of failure, and one host's GPU memory caps a team's engines: a Strix Halo's 62.5 GiB of GTT fits three Qwen3-30B-A3B engines, each taking 4 requests of 8,192 tokens.
+- **Why:** one host is a single point of failure, and one host's GPU memory caps a team's engines: a Strix Halo's 62.5 GiB of GTT fits three Qwen3-30B-A3B engines, each taking 4 requests of 8,192 tokens. On the prototype, one such engine took 19.4 GiB of GTT (in Docker, one run), so three take 58.2 GiB (derived).
 - **Evidence:** on the prototype, with two Strix Halos over 1 GbE, a new host answered its first request 180 s after its join, 158.5 s of it pulling a 17.4 GB model from a peer ([more in the proposal](docs/proposals/several-hosts.md#the-evidence)).
 - **Brought in by:** a second host joining.
 - **Design:** [Several hosts](docs/proposals/several-hosts.md).
@@ -98,7 +98,7 @@ lemon8s aims to run on any host Lemonade serves from, with a GPU, an NPU, or onl
 
 - **What it is:** the gateway clamps each request's `max_tokens` to a cap set per engine, and Claude Code's template sets `CLAUDE_CODE_MAX_OUTPUT_TOKENS` to match.
 - **Why:** in the first release, the gateway passes `max_tokens` through, so one request can hold an engine's slot for minutes. A cap also shortens a revoked key's last answer.
-- **Evidence:** in the Coder trial, Claude Code's `maxOutputTokens` stayed at 32,000 with a 32,768-token context, more than the context leaves after a prompt. How long 32,000 tokens take on a Strix Halo is [derived in design.md](docs/design.md#bounds-before-and-after-the-key-on-main).
+- **Evidence:** in the Coder trial, Claude Code's `maxOutputTokens` stayed at 32,000 with a 32,768-token context, more than the context leaves after a prompt. On a Strix Halo, with its context set to 24,576 tokens, Claude Code refused every prompt without sending it until `CLAUDE_CODE_MAX_OUTPUT_TOKENS=4096` was set ([findings](docs/findings.md#on-a-strix-halos-gpu-qwen36-35b-a3b-and-gpt-oss-120b-each-passed-15-of-15-claude-code-tasks-and-recalled-a-planted-code-after-compaction)). How long 32,000 tokens take on a Strix Halo is [derived in design.md](docs/design.md#bounds-before-and-after-the-key-on-main).
 - **Brought in by:** one long answer pushing a person's first token past the chat target.
 
 ### Live cuts and honest stream endings
@@ -268,12 +268,12 @@ lemon8s aims to run on any host Lemonade serves from, with a GPU, an NPU, or onl
 
 - **What it is:** ROCm's `HSA_USE_UDMABUF=1`, which charges GTT to the pod's own memory, so Kubernetes sees it.
 - **Why:** Kubernetes could then count GPU memory without an extended resource.
-- **Evidence:** on a Strix Halo, it charged GTT to the pod but prefilled 5.5% and decoded 3.9% slower than ROCm's default path, and on kernel 7.0 it panicked the host once large folios reached it ([findings](docs/findings.md#rocms-udmabuf-path-lets-kubernetes-see-gpu-memory-on-a-strix-halo-but-slowed-prefill-55-and-decode-39-and-once-crashed-the-host-on-kernel-70)).
-- **Brought in by:** a kernel with the fix (Linux 7.2 or later), a `/dev/udmabuf` that pods can use without privilege, and a Lemonade release on TheRock 10.2.0, the ROCm build Lemonade ships.
+- **Evidence:** on a Strix Halo, it charged GTT to the pod but prefilled 5.5% and decoded 3.9% slower than ROCm's default path, and on kernel 7.0 it panicked the host once, likely when large folios reached it ([findings](docs/findings.md#rocms-udmabuf-path-lets-kubernetes-see-gpu-memory-on-a-strix-halo-but-slowed-prefill-55-and-decode-39-and-once-crashed-the-host-on-kernel-70)).
+- **Brought in by:** a kernel with the fix (Linux 7.2 or later), a `/dev/udmabuf` that pods can use without privilege, and a Lemonade release on TheRock 10.2.0 or later; Lemonade 2026.48.3 ships TheRock 10.1.0.
 
 ### Private models and a revision pin
 
 - **What it is:** authenticated registry reads for private models, and a revision pin in Lemonade's model definition.
-- **Why:** the first release serves public models, and Lemonade checks a download against Hugging Face's listing at download time, with no revision an operator can fix.
+- **Why:** the first release serves public models, and Lemonade checks a download against Hugging Face's listing at download time ([its source](https://github.com/lemonade-sdk/lemonade/blob/v2026.48.3/src/cpp/server/model_registry.cpp#L379-L441)), with no revision an operator can fix.
 - **Evidence:** design analysis.
 - **Brought in by:** models distributed as images, a team with private models, and Lemonade accepting a revision pin.

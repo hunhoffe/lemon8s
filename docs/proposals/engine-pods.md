@@ -50,7 +50,7 @@ Scaling from zero isn't measured, and the test of sharing the GPU across pods ha
 ## Open questions
 
 - The GPU-sharing test's result, which picks the design.
-- KEDA claims the cluster's only `external.metrics.k8s.io` APIService, which clashes with prometheus-adapter.
+- KEDA claims the cluster's only `external.metrics.k8s.io` APIService, which clashes with any other external-metrics server.
 - KEDA's real delay from zero at a 2-second polling interval, against the hold.
 - Whether Lemonade's CLI can address the Lemonade on its own host and pin a model, or the loop needs `curl`.
 - Preemption ends streams in flight, honestly once [live cuts](live-cuts.md) land.

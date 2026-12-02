@@ -101,6 +101,14 @@ spec:
               path: /live
               port: http
             periodSeconds: 1
+          # lemond answers /live on a thread of its own while a model loads, so five minutes unanswered is a hung server.
+          livenessProbe:
+            httpGet:
+              path: /live
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 10
+            failureThreshold: 30
           securityContext:
             {{- include "lemon8s.containerSecurityContext" . | nindent 12 }}
           {{- if or $requests $limits }}

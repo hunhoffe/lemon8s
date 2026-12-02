@@ -1,0 +1,33 @@
+coder:
+  image:
+    digest: sha256:175abc3dde31fdfa258069c30c23b168a02add283cac732bcefda58a0519a0ef
+  env:
+    - name: CODER_PG_CONNECTION_URL
+      valueFrom:
+        secretKeyRef:
+          name: coder-db
+          key: url
+    - name: CODER_ACCESS_URL
+      value: http://coder.coder.svc
+    - name: CODER_TELEMETRY_ENABLE
+      value: "false"
+  securityContext:
+    capabilities:
+      drop:
+        - ALL
+  # The chart requests its limits, 2 CPUs and 4 GiB, which leaves a 4-CPU host no room for workspaces.
+  resources:
+    requests:
+      cpu: 250m
+      memory: 1Gi
+    limits:
+      cpu: 2000m
+      memory: 4096Mi
+  service:
+    type: ClusterIP
+  serviceAccount:
+    # Coder makes workspaces only in the agents namespace, not its own.
+    workspacePerms: false
+    workspaceNamespaces:
+      - name: agents
+        workspacePerms: true

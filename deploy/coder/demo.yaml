@@ -1,0 +1,16 @@
+# Small enough for any host's CPU. Claude Code's own instructions and tools take about 9,500 tokens of
+# the engine's context.
+models:
+  - name: Qwen3-0.6B
+    recipe: llamacpp
+    checkpoints:
+      main:
+        checkpoint: unsloth/Qwen3-0.6B-GGUF:Q4_0
+        files:
+          Qwen3-0.6B-Q4_0.gguf: "33bcc57074ec7b6eada5a90651ee546ec0c2b271002c22baf9f1b2dd1e8f75cb"
+engines:
+  - name: agents
+    model: Qwen3-0.6B
+    tags: []
+    ctxSize: 32768
+engineParallel: 1

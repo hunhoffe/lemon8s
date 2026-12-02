@@ -43,8 +43,7 @@ metadata:
 spec:
   node: {{ $.Values.node | quote }}
   model: {{ include "lemon8s.modelObject" (list $ .model) }}
-  trustedFor:
-    {{- toYaml .tags | nindent 4 }}
+  trustedFor: {{ .tags | uniq | sortAlpha | toJson }}
   engineService:
     name: {{ $.Release.Name }}-lemonade
 {{- end }}

@@ -4,7 +4,7 @@ Status: on the [roadmap](../../ROADMAP.md#several-hosts), not built.
 
 ## The problem
 
-The first release runs on one host ([design.md](../design.md#the-host-and-the-cluster)). That host is a single point of failure, and its GPU's memory caps the team: a Strix Halo's 62.5 GiB of GTT, for example, fits three Qwen3-30B-A3B engines, each taking 4 requests of 8,192 tokens. A team that grows brings more hosts, of whatever kinds it has: servers nobody uses day to day, and workstations whose owners do.
+The first release runs on one host ([design.md](../design.md#the-host-and-the-cluster)). That host is a single point of failure, and its GPU's memory caps the team: a Strix Halo's 62.5 GiB of GTT, for example, fits three Qwen3-30B-A3B engines, each taking 4 requests of 8,192 tokens: on the prototype, one such engine took 19.4 GiB of GTT (in Docker, one run). A team that grows brings more hosts, of whatever kinds it has: servers nobody uses day to day, and workstations whose owners do.
 
 Several hosts raise questions one host doesn't:
 
@@ -71,7 +71,7 @@ In the first release, a download Job fetches models and engine builds into Lemon
 
 Only the Job reaches the internet, as in the first release. The registry's egress is capped with the `kubernetes.io/egress-bandwidth` annotation, so a late joiner's pull doesn't crowd prompts off the control-plane host's network link. Dragonfly takes over near 30 hosts.
 
-Image volumes are GA in Kubernetes 1.36, so the chart's minimum moves to 1.36, and on K3s to v1.36.2: K3s 1.36.0 and 1.36.1 mount image volumes empty ([k3s issue 14323](https://github.com/k3s-io/k3s/issues/14323)).
+Image volumes are GA in Kubernetes 1.36, so the chart's minimum moves to 1.36, and on K3s to v1.36.2: K3s v1.36.1 mounts image volumes empty, and a K3s maintainer believes v1.36.2, with containerd 2.3.2, supports them, which isn't tested ([k3s issue 14323](https://github.com/k3s-io/k3s/issues/14323)).
 
 ### The control-plane host
 
@@ -106,7 +106,7 @@ On a prototype, with K3s v1.37.2 on two Strix Halos over 1 GbE (single runs unle
 | Pack Qwen3-30B-A3B Q4_0 (17.4 GB) as one layer | 32–40 s each; three packs on two hosts gave the same digest |
 | A slept host rejoining | 23.7–23.9 s (two runs) |
 
-A second host gave 2.08× and 2.11× the agent throughput (two runs each), under an agent load with no pauses that saturated the engine.
+A second host gave 2.08× and 2.11× the agent throughput (two runs each), under an agent load with no pauses that saturated the engine. Both are above 2×, which suggests the one-engine runs were also bound by their slots, 16 sessions on 4 slots against 8; and the two hosts ran different kernels.
 
 Spegel didn't advertise images imported before a host joined, so a late joiner got 404 from it for more than 11 minutes. That's why zot holds every image.
 

@@ -36,9 +36,12 @@ runs:
         FLAVOR: ${{ inputs.flavor }}
         LOAD_BALANCER: ${{ inputs.load-balancer }}
       run: |
-        docker build -t lemon8s-gateway:ci crates
-        docker build --target cli --output "type=local,dest=$RUNNER_TEMP/bin" crates
-        bash .github/scripts/load-image.sh "$FLAVOR" lemon8s-gateway:ci
+        # On Windows, the job has already loaded the image and the CLI that a Linux job built.
+        if [ "$RUNNER_OS" != Windows ]; then
+          docker build -t lemon8s-gateway:ci crates
+          docker build --target cli --output "type=local,dest=$RUNNER_TEMP/bin" crates
+          bash .github/scripts/load-image.sh "$FLAVOR" lemon8s-gateway:ci
+        fi
         node=$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')
         address=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')
         {
@@ -255,7 +258,7 @@ runs:
         # Control deletes an expired session once it sees it, after every session made before it: then the tests' keys are all known.
         kubectl -n lemonade wait --for=delete "session/$expired" --timeout=2m
         kubectl -n lemonade get modeldeployments
-        python -m pytest tests/e2e/test_gateway.py --backend cpu --model Qwen3-0.6B --gateway "$url"
+        python -m pytest tests/e2e/test_gateway.py --backend cpu --model Qwen3-0.6B --gateway "$url" --upgrades
 
     - name: The download Job, which takes turns with Lemonade; a wrong pin fails the upgrade, and an added model downloads before Lemonade serves it
       shell: bash

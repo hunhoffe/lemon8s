@@ -15,9 +15,12 @@ use serde_json::{Map, Value};
 
 use crate::Name;
 
-/// The schema of a resource's list of tags: at most 64, each a `Name`.
+/// The schema of a resource's list of tags: a set of at most 64, each a `Name`, which the API server
+/// compares in any order and keeps free of repeats.
 #[derive(JsonSchema)]
-pub struct Tags(#[schemars(length(max = 64))] pub Vec<Name>);
+pub struct Tags(
+    #[schemars(length(max = 64), extend("x-kubernetes-list-type" = "set"))] pub Vec<Name>,
+);
 
 /// A person, named by `metadata.name`. Deleting it revokes them: their sessions are deleted with
 /// it, and a `User` created again under the same name is someone new, with no keys.
@@ -78,8 +81,8 @@ pub struct SessionSpec {
     printcolumn = r#"{"name":"Ready","type":"string","jsonPath":".status.conditions[?(@.type==\"Ready\")].status"}"#,
     printcolumn = r#"{"name":"Age","type":"date","jsonPath":".metadata.creationTimestamp"}"#
 )]
-#[x_kube(validation = Rule::new("self.node == oldSelf.node && self.model == oldSelf.model")
-    .message("node and model are immutable: create a new ModelDeployment"))]
+#[x_kube(validation = Rule::new("self == oldSelf")
+    .message("a ModelDeployment never changes: create a new one"))]
 #[serde(rename_all = "camelCase")]
 pub struct ModelDeploymentSpec {
     /// The Node of this cluster the engine runs on.
@@ -123,8 +126,8 @@ pub struct ServiceRef {
     printcolumn = r#"{"name":"Approved","type":"string","jsonPath":".spec.approvedFor"}"#,
     printcolumn = r#"{"name":"Age","type":"date","jsonPath":".metadata.creationTimestamp"}"#
 )]
-#[x_kube(validation = Rule::new("self.source == oldSelf.source && self.checkpoints == oldSelf.checkpoints")
-    .message("source and checkpoints are immutable: create a new Model"))]
+#[x_kube(validation = Rule::new("self.source == oldSelf.source && self.checkpoints == oldSelf.checkpoints && self.approvedFor == oldSelf.approvedFor")
+    .message("source, checkpoints, and approvedFor are immutable: create a new Model"))]
 #[serde(rename_all = "camelCase")]
 pub struct ModelSpec {
     /// The model name clients request, and the `NAME` Lemonade registers it under (`user.NAME`,

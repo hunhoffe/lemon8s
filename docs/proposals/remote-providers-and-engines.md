@@ -82,7 +82,7 @@ Dispatch, admission, and the hold work as for a provider, without the empty-labe
 
 ## The evidence
 
-Design analysis; demand isn't measured. Published: of 17 API providers tested from California in 2024, 8 cached prompts and 7 shared their caches globally across users, while OpenAI and Anthropic shared them per organization (Gu et al., ICML 2025, arXiv 2502.07776). Providers' documentation, read on 2026-12-01: OpenAI's prompt-caching guide, and Anthropic's and OpenAI's pages on IP addresses.
+Design analysis; demand isn't measured. Published: of 17 API providers tested from California in September and October 2024, 8 cached prompts and 7 shared their caches globally across users, OpenAI's text-embedding-3-small API among them, since patched; Anthropic's Claude 3 Haiku and OpenAI's GPT-4o mini APIs shared them per organization (Gu et al., ICML 2025, arXiv 2502.07776). Providers' documentation, read on 2026-12-01: OpenAI's prompt-caching guide, and Anthropic's and OpenAI's pages on IP addresses.
 
 ## Open questions
 

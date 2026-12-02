@@ -14,7 +14,7 @@ use http::header::{
     ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, RETRY_AFTER,
 };
 use http::{HeaderValue, Method, Request, Response, StatusCode};
-use http_body::{Frame, SizeHint};
+use http_body::Frame;
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper_util::client::legacy::Client;
@@ -34,7 +34,8 @@ pub type Body = BoxBody<Bytes, BoxError>;
 
 /// The largest request body accepted: prompts are text, and long ones are still well below this.
 const MAX_BODY: usize = 16 << 20;
-/// The largest answer read whole, to give back its `model` as the client named it.
+/// The largest answer, or line of a streamed one, read whole, to give back its `model` as the
+/// client named it.
 const MAX_ANSWER: usize = 8 << 20;
 const BODY_TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -142,6 +143,16 @@ fn refused(refusal: &Refusal, anthropic: bool) -> Response<Body> {
         json!({"error": {"message": refusal.message, "type": "lemon8s", "code": refusal.code}})
     };
     full(refusal.status, "application/json", body.to_string())
+}
+
+/// The answer to kubelet's liveness probe, on the health port: `/livez` and nothing else, with no
+/// key, body, or control.
+pub fn live<B>(request: &Request<B>) -> Response<Body> {
+    if request.method() == Method::GET && request.uri().path() == "/livez" {
+        full(StatusCode::OK, "text/plain", "ok")
+    } else {
+        full(StatusCode::NOT_FOUND, "text/plain", "not found")
+    }
 }
 
 fn labeled(mut response: Response<Body>, label: &policy::Label) -> Response<Body> {
@@ -496,7 +507,7 @@ impl Gateway {
             } else {
                 (self.idle_timeout, false)
             };
-            Response::new(Tracked::new(incoming, end, silence, pings).boxed())
+            Response::new(Tracked::new(incoming, end, silence, pings, requested).boxed())
         } else {
             let answer = tokio::time::timeout(
                 self.idle_timeout,
@@ -530,13 +541,13 @@ impl Gateway {
     }
 }
 
-/// The longest start of a line `Events` keeps: enough for any event that ends an answer.
-const LINE_KEPT: usize = 32;
-
 /// What an engine's event stream has said so far, line by line: whether its last event ends an
-/// answer, as `data: [DONE]` and Anthropic's `message_stop` do and an `error` event doesn't.
-#[derive(Default)]
+/// answer, as `data: [DONE]` and Anthropic's `message_stop` do and an `error` event doesn't. Each
+/// line goes on once it's whole, naming only the model the client asked for.
 struct Events {
+    /// The model as the client named it.
+    model: String,
+    /// The line being read.
     line: Vec<u8>,
     /// Whether the event being read ends an answer, once it has a field.
     event: Option<bool>,
@@ -546,35 +557,60 @@ struct Events {
 }
 
 impl Events {
-    fn read(&mut self, bytes: &[u8]) {
-        for &byte in bytes {
-            if byte != b'\n' {
-                if self.line.len() <= LINE_KEPT {
-                    self.line.push(byte);
-                }
-                continue;
+    /// Reads `bytes`, and gives back the lines they end, as they go on; `None` once a line is
+    /// longer than any answer read whole.
+    fn read(&mut self, bytes: &[u8]) -> Option<Vec<u8>> {
+        let mut out = Vec::with_capacity(self.line.len() + bytes.len());
+        for piece in bytes.split_inclusive(|byte| *byte == b'\n') {
+            self.line.extend_from_slice(piece);
+            if self.line.len() > MAX_ANSWER {
+                return None;
             }
-            let line = self.line.strip_suffix(b"\r").unwrap_or(&self.line);
-            if line.is_empty() {
-                self.ended = self.event.take().unwrap_or(self.ended);
-            } else if !line.starts_with(b":") {
-                let (field, value) =
-                    line.split_at(line.iter().position(|b| *b == b':').unwrap_or(line.len()));
-                let value = value.strip_prefix(b":").unwrap_or(value);
-                let value = value.strip_prefix(b" ").unwrap_or(value);
-                let ends = (field == b"data" && value == b"[DONE]")
-                    || (field == b"event" && value == b"message_stop");
-                self.event = Some(self.event.unwrap_or(false) || ends);
+            if piece.ends_with(b"\n") {
+                self.take(&mut out, true);
             }
-            self.line.clear();
+        }
+        Some(out)
+    }
+
+    /// Puts the line being read in `out`, its `data` with each `model` it names set to the
+    /// client's. A `closed` line, one its newline ended, also counts toward its event.
+    fn take(&mut self, out: &mut Vec<u8>, closed: bool) {
+        let line = std::mem::take(&mut self.line);
+        let text = line.strip_suffix(b"\n").unwrap_or(&line);
+        let text = text.strip_suffix(b"\r").unwrap_or(text);
+        let (field, value) =
+            text.split_at(text.iter().position(|b| *b == b':').unwrap_or(text.len()));
+        let value = value.strip_prefix(b":").unwrap_or(value);
+        let value = value.strip_prefix(b" ").unwrap_or(value);
+        if closed && text.is_empty() {
+            self.ended = self.event.take().unwrap_or(self.ended);
+        } else if closed && !field.is_empty() {
+            let ends = (field == b"data" && value == b"[DONE]")
+                || (field == b"event" && value == b"message_stop");
+            self.event = Some(self.event.unwrap_or(false) || ends);
+        }
+        match (field == b"data")
+            .then(|| fields::with_model(value, &self.model))
+            .flatten()
+        {
+            Some(data) => {
+                let (head, _) = text.split_at(text.len() - value.len());
+                let (_, ending) = line.split_at(text.len());
+                out.extend_from_slice(head);
+                out.extend_from_slice(data.as_bytes());
+                out.extend_from_slice(ending);
+            }
+            None => out.extend_from_slice(&line),
         }
     }
 }
 
-/// An engine's streamed answer, passed through frame by frame. `end` learns, once, whether it
-/// was whole: yes at its end if its last event ends an answer; no otherwise, on an error, after
-/// `idle_timeout` of silence, or if the client went away first. With `ping`, a ping event goes out
-/// each `PING_EVERY` the engine is silent between events, though not as the engine's output.
+/// An engine's streamed answer, passed on line by line as each is whole, naming only the model the
+/// client asked for. `end` learns, once, whether it was whole: yes at its end if its last event
+/// ends an answer; no otherwise, on an error, after `idle_timeout` of silence, or if the client
+/// went away first. With `ping`, a ping event goes out each `PING_EVERY` the engine is silent
+/// between events, though not as the engine's output.
 struct Tracked<B> {
     inner: B,
     end: Option<End>,
@@ -585,14 +621,19 @@ struct Tracked<B> {
 }
 
 impl<B> Tracked<B> {
-    fn new(inner: B, end: End, idle_timeout: Duration, pings: bool) -> Self {
+    fn new(inner: B, end: End, idle_timeout: Duration, pings: bool, model: String) -> Self {
         Self {
             inner,
             end: Some(end),
             idle_timeout,
             idle: Box::pin(tokio::time::sleep(idle_timeout)),
             ping: pings.then(|| Box::pin(tokio::time::sleep(PING_EVERY))),
-            events: Events::default(),
+            events: Events {
+                model,
+                line: Vec::new(),
+                event: None,
+                ended: false,
+            },
         }
     }
 
@@ -615,64 +656,73 @@ where
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
-        match Pin::new(&mut self.inner).poll_frame(cx) {
-            Poll::Ready(None) => {
-                self.finish(true);
-                Poll::Ready(None)
-            }
-            Poll::Ready(Some(Ok(frame))) => {
-                if let Some(data) = frame.data_ref() {
-                    self.events.read(data);
-                }
-                // hyper may stop polling once the body says it's at its end, so the last frame counts too.
-                if self.inner.is_end_stream() {
+        loop {
+            match Pin::new(&mut self.inner).poll_frame(cx) {
+                Poll::Ready(None) => {
                     self.finish(true);
-                } else {
-                    let deadline = Instant::now() + self.idle_timeout;
-                    self.idle.as_mut().reset(deadline);
+                    let mut rest = Vec::new();
+                    if !self.events.line.is_empty() {
+                        self.events.take(&mut rest, false);
+                    }
+                    return Poll::Ready(
+                        (!rest.is_empty()).then(|| Ok(Frame::data(Bytes::from(rest)))),
+                    );
                 }
-                if let Some(ping) = self.ping.as_mut() {
-                    ping.as_mut().reset(Instant::now() + PING_EVERY);
-                }
-                Poll::Ready(Some(Ok(frame)))
-            }
-            Poll::Ready(Some(Err(error))) => {
-                self.finish(false);
-                Poll::Ready(Some(Err(error.into())))
-            }
-            Poll::Pending => {
-                if self.end.is_some() && self.idle.as_mut().poll(cx).is_ready() {
-                    self.finish(false);
-                    return Poll::Ready(Some(Err("the engine went silent".into())));
-                }
-                let this = &mut *self;
-                if this.end.is_some()
-                    && let Some(ping) = this.ping.as_mut()
-                    && ping.as_mut().poll(cx).is_ready()
-                {
-                    ping.as_mut().reset(Instant::now() + PING_EVERY);
-                    // Polled once more, so the next ping wakes this body.
-                    _ = ping.as_mut().poll(cx);
-                    if this.events.line.is_empty() && this.events.event.is_none() {
-                        return Poll::Ready(Some(Ok(Frame::data(Bytes::from_static(PING)))));
+                Poll::Ready(Some(Ok(frame))) => {
+                    let data = match frame.into_data() {
+                        Ok(data) => data,
+                        Err(frame) => return Poll::Ready(Some(Ok(frame))),
+                    };
+                    let Some(mut out) = self.events.read(&data) else {
+                        self.finish(false);
+                        return Poll::Ready(Some(Err("an engine's line was too long".into())));
+                    };
+                    // hyper may stop polling once the body says it's at its end, so the last frame counts too.
+                    if self.inner.is_end_stream() {
+                        self.finish(true);
+                        if !self.events.line.is_empty() {
+                            self.events.take(&mut out, false);
+                        }
+                    } else {
+                        let deadline = Instant::now() + self.idle_timeout;
+                        self.idle.as_mut().reset(deadline);
+                    }
+                    if let Some(ping) = self.ping.as_mut() {
+                        ping.as_mut().reset(Instant::now() + PING_EVERY);
+                    }
+                    if !out.is_empty() {
+                        return Poll::Ready(Some(Ok(Frame::data(Bytes::from(out)))));
                     }
                 }
-                Poll::Pending
+                Poll::Ready(Some(Err(error))) => {
+                    self.finish(false);
+                    return Poll::Ready(Some(Err(error.into())));
+                }
+                Poll::Pending => {
+                    if self.end.is_some() && self.idle.as_mut().poll(cx).is_ready() {
+                        self.finish(false);
+                        return Poll::Ready(Some(Err("the engine went silent".into())));
+                    }
+                    let this = &mut *self;
+                    if this.end.is_some()
+                        && let Some(ping) = this.ping.as_mut()
+                        && ping.as_mut().poll(cx).is_ready()
+                    {
+                        ping.as_mut().reset(Instant::now() + PING_EVERY);
+                        // Polled once more, so the next ping wakes this body.
+                        _ = ping.as_mut().poll(cx);
+                        if this.events.line.is_empty() && this.events.event.is_none() {
+                            return Poll::Ready(Some(Ok(Frame::data(Bytes::from_static(PING)))));
+                        }
+                    }
+                    return Poll::Pending;
+                }
             }
         }
     }
 
     fn is_end_stream(&self) -> bool {
         self.end.is_none() && self.inner.is_end_stream()
-    }
-
-    fn size_hint(&self) -> SizeHint {
-        // Pings lengthen the body, so its length is known only without them.
-        if self.ping.is_some() {
-            SizeHint::default()
-        } else {
-            self.inner.size_hint()
-        }
     }
 }
 
@@ -722,6 +772,7 @@ mod tests {
             Box::new(move |whole| seen.lock().unwrap().push(whole)),
             IDLE,
             false,
+            "Qwen3-0.6B".to_owned(),
         );
         (body, ends)
     }
@@ -1043,6 +1094,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn every_streamed_answer_names_only_the_model_the_client_asked_for() {
+        let (control, _sessions) = control();
+        let (gateway, engine) = gateway_and_engine(control).await;
+        let gguf = "/var/lib/lemonade/.cache/huggingface/hub/models--unsloth--Qwen3-0.6B-GGUF/snapshots/1/Qwen3-0.6B-Q4_0.gguf";
+        for (path, answer) in [
+            (
+                "/v1/chat/completions",
+                format!(
+                    "data: {{\"object\":\"chat.completion.chunk\",\"model\":\"{gguf}\",\"system_fingerprint\":\"b1-abc\",\"choices\":[{{\"delta\":{{\"content\":\"42\"}}}}]}}\n\ndata: [DONE]\n\n"
+                ),
+            ),
+            (
+                "/v1/messages",
+                "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"user.engine-finance\",\"content\":[]}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n".to_owned(),
+            ),
+            (
+                "/v1/responses",
+                "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"model\":\"user.engine-finance\",\"output\":[]}}\n\ndata: [DONE]\n\n".to_owned(),
+            ),
+        ] {
+            let call = tokio::spawn(
+                gateway.clone().handle(
+                    Request::post(path)
+                        .header(AUTHORIZATION, format!("Bearer {KEY}"))
+                        .body(Full::new(Bytes::from_static(
+                            br#"{"model": "Qwen3-0.6B", "input": "hi", "messages": [], "stream": true}"#,
+                        )))
+                        .unwrap(),
+                ),
+            );
+            let (mut socket, _) = engine.accept().await.unwrap();
+            received(&mut socket).await;
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n")
+                .await
+                .unwrap();
+            // Split inside the model's name, as an engine's writes may be.
+            let (first, second) = answer.split_at(answer.find("\"model\"").unwrap() + 12);
+            for part in [first, second] {
+                socket
+                    .write_all(format!("{:x}\r\n{part}\r\n", part.len()).as_bytes())
+                    .await
+                    .unwrap();
+            }
+            socket.write_all(b"0\r\n\r\n").await.unwrap();
+            let response = call.await.unwrap().unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            let expected = answer
+                .replace(gguf, "Qwen3-0.6B")
+                .replace("user.engine-finance", "Qwen3-0.6B");
+            assert_eq!(String::from_utf8_lossy(&body), expected, "{path}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_messages_request_keyed_by_x_api_key_reaches_its_engine_as_it_came() {
         let (control, _sessions) = control();
         let (gateway, engine) = gateway_and_engine(control).await;
@@ -1141,6 +1248,57 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(unknown.headers()[CONNECTION], "close");
+    }
+
+    #[tokio::test]
+    async fn liveness_is_the_health_ports_alone_while_readiness_needs_control_current() {
+        let client =
+            kube::Client::try_from(kube::Config::new("http://127.0.0.1:1".parse().unwrap()))
+                .unwrap();
+        let unlisted = Control::new(
+            Stores {
+                users: reflector::store().0,
+                sessions: reflector::store().0,
+                models: reflector::store().0,
+                deployments: reflector::store().0,
+                nodes: reflector::store().0,
+                endpoint_slices: reflector::store().0,
+            },
+            kube::Api::namespaced(client, NAMESPACE),
+            NAMESPACE,
+            DEFAULT_MAX_SESSION_LIFETIME,
+        );
+        for (control, ready) in [
+            (unlisted, StatusCode::SERVICE_UNAVAILABLE),
+            (control().0, StatusCode::OK),
+        ] {
+            let gateway = Arc::new(Gateway::new(
+                control,
+                "lemonade-key".to_owned(),
+                Box::new(|_| String::new()),
+                ROOMY,
+                IDLE,
+                PARALLEL,
+            ));
+            for (path, status) in [("/readyz", ready), ("/livez", StatusCode::NOT_FOUND)] {
+                let response = gateway
+                    .clone()
+                    .handle(Request::get(path).body(Empty::<Bytes>::new()).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), status, "{path}");
+                assert!(response.headers().get(label::HEADER).is_none(), "{path}");
+            }
+        }
+        for (request, status) in [
+            (Request::get("/livez"), StatusCode::OK),
+            (Request::post("/livez"), StatusCode::NOT_FOUND),
+            (Request::get("/readyz"), StatusCode::NOT_FOUND),
+            (Request::get("/v1/models"), StatusCode::NOT_FOUND),
+        ] {
+            let request = request.body(Empty::<Bytes>::new()).unwrap();
+            assert_eq!(live(&request).status(), status, "{request:?}");
+        }
     }
 
     #[tokio::test]
@@ -1383,6 +1541,58 @@ data: {"type":"message_start","message":{"content":[]}}
     }
 
     #[tokio::test]
+    async fn each_streamed_line_goes_on_once_whole_with_the_clients_model_and_all_else_as_it_came()
+    {
+        for (frames, out, whole) in [
+            (
+                vec![
+                    "data: {\"model\":\"user.",
+                    "engine-finance\",\"choices\":[]}\r\n",
+                    "\r\n: ping\n\ndata: [DO",
+                    "NE]\n\n",
+                ],
+                vec![
+                    "data: {\"model\":\"Qwen3-0.6B\",\"choices\":[]}\r\n",
+                    "\r\n: ping\n\n",
+                    "data: [DONE]\n\n",
+                ],
+                true,
+            ),
+            (
+                vec!["data:{\"model\":\"user.engine-finance\"}\n\ndata:{\"choi"],
+                vec!["data:{\"model\":\"Qwen3-0.6B\"}\n\n", "data:{\"choi"],
+                false,
+            ),
+            (
+                vec!["data: {\"model\":\"user.engine-finance\"}"],
+                vec!["data: {\"model\":\"Qwen3-0.6B\"}"],
+                false,
+            ),
+        ] {
+            let stream = stream::iter(
+                frames
+                    .clone()
+                    .into_iter()
+                    .map(|text| Ok::<_, Infallible>(Frame::data(Bytes::from(text)))),
+            );
+            let (mut body, ends) = tracked(StreamBody::new(stream));
+            let mut received = Vec::new();
+            while let Some(frame) = body.frame().await {
+                received
+                    .push(String::from_utf8(frame.unwrap().into_data().unwrap().to_vec()).unwrap());
+            }
+            assert_eq!(received, out, "{frames:?}");
+            assert_eq!(*ends.lock().unwrap(), [whole], "{frames:?}");
+        }
+        let long = Bytes::from(vec![b'x'; MAX_ANSWER + 1]);
+        let (mut body, ends) = tracked(StreamBody::new(stream::iter([Ok::<_, Infallible>(
+            Frame::data(long),
+        )])));
+        assert!(matches!(body.frame().await, Some(Err(_))));
+        assert_eq!(*ends.lock().unwrap(), [false]);
+    }
+
+    #[tokio::test]
     async fn an_answer_the_client_leaves_before_its_end_is_not_whole() {
         let first = Ok::<_, Infallible>(Frame::data(Bytes::from_static(b"data: 1\n\n")));
         let frames = stream::iter([first]).chain(stream::pending());
@@ -1425,6 +1635,7 @@ data: {"type":"message_start","message":{"content":[]}}
             Box::new(move |whole| seen.lock().unwrap().push(whole)),
             IDLE,
             true,
+            "Qwen3-0.6B".to_owned(),
         );
         let mut received = Vec::new();
         while let Some(frame) = body.frame().await {
@@ -1453,6 +1664,7 @@ data: {"type":"message_start","message":{"content":[]}}
             Box::new(move |whole| seen.lock().unwrap().push(whole)),
             Duration::from_secs(5),
             true,
+            "Qwen3-0.6B".to_owned(),
         );
         let started = Instant::now();
         let mut pings = 0;

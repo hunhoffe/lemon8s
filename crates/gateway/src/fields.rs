@@ -263,55 +263,74 @@ pub fn check(route: Route, body: &[u8]) -> Result<Checked<'_>, Refusal> {
     })
 }
 
-/// An object of `fields` as they came in, without `replaced`, then `extra`.
-fn object(fields: &[(String, &RawValue)], replaced: &[&str], extra: &[(&str, Value)]) -> Vec<u8> {
+/// An object of `fields` as they came in, but with the value `set` gives each field it names, in
+/// place, and the rest of `set` after them.
+fn object(fields: &[(String, &RawValue)], set: &[(&str, String)]) -> String {
     let size = fields
         .iter()
         .map(|(k, v)| k.len() + v.get().len() + 4)
         .sum::<usize>();
-    let mut out = Vec::with_capacity(size + 128);
-    out.push(b'{');
-    for (key, value) in fields
+    let mut out = String::with_capacity(size + 128);
+    out.push('{');
+    for (key, value) in fields {
+        out.push_str(&Value::String(key.clone()).to_string());
+        out.push(':');
+        out.push_str(
+            set.iter()
+                .find(|(name, _)| name == key)
+                .map_or(value.get(), |(_, raw)| raw),
+        );
+        out.push(',');
+    }
+    for (key, raw) in set
         .iter()
-        .filter(|(k, _)| !replaced.contains(&k.as_str()))
+        .filter(|(name, _)| !fields.iter().any(|(k, _)| k == name))
     {
-        out.extend_from_slice(Value::String(key.clone()).to_string().as_bytes());
-        out.push(b':');
-        out.extend_from_slice(value.get().as_bytes());
-        out.push(b',');
+        out.push_str(&Value::String((*key).to_owned()).to_string());
+        out.push(':');
+        out.push_str(raw);
+        out.push(',');
     }
-    for (key, value) in extra {
-        out.extend_from_slice(format!("\"{key}\":{value},").as_bytes());
-    }
-    if out.last() == Some(&b',') {
+    if out.ends_with(',') {
         out.pop();
     }
-    out.push(b'}');
+    out.push('}');
     out
 }
 
 impl Checked<'_> {
     /// The body to send the engine: `model` set to the engine's name in Lemonade, and on the
     /// Responses API nothing stored.
-    pub fn body_for(&self, engine_model: &str) -> Vec<u8> {
-        let mut extra = vec![("model", Value::String(engine_model.to_owned()))];
+    pub fn body_for(&self, engine_model: &str) -> String {
+        let mut set = vec![("model", Value::String(engine_model.to_owned()).to_string())];
         if self.route == Route::Responses {
-            extra.push(("store", Value::Bool(false)));
+            set.push(("store", "false".to_owned()));
         }
-        object(&self.fields, &["model", "store"], &extra)
+        object(&self.fields, &set)
     }
 }
 
-/// An answer with its `model` set to `model`, if it's an object that names one.
-pub fn with_model(answer: &[u8], model: &str) -> Option<Vec<u8>> {
+/// An answer, or one streamed event's data, with each `model` it names set to `model`: its own,
+/// and that of the `message` or `response` it carries, as Messages and Responses streams start.
+/// `None` if it's not an object or names no model, so it goes on as it came.
+pub fn with_model(answer: &[u8], model: &str) -> Option<String> {
     let fields = top_level(answer).ok()?;
-    fields.iter().any(|(k, _)| k == "model").then(|| {
-        object(
-            &fields,
-            &["model"],
-            &[("model", Value::String(model.to_owned()))],
-        )
-    })
+    let name = Value::String(model.to_owned()).to_string();
+    let set: Vec<(&str, String)> = fields
+        .iter()
+        .filter_map(|(key, value)| match key.as_str() {
+            "model" => Some(("model", name.clone())),
+            "message" | "response" => {
+                let carried = top_level(value.get().as_bytes()).ok()?;
+                carried
+                    .iter()
+                    .any(|(k, _)| k == "model")
+                    .then(|| (key.as_str(), object(&carried, &[("model", name.clone())])))
+            }
+            _ => None,
+        })
+        .collect();
+    (!set.is_empty()).then(|| object(&fields, &set))
 }
 
 #[cfg(test)]
@@ -323,7 +342,7 @@ mod tests {
     fn sent(route: Route, body: &Value) -> Value {
         let bytes = body.to_string();
         let checked = check(route, bytes.as_bytes()).unwrap();
-        serde_json::from_slice(&checked.body_for("user.engine")).unwrap()
+        serde_json::from_str(&checked.body_for("user.engine")).unwrap()
     }
 
     fn refused(route: Route, body: &str) -> &'static str {
@@ -498,11 +517,41 @@ mod tests {
     fn an_answer_gives_back_the_model_as_the_client_named_it() {
         let answer = br#"{"model": "user.engine", "choices": [{"message": {"content": "42"}}]}"#;
         let given: Value =
-            serde_json::from_slice(&with_model(answer, "Qwen3-0.6B").unwrap()).unwrap();
+            serde_json::from_str(&with_model(answer, "Qwen3-0.6B").unwrap()).unwrap();
         assert_eq!(
             given,
             json!({"model": "Qwen3-0.6B", "choices": [{"message": {"content": "42"}}]})
         );
         assert!(with_model(b"data: not json", "m").is_none());
+    }
+
+    #[test]
+    fn each_streamed_event_names_only_the_model_the_client_asked_for_and_is_otherwise_as_it_came() {
+        for (event, given) in [
+            (
+                r#"{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"/var/lib/lemonade/.cache/huggingface/hub/models--unsloth--Qwen3-0.6B-GGUF/snapshots/1/Qwen3-0.6B-Q4_0.gguf","system_fingerprint":"b1-abc","choices":[{"index":0,"delta":{"content":"4"}}]}"#,
+                r#"{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"Qwen3-0.6B","system_fingerprint":"b1-abc","choices":[{"index":0,"delta":{"content":"4"}}]}"#,
+            ),
+            (
+                r#"{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"user.engine-finance","content":[],"usage":{"input_tokens":0}}}"#,
+                r#"{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"Qwen3-0.6B","content":[],"usage":{"input_tokens":0}}}"#,
+            ),
+            (
+                r#"{"type":"response.completed","sequence_number":9,"response":{"id":"resp_1","object":"response","model":"user.engine-finance","output":[{"type":"message","content":[{"type":"output_text","text":"\"model\": 42"}]}]}}"#,
+                r#"{"type":"response.completed","sequence_number":9,"response":{"id":"resp_1","object":"response","model":"Qwen3-0.6B","output":[{"type":"message","content":[{"type":"output_text","text":"\"model\": 42"}]}]}}"#,
+            ),
+        ] {
+            assert_eq!(with_model(event.as_bytes(), "Qwen3-0.6B").unwrap(), given);
+        }
+        for event in [
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"model"}}"#,
+            r#"{"type":"message_delta","message":"user.engine"}"#,
+            "[DONE]",
+        ] {
+            assert!(
+                with_model(event.as_bytes(), "Qwen3-0.6B").is_none(),
+                "{event}"
+            );
+        }
     }
 }
