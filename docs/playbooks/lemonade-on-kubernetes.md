@@ -108,13 +108,14 @@ Through the gateway, apps use a person's key. [Without the gateway](#run-it-with
 | Anthropic's Messages, `/v1/messages` | Yes | Yes |
 | Model list, `/v1/models` | Yes: the models an engine serves for the key's tags | Yes |
 | Text completions, `/v1/completions` | No | Yes |
-| Embeddings and rerank, `/v1/embeddings` and `/v1/rerank` | No | Yes, with a `llamacpp` model labeled `embeddings` or `reranking` |
+| Embeddings and rerank, `/v1/embeddings` and `/v1/rerank` | Yes, with a `llamacpp` model labeled `embeddings` or `reranking` | Yes, with the same models |
 | Ollama's API, `/api/chat` and others | No | Yes, from an app that sends the key |
 | MCP, `/mcp` | No: not served through the gateway | Yes |
 | Load and unload, `lemonade load` | No: Lemonade loads an engine at its first request | Yes; backend arguments need the `admin-api-key`, which `l8s models load` uses |
 | Pull and update, `lemonade pull` | No | No: Lemonade runs offline, so [declare models](#declare-models) instead |
 | Delete, `lemonade delete` | No | No: Lemonade's pod can't write the volume, so remove the model from `models` and upgrade |
-| Audio transcription, speech, realtime, images, and video | No | No: their recipes, such as `whispercpp`, `kokoro`, and `sd-cpp`, aren't among those the chart declares |
+| Speech to text, text to speech, and images, `/v1/audio/transcriptions`, `/v1/audio/speech`, and `/v1/images/generations` | Yes, with a `whispercpp`, `kokoro`, or `sd-cpp` model, uploads only, and with bounds on each request's work | Yes, with the same models |
+| Realtime transcription, image edits, and video | No | Not tried |
 
 To configure Lemonade:
 
