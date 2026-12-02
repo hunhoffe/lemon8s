@@ -300,16 +300,16 @@ pub fn check(route: Route, body: &[u8]) -> Result<Checked<'_>, Refusal> {
         return Err(field_not_served(field, served));
     }
     // One Lemonade pod holds every label's engines, so no request may start more work than it takes.
-    let parsed = |name: &str| raw(name).and_then(|value| serde_json::from_str::<Value>(value).ok());
+    // Each bounded field is read only as the scalar it should be: a wrong type is refused before any
+    // array or object in it is built.
     let beyond = match route {
         Route::ImageGenerations => {
             // Lemonade narrows both to an int, so only integers in range go on.
             if raw("n").is_some_and(|n| serde_json::from_str::<i64>(n).ok() != Some(1)) {
                 Some("n is 1".to_owned())
-            } else if parsed("size").is_some_and(|size| {
-                !IMAGE_SIZES
-                    .iter()
-                    .any(|allowed| size.as_str() == Some(allowed))
+            } else if raw("size").is_some_and(|size| {
+                !serde_json::from_str::<String>(size)
+                    .is_ok_and(|size| IMAGE_SIZES.contains(&size.as_str()))
             }) {
                 Some(format!("size is one of {}", IMAGE_SIZES.join(", ")))
             } else if raw("steps").is_some_and(|steps| {
@@ -321,10 +321,12 @@ pub fn check(route: Route, body: &[u8]) -> Result<Checked<'_>, Refusal> {
                 None
             }
         }
-        Route::Speech => parsed("input")
-            .and_then(|input| input.as_str().map(|text| text.chars().count()))
-            .filter(|chars| *chars > MAX_SPEECH_CHARS)
-            .map(|_| format!("input is at most {MAX_SPEECH_CHARS} characters")),
+        Route::Speech => raw("input")
+            .filter(|input| {
+                !serde_json::from_str::<String>(input)
+                    .is_ok_and(|text| text.chars().count() <= MAX_SPEECH_CHARS)
+            })
+            .map(|_| format!("input is text of at most {MAX_SPEECH_CHARS} characters")),
         _ => None,
     };
     if let Some(bound) = beyond {
@@ -764,6 +766,15 @@ mod tests {
             ),
         ] {
             assert_eq!(refused(route, body), "field_out_of_range", "{body}");
+        }
+        let many = format!("[{}0]", "0,".repeat(4 << 20));
+        for (route, field) in [
+            (Route::Speech, "input"),
+            (Route::ImageGenerations, "size"),
+            (Route::ImageGenerations, "steps"),
+        ] {
+            let body = format!(r#"{{"model": "m", "{field}": {many}}}"#);
+            assert_eq!(refused(route, &body), "field_out_of_range", "{field}");
         }
         let within = r#"{"model": "m", "prompt": "p", "n": 1, "size": "1024x1024", "steps": 50}"#;
         assert_eq!(refused(Route::ImageGenerations, within), "");
