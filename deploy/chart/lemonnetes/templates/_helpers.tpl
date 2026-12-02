@@ -495,6 +495,18 @@ app.kubernetes.io/component: code-runner
 {{ include "l8s.chartLabels" . }}
 {{- end }}
 
+{{- /* The code runner may exec in any pod there, and every pod there is denied all traffic, so it holds
+sandboxes alone. */}}
 {{- define "l8s.sandboxNamespace" -}}
-{{- .Values.tools.sandboxNamespace | default (printf "%s-sandboxes" .Release.Namespace) }}
+{{- $namespace := .Values.tools.sandboxNamespace | default (printf "%s-sandboxes" .Release.Namespace) }}
+{{- if has $namespace (list .Release.Namespace "default" "kube-system" "kube-public" "kube-node-lease" "agent-sandbox-system") }}
+{{- fail (printf "tools.sandboxNamespace can't be %s: the code runner may exec in every pod of its namespace, which holds sandboxes alone" $namespace) }}
+{{- end }}
+{{- $namespace }}
+{{- end }}
+
+{{- define "l8s.sandboxSelectorLabels" -}}
+app.kubernetes.io/name: l8s
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/component: sandbox
 {{- end }}

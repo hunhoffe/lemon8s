@@ -287,3 +287,30 @@ tests:
           path: spec.hard.pods
           value: "6"
         documentSelector: {path: kind, value: ResourceQuota}
+
+  - it: refuses a sandbox namespace that holds anything but sandboxes
+    template: tools.yaml
+    set:
+      tools.sandboxNamespace: lemonade
+    asserts:
+      - failedTemplate:
+          errorPattern: "tools.sandboxNamespace can't be lemonade"
+
+  - it: refuses kube-system as the sandbox namespace too
+    template: tools.yaml
+    set:
+      tools.sandboxNamespace: kube-system
+    asserts:
+      - failedTemplate:
+          errorPattern: "tools.sandboxNamespace can't be kube-system"
+
+  - it: labels sandbox pods as sandboxes, never with the code runner's selector labels
+    template: cluster.yaml
+    documentSelector: {path: kind, value: SandboxTemplate}
+    asserts:
+      - equal:
+          path: spec.podTemplate.metadata.labels
+          value:
+            app.kubernetes.io/name: l8s
+            app.kubernetes.io/instance: lemonade
+            app.kubernetes.io/component: sandbox

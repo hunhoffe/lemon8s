@@ -149,7 +149,7 @@ spec:
   podTemplate:
     metadata:
       labels:
-        {{- include "l8s.codeRunnerSelectorLabels" . | nindent 8 }}
+        {{- include "l8s.sandboxSelectorLabels" . | nindent 8 }}
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
