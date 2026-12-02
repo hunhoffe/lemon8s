@@ -305,18 +305,6 @@ kubectl get endpointslice -n default kubernetes -o jsonpath='{.endpoints[*].addr
 
 The namespace admin then installs with `--skip-crds --set clusterResources=false`, sets `gateway.apiServer.cidrs` and `gateway.apiServer.ports` to the addresses, each with `/32`, and the ports the last command printed, and sets `node`, from `kubectl get nodes`, and the addresses apps use, in `tls.ipAddresses` or `tls.dnsNames`, since Helm can't read Nodes for them. To remove the cluster-scoped objects after an uninstall, the cluster admin runs the same `helm template` command into `kubectl delete -f -`.
 
-## Run it without the gateway
-
-With `--set gateway.enabled=false`, at install or in an upgrade, Lemonade's own Service takes port 13308, apps reach it through a port-forward with Lemonade's `api-key`, and nothing reaches it from other computers, unless you forward the port over SSH there too, as `ssh -N -L 13308:localhost:13308 <you>@<host>` does. Every app shares the one key, and every conversation the engines:
-
-```bash
-kubectl -n lemonade port-forward svc/lemonade 13308 >/dev/null &
-export OPENAI_BASE_URL=http://localhost:13308/v1
-export OPENAI_API_KEY=$(kubectl -n lemonade get secret lemonade-api-key -o jsonpath='{.data.api-key}' | base64 -d)
-```
-
-The port-forward follows one pod, so start it again after an upgrade or restart.
-
 ## Give keys shared tools
 
 With tools on, the gateway serves MCP at `/mcp`, and each key sees and calls only the tools approved for every one of its tags. The chart's first tool is the code runner, which runs a Python program or a shell script in a sandbox of its own for each call, with no network, and deletes it after. [design.md](../design.md#tools) describes how.
@@ -333,7 +321,7 @@ With tools on, the gateway serves MCP at `/mcp`, and each key sees and calls onl
 
    The ConfigMap lets the code runner label each sandbox's pod with its caller's kind, `l8s.io/caller-kind`; without it, no sandbox starts, and each call fails after a minute with agent-sandbox's reason.
 
-2. Turn tools on, with the tags whose data the code runner may receive; without tags, it serves public keys only. A cluster admin who applies the chart's cluster-scoped objects for a namespace admin, as [above](#give-each-person-a-key-through-the-gateway), does so again with these values, since the sandboxes' namespace, `lemonade-sandboxes`, is among them:
+2. Turn tools on, with the tags whose data the code runner may receive; without tags, it serves public keys only. A cluster admin who applies the chart's cluster-scoped objects for a namespace admin, as [above](#give-each-person-a-key), does so again with these values, since the sandboxes' namespace, `lemonade-sandboxes`, is among them:
 
    ```bash
    helm -n lemonade upgrade lemonade deploy/chart/lemonnetes --reset-then-reuse-values --set tools.enabled=true --set "tools.codeRunner.approvedFor={finance}"
@@ -366,6 +354,18 @@ spec:
 ```
 
 Its tools appear as `notes_<tool>`. A tool with `internet: true` serves public keys only, whatever its tags. Until they're built, control refuses `isolation: perLabel` and an `approval` other than `never`.
+
+## Run it without the gateway
+
+With `--set gateway.enabled=false`, at install or in an upgrade, Lemonade's own Service takes port 13308, apps reach it through a port-forward with Lemonade's `api-key`, and nothing reaches it from other computers, unless you forward the port over SSH there too, as `ssh -N -L 13308:localhost:13308 <you>@<host>` does. Every app shares the one key, and every conversation the engines:
+
+```bash
+kubectl -n lemonade port-forward svc/lemonade 13308 >/dev/null &
+export OPENAI_BASE_URL=http://localhost:13308/v1
+export OPENAI_API_KEY=$(kubectl -n lemonade get secret lemonade-api-key -o jsonpath='{.data.api-key}' | base64 -d)
+```
+
+The port-forward follows one pod, so start it again after an upgrade or restart.
 
 ## Issue new keys
 
