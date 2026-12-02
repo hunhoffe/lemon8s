@@ -166,15 +166,15 @@ Every engine runs with `-fa on`, and mixture-of-experts models with `-b 2048 -ub
 
 ### Models pinned file by file (on main)
 
-Operators declare models in values, with the SHA-256 of every file, and the pod checks each file against its pin every time it starts, before Lemonade does. Lemonade on its own checks a download against Hugging Face's listing at download time, not against a pin, and offers no fixed revision. Lemonade's server image is unsigned, and Lemonade publishes no hash for its engine builds, so lemon8s's pins on the image and the builds rest on what it first downloaded; [security.md](security.md) states it.
+Operators declare models in values, with the SHA-256 of every file. The download Job checks each file against its pin once it's downloaded, and Lemonade's pod checks them again every time it starts, before Lemonade does. Lemonade on its own checks a download against Hugging Face's listing at download time, not against a pin, and offers no fixed revision. Lemonade's server image is unsigned, and Lemonade publishes no hash for its engine builds, so lemon8s's pins on the image and the builds rest on what it first downloaded; [security.md](security.md) states it.
 
 ### Lemonade's keys, held by the gateway (on main)
 
 Each install has two Lemonade keys, in their own Secret: `api-key`, for calling Lemonade's API, and `admin-api-key`, which can also change Lemonade's settings. A NetworkPolicy lets only the gateway reach Lemonade. The gateway holds the `api-key`, and so does Prometheus when the opt-in PodMonitor is on; the `admin-api-key` stays in Lemonade's pod, for `lemonade` commands run there. Clients never see either.
 
-### Lemonade never reaches the internet (planned)
+### Lemonade never reaches the internet (on main)
 
-A download Job, which has egress, fetches the declared models, and the engine builds their recipes need, into Lemonade's volume, checks them against their pins, and exits. Lemonade then starts offline, with a NetworkPolicy denying it all egress. Only the Job reaches the internet, and adding a model runs it again. On main, Lemonade still downloads for itself: models in its init container, and engine builds at first use, unchecked.
+A download Job, which has egress, fetches the declared models, and the engine builds their recipes need, into Lemonade's volume, checks them against their pins, and exits. Lemonade then starts offline, with a NetworkPolicy denying it all egress. Only the Job reaches the internet, and every install, upgrade, and rollback runs it again.
 
 Lemonade's pod holds every label's conversations in flight and runs engine builds it didn't build itself, so it should have no way out. Only downloads need the internet, and a Job that exits holds no conversation.
 

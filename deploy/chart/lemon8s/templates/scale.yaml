@@ -1,0 +1,156 @@
+{{- /* Lemonade and the download Job take turns: these Jobs stop Lemonade before a download, so the
+download's pod can hold its devices, and start it again after. */}}
+{{- define "lemon8s.scaleJob" -}}
+{{- $root := index . 0 }}
+{{- $replicas := index . 1 }}
+{{- with $root }}
+{{- $selector := list }}
+{{- range $key, $value := include "lemon8s.selectorLabels" . | fromYaml }}
+{{- $selector = append $selector (printf "%s=%s" $key $value) }}
+{{- end }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Release.Name }}-{{ ternary "stop" "start" (eq $replicas 0) }}
+  labels:
+    {{- include "lemon8s.scaleSelectorLabels" . | nindent 4 }}
+    {{- include "lemon8s.chartLabels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: {{ ternary "pre-upgrade,pre-rollback" "post-install,post-upgrade,post-rollback" (eq $replicas 0) }}
+    helm.sh/hook-weight: {{ ternary "-10" "10" (eq $replicas 0) | quote }}
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 2
+  template:
+    metadata:
+      labels:
+        {{- include "lemon8s.scaleSelectorLabels" . | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ .Release.Name }}-scale
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with include "lemon8s.placement" . }}
+      {{- . | nindent 6 }}
+      {{- end }}
+      containers:
+        - name: scale
+          image: {{ .Values.image }}
+          command:
+            - sh
+            - -c
+            - |
+              set -eu
+              host=$KUBERNETES_SERVICE_HOST
+              case $host in *:*) host="[$host]" ;; esac
+              api="https://$host:$KUBERNETES_SERVICE_PORT/apis/apps/v1/namespaces/{{ .Release.Namespace }}/deployments/{{ .Release.Name }}"
+              call() {
+                curl -sS --fail-with-body --cacert /var/run/secrets/kubernetes.io/serviceaccount/ca.crt \
+                  -H "Authorization: Bearer $(cat /var/run/secrets/kubernetes.io/serviceaccount/token)" "$@"
+              }
+              call -X PATCH -H "Content-Type: application/merge-patch+json" -d '{"spec":{"replicas":{{ $replicas }}}}' "$api/scale" >/dev/null
+              {{- if eq $replicas 0 }}
+              {{- /* Until no pod is left, terminating ones included, which the status counts only with the DeploymentReplicaSetTerminatingReplicas feature gate. */}}
+              until call "$api" | perl -MJSON::PP -0777 -ne '$d = decode_json($_); $s = $d->{status};
+                exit !($s->{observedGeneration} >= $d->{metadata}{generation} && !$s->{replicas})' &&
+                call -G --data-urlencode "labelSelector={{ $selector | sortAlpha | join "," }}" \
+                  "https://$host:$KUBERNETES_SERVICE_PORT/api/v1/namespaces/{{ .Release.Namespace }}/pods" |
+                perl -MJSON::PP -0777 -ne 'exit !!@{decode_json($_)->{items}}'; do
+                sleep 1
+              done
+              echo "lemon8s: Lemonade stopped for the download"
+              {{- else }}
+              echo "lemon8s: Lemonade started again"
+              {{- end }}
+          securityContext:
+            {{- include "lemon8s.containerSecurityContext" . | nindent 12 }}
+{{- end }}
+{{- end }}
+{{- if .Values.models }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Release.Name }}-scale
+  labels:
+    {{- include "lemon8s.scaleSelectorLabels" . | nindent 4 }}
+    {{- include "lemon8s.chartLabels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,pre-upgrade,pre-rollback
+    helm.sh/hook-weight: "-20"
+    helm.sh/hook-delete-policy: before-hook-creation
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Release.Name }}-scale
+  labels:
+    {{- include "lemon8s.scaleSelectorLabels" . | nindent 4 }}
+    {{- include "lemon8s.chartLabels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,pre-upgrade,pre-rollback
+    helm.sh/hook-weight: "-20"
+    helm.sh/hook-delete-policy: before-hook-creation
+rules:
+  - apiGroups: [apps]
+    resources: [deployments/scale]
+    resourceNames: [{{ .Release.Name }}]
+    verbs: [patch]
+  # Its status shows when it has scaled Lemonade down, and the pods when the last one is gone.
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [{{ .Release.Name }}]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Release.Name }}-scale
+  labels:
+    {{- include "lemon8s.scaleSelectorLabels" . | nindent 4 }}
+    {{- include "lemon8s.chartLabels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,pre-upgrade,pre-rollback
+    helm.sh/hook-weight: "-20"
+    helm.sh/hook-delete-policy: before-hook-creation
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .Release.Name }}-scale
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}-scale
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-scale
+  labels:
+    {{- include "lemon8s.scaleSelectorLabels" . | nindent 4 }}
+    {{- include "lemon8s.chartLabels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,pre-upgrade,pre-rollback
+    helm.sh/hook-weight: "-20"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "lemon8s.scaleSelectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  egress:
+    {{- include "lemon8s.apiServerEgress" . | nindent 4 }}
+---
+{{ include "lemon8s.scaleJob" (list . 0) }}
+---
+{{ include "lemon8s.scaleJob" (list . 1) }}
+{{- end }}

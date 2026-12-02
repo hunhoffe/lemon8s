@@ -178,6 +178,15 @@ tests:
       - failedTemplate:
           errorPattern: settings.port would move Lemonade off the port the pod serves
 
+  - it: refuses settings.offline, which the chart sets for Lemonade and the download Job
+    template: deployment.yaml
+    set:
+      settings:
+        offline: false
+    asserts:
+      - failedTemplate:
+          errorPattern: "settings.offline is the chart's"
+
   - it: adds CPU and memory requests, and keeps the devices in its limits
     template: deployment.yaml
     set:

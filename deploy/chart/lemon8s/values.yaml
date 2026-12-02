@@ -8,9 +8,11 @@ backend: auto
 # They're stored in a ConfigMap, so keep credentials out of them.
 settings: {}
 
-# Models to download before Lemonade starts, by Lemonade's recipe: llamacpp, llamacpp-hrx, vllm,
-# or flm. A llama.cpp model pins every file each role loads by its SHA-256; vLLM and FastFlowLM
-# models can't be pinned. The playbook's "Declare models" section shows how. A model's
+# The models Lemonade serves, by Lemonade's recipe: llamacpp, llamacpp-hrx, vllm, or flm. Lemonade
+# runs offline and reaches nothing, so at each install, upgrade, and rollback, Jobs stop Lemonade,
+# download the models with the engine builds their recipes need, holding Lemonade's devices, and
+# start it again. A llama.cpp model pins every file each role loads by its SHA-256; vLLM and
+# FastFlowLM models can't be pinned. The playbook's "Declare models" section shows how. A model's
 # approvedFor lists the tags it may receive data of; by default, the tags of its engines.
 models: []
 
@@ -64,9 +66,10 @@ gateway:
   # With a LoadBalancer that rewrites clients' addresses, every client shares one; set the Service's
   # externalTrafficPolicy to Local where the distribution supports it.
   connectionsPerSource: 64
-  # The API server's addresses and ports, which the gateway's NetworkPolicy lets it reach. Empty:
-  # read at install from the default namespace's kubernetes EndpointSlice; set both where Helm
-  # can't read it, as with helm template or a namespace admin.
+  # The API server's addresses and ports, which NetworkPolicies let the gateway reach, and with
+  # models, the Jobs that stop and start Lemonade. Empty: read at install from the default
+  # namespace's kubernetes EndpointSlice; set both where Helm can't read it, as with helm template
+  # or a namespace admin.
   apiServer:
     cidrs: []
     ports: []
@@ -90,7 +93,8 @@ sessions:
 # sessions. Set false when a cluster admin applies them, and a namespace admin installs.
 clusterResources: true
 
-# Devices from the host's device plugins, by resource name.
+# Devices from the host's device plugins, by resource name, for Lemonade's pod, and for the download
+# Job's while Lemonade is stopped.
 # A count of 0 leaves a device out; set every count to 0, or devices=null at install, to run on the CPU only.
 devices:
   amd.com/gpu: 1
@@ -111,14 +115,16 @@ apiKey:
   # generated one.
   existingSecret: ""
 
-# CPU and memory requests or limits for the pod; devices are added to its limits. A memory
+# CPU and memory requests or limits for Lemonade's pod and the download Job's; devices are added
+# to their limits. A memory
 # limit must leave room for models that load into system memory, as on the CPU backend. With
 # a memory limit, also set settings.ctx_size: otherwise Lemonade sizes the context from the host's
 # memory, and the pod can be OOMKilled when a model loads.
 resources: {}
 
-# Where the pod may run, on a cluster with more than one node. On K3s's default local-path
-# storage, set these at install: the volume stays on the node where the pod first ran.
+# Where Lemonade's pod and the download Job's may run, on a cluster with more than one node. On
+# K3s's default local-path storage, set these at install: the volume stays on the node where a
+# pod first used it.
 nodeSelector: {}
 tolerations: []
 affinity: {}

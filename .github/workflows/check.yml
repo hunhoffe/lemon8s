@@ -242,6 +242,9 @@ jobs:
     name: End-to-end on K3s, after an upgrade
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    env:
+      # The suites' upgrades and rollbacks would otherwise prune revision 1, the base chart the last steps return to.
+      HELM_MAX_HISTORY: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -292,7 +295,7 @@ jobs:
   e2e-windows:
     name: End-to-end on Windows, through Rancher Desktop
     runs-on: windows-2025
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -325,7 +328,7 @@ jobs:
 
       - name: Install lemon8s and run the end-to-end tests
         uses: ./.github/actions/e2e-cpu # zizmor: ignore[self-repository] actionlint 1.7.12 rejects $/
-        timeout-minutes: 10
+        timeout-minutes: 15
         with:
           # The gateway's image and CLI are built for Linux; Rancher Desktop doesn't load them yet.
           gateway: "false"
@@ -336,7 +339,7 @@ jobs:
           kubectl get pods,pvc,events -A || true
           kubectl -n lemonade describe pod,pvc || true
           kubectl -n lemonade logs deploy/lemonade --tail=200 || true
-          kubectl -n lemonade logs deploy/lemonade --tail=200 -c models || true
+          kubectl -n lemonade logs -l 'app.kubernetes.io/component in (download,scale)' --prefix --tail=200 || true
           cat "$RUNNER_TEMP/port-forward.log" || true
           tail -n 200 "$RUNNER_TEMP"/rd-logs/{k3s,background,wsl}.log || true
 

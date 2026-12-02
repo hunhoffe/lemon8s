@@ -1,0 +1,182 @@
+{{- if .Values.models }}
+{{- $files := include "lemon8s.files" . | fromJson }}
+{{- $devices := include "lemon8s.devices" . | fromJson }}
+{{- $limits := mergeOverwrite (deepCopy ((.Values.resources).limits | default dict)) $devices }}
+{{- $requests := (.Values.resources).requests | default dict }}
+{{- /* Each recipe and the backend a model sets in its recipeOptions, or none for the recipe's default. */}}
+{{- $builds := list }}
+{{- range .Values.models }}
+{{- $backend := get (.recipeOptions | default dict) (printf "%s_backend" .recipe) | toString }}
+{{- $builds = append $builds (printf "%s:%s" .recipe (ternary "" $backend (eq $backend "auto"))) }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-download
+  labels:
+    {{- include "lemon8s.downloadSelectorLabels" . | nindent 4 }}
+    {{- include "lemon8s.chartLabels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,pre-upgrade,pre-rollback
+    helm.sh/hook-weight: "-5"
+    helm.sh/hook-delete-policy: before-hook-creation
+data:
+  {{- omit $files "defaults.json" | toYaml | nindent 2 }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-download
+  labels:
+    {{- include "lemon8s.downloadSelectorLabels" . | nindent 4 }}
+    {{- include "lemon8s.chartLabels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,pre-upgrade,pre-rollback
+    helm.sh/hook-weight: "-5"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "lemon8s.downloadSelectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  # Cluster DNS, and HTTPS anywhere, where Hugging Face and GitHub serve models and engine builds.
+  egress:
+    {{- include "lemon8s.clusterDNS" . | nindent 4 }}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+        - ipBlock:
+            cidr: ::/0
+      ports:
+        - port: 443
+          protocol: TCP
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Release.Name }}-download
+  labels:
+    {{- include "lemon8s.downloadSelectorLabels" . | nindent 4 }}
+    {{- include "lemon8s.chartLabels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,pre-upgrade,pre-rollback
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: 2
+  podFailurePolicy:
+    rules:
+      - action: FailJob
+        onExitCodes:
+          containerName: download
+          operator: In
+          values: [2]
+  template:
+    metadata:
+      labels:
+        {{- include "lemon8s.downloadSelectorLabels" . | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        {{- include "lemon8s.podSecurityContext" . | nindent 8 }}
+        {{- with include "lemon8s.deviceGroups" . }}
+        {{- . | nindent 8 }}
+        {{- end }}
+      {{- with include "lemon8s.placement" . }}
+      {{- . | nindent 6 }}
+      {{- end }}
+      containers:
+        - name: download
+          image: {{ .Values.image }}
+          command:
+            - sh
+            - -c
+            - |
+              set -eu
+              rm -f /var/lib/lemonade/lemon8s-download
+              {{- /* Settings saved through Lemonade's pod, which can write them, stay out of this Job, which reaches the internet. */}}
+              config=$HOME/.config/lemonade/config.json
+              [ ! -e "$config" ] || mv "$config" "$config.serving"
+              trap '[ ! -e "$config.serving" ] || mv "$config.serving" "$config"' EXIT
+              trap 'exit 1' TERM INT
+              lemond --host 127.0.0.1 --port 13305 --no-broadcast &
+              curl -sf --retry 60 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:13305/live ||
+                { echo "lemon8s: Lemonade didn't start"; exit 1; }
+              {{- /* Before the imports: importing an flm model runs FastFlowLM's own download, from its build. */}}
+              for build in {{ $builds | uniq | sortAlpha | join " " }}; do
+                recipe=${build%%:*}
+                backend=${build#*:}
+                [ -n "$backend" ] || backend=$(curl -sf http://127.0.0.1:13305/api/v1/system-info |
+                  RECIPE=$recipe perl -MJSON::PP -0777 -ne 'print decode_json($_)->{recipes}{$ENV{RECIPE}}{default_backend} // ""')
+                lemonade backends install "$recipe:$backend" || {
+                  echo "lemon8s: Lemonade didn't install $recipe's build ${backend:-for any of this pod's devices}"
+                  exit 1
+                }
+              done
+              {{- /* Only this Job can delete from the volume, so it deletes the models and engines it recorded at its last success that values no longer declare. */}}
+              declared=$(cat /etc/lemonade/model-*.json /etc/lemonade/engine-*.json 2>/dev/null | sed -n 's/.*"model_name": "\(.*\)".*/\1/p')
+              [ ! -e /var/lib/lemonade/lemon8s/models ] || while read -r id; do
+                printf '%s\n' "$declared" | grep -qxF "$id" || lemonade delete "$id" ||
+                  echo "lemon8s: $id stays on the volume, for the reason Lemonade gives above"
+              done < /var/lib/lemonade/lemon8s/models
+              {{- /* Lemonade keeps a file any other model it knows uses, so a file that differs from its pin goes here instead, and the import downloads it again. */}}
+              while read -r id role pins; do
+                listed=$(curl -sf "http://127.0.0.1:13305/v1/models/$id/files?include_paths=true" |
+                  grep -o "\"exists\":true,\"name\":\"[^\"]*\",\"path\":\"[^\"]*\",\"role\":\"$role\"" | sed 's/.*"path":"\([^"]*\)".*/\1/')
+                root=$(printf '%s\n' "$listed" | sed -n '1s|^\(.*/snapshots/[^/]*\)/.*|\1|p')
+                [ -z "$root" ] || (cd "$root" && sha256sum -c "/etc/lemonade/$pins" 2>/dev/null | sed -n 's/: FAILED.*$//p' | while read -r file; do rm -f "$file"; done)
+              done < /etc/lemonade/models.txt
+              for model in /etc/lemonade/model-*.json; do
+                lemonade import "$model" || {
+                  echo "lemon8s: $(sed -n 's/.*"model_name": "\(.*\)".*/\1/p' "$model") didn't import, for the reason Lemonade gives above. Check its entry in models (see Declare models in the playbook)."
+                  exit 1
+                }
+              done
+              {{- include "lemon8s.checkPins" . | nindent 14 }}
+              for engine in /etc/lemonade/engine-*.json; do
+                [ -e "$engine" ] || continue
+                lemonade import "$engine" || {
+                  echo "lemon8s: engine $(sed -n 's/.*"model_name": "user\.\(.*\)".*/\1/p' "$engine") didn't import, for the reason Lemonade gives above. Check its entry in engines, and its model's in models."
+                  exit 1
+                }
+              done
+              mkdir -p /var/lib/lemonade/lemon8s
+              printf '%s\n' "$declared" > /var/lib/lemonade/lemon8s/models.new
+              mv /var/lib/lemonade/lemon8s/models.new /var/lib/lemonade/lemon8s/models
+              echo {{ .Release.Revision }} > /var/lib/lemonade/lemon8s-download
+          env:
+            - name: HOME
+              value: /var/lib/lemonade
+            - name: LEMONADE_DEFAULTS_PATH
+              value: /etc/lemonade/download.json
+          securityContext:
+            {{- include "lemon8s.containerSecurityContext" . | nindent 12 }}
+          {{- if or $requests $limits }}
+          resources:
+            {{- with $requests }}
+            requests:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
+            {{- with $limits }}
+            limits:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
+          {{- end }}
+          volumeMounts:
+            {{- include "lemon8s.volumeMounts" . | nindent 12 }}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ .Release.Name }}-models
+        - name: defaults
+          configMap:
+            name: {{ .Release.Name }}-download
+        - name: run
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+{{- end }}

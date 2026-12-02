@@ -2,17 +2,21 @@ suite: declared models
 templates:
   - deployment.yaml
   - configmap.yaml
+  - download.yaml
 release:
   name: lemonade
   namespace: lemonade
 set:
   devices: null
 tests:
-  - it: runs no init container and adds nothing to the ConfigMap without models
+  - it: runs no download Job, waits for none, and adds only Lemonade's settings to the ConfigMap without models
     asserts:
       - notExists:
           path: spec.template.spec.initContainers
         template: deployment.yaml
+      - hasDocuments:
+          count: 0
+        template: download.yaml
       - equal:
           path: data
           value:
@@ -20,12 +24,16 @@ tests:
               {
                 "llamacpp": {
                   "backend": "auto"
-                }
+                },
+                "offline": true
               }
         template: configmap.yaml
 
-  - it: checks the models in an init container with Lemonade's image, the regular key, and the volumes
+  - it: waits in an init container for its revision's download, then checks the pins offline, reading the builds and models read-only as Lemonade does
     template: deployment.yaml
+    release:
+      revision: 3
+      upgrade: true
     set:
       image: example.com/lemonade-server:test
       models: &declared
@@ -56,48 +64,78 @@ tests:
     asserts:
       - equal:
           path: spec.template.spec.initContainers[0].name
-          value: models
+          value: download
       - equal:
           path: spec.template.spec.initContainers[0].image
           value: example.com/lemonade-server:test
-      - lengthEqual:
-          path: spec.template.spec.initContainers[0].env
-          count: 3
-      - notContains:
-          path: spec.template.spec.initContainers[0].env
-          content:
-            name: LEMONADE_ADMIN_API_KEY
-            valueFrom:
-              secretKeyRef:
-                name: lemonade-api-key
-                key: admin-api-key
-      - lengthEqual:
-          path: spec.template.spec.initContainers[0].volumeMounts
-          count: 4
-
-  - it: gives the init container the pod's requests and limits, without its devices
-    template: deployment.yaml
-    set:
-      models: *declared
-      devices:
-        amd.com/gpu: 1
-      deviceGroups: []
-      resources:
-        requests:
-          memory: 4Gi
-        limits:
-          memory: 16Gi
-    asserts:
       - equal:
-          path: spec.template.spec.initContainers[0].resources
+          path: spec.template.spec.initContainers[0].env
           value:
-            requests:
-              memory: 4Gi
-            limits:
-              memory: 16Gi
+            - name: HOME
+              value: /var/lib/lemonade
+            - name: LEMONADE_DEFAULTS_PATH
+              value: /etc/lemonade/defaults.json
+      - equal:
+          path: spec.template.spec.initContainers[0].volumeMounts
+          value:
+            - name: data
+              mountPath: /var/lib/lemonade
+            - name: defaults
+              mountPath: /etc/lemonade
+              readOnly: true
+            - name: run
+              mountPath: /run/lemonade
+            - name: tmp
+              mountPath: /tmp
+            - name: data
+              mountPath: /var/lib/lemonade/.cache/lemonade/bin
+              subPath: .cache/lemonade/bin
+              readOnly: true
+            - name: data
+              mountPath: /var/lib/lemonade/.cache/huggingface/hub
+              subPath: .cache/huggingface/hub
+              readOnly: true
+            - name: data
+              mountPath: /var/lib/lemonade/lemon8s
+              subPath: lemon8s
+              readOnly: true
+      - equal:
+          path: spec.template.spec.containers[0].volumeMounts
+          value:
+            - name: data
+              mountPath: /var/lib/lemonade
+            - name: defaults
+              mountPath: /etc/lemonade
+              readOnly: true
+            - name: run
+              mountPath: /run/lemonade
+            - name: tmp
+              mountPath: /tmp
+            - name: data
+              mountPath: /var/lib/lemonade/.cache/lemonade/bin
+              subPath: .cache/lemonade/bin
+              readOnly: true
+            - name: data
+              mountPath: /var/lib/lemonade/.cache/huggingface/hub
+              subPath: .cache/huggingface/hub
+              readOnly: true
+            - name: data
+              mountPath: /var/lib/lemonade/lemon8s
+              subPath: lemon8s
+              readOnly: true
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].command[2]
+          pattern: 'until \[ "\$\(cat /var/lib/lemonade/lemon8s-download 2>/dev/null\)" = 3 \]; do sleep 2; done\nconfig=\$HOME/\.config/lemonade/config\.json\n\[ ! -e "\$config" \] \|\| perl [^\n]*delete \$c->\{offline\};[^\n]*\nlemond --host 127\.0\.0\.1 --port 13305 --no-broadcast &\n'
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].command[2]
+          pattern: '\n *sha256sum --strict --quiet -c "/etc/lemonade/\$pins" \|\| \{\n *echo "lemon8s: \$id differs from its pins\. Check them; each upgrade downloads a file that differs from its pin again\."\n *exit 2\n *\}\ndone < /etc/lemonade/models\.txt\n$'
+      - notMatchRegex:
+          path: spec.template.spec.initContainers[0].command[2]
+          pattern: lemonade (import|backends)
 
   - it: writes each model in Lemonade's own JSON, as a user model that never updates itself
-    template: configmap.yaml
+    template: download.yaml
+    documentIndex: 0
     set:
       models: *declared
     asserts:
@@ -124,7 +162,8 @@ tests:
           pattern: '"source": "modelscope"'
 
   - it: pins each role's files by their paths in the repository, for sha256sum -c
-    template: configmap.yaml
+    template: download.yaml
+    documentIndex: 0
     set:
       models: *declared
     asserts:
@@ -149,7 +188,7 @@ tests:
             user.Qwen3-0.6B main model-1-main.sha256
 
   - it: refuses a model listed twice
-    template: deployment.yaml
+    template: download.yaml
     set:
       models:
         - name: Qwen3-0.6B
@@ -231,7 +270,8 @@ tests:
           errorPattern: "at '/models/0/name': 'Qwen3 0.6B' does not match pattern"
 
   - it: declares a vLLM model without pins, since Lemonade lists only its snapshot directory
-    template: configmap.yaml
+    template: download.yaml
+    documentIndex: 0
     set:
       models:
         - name: Qwen3-0.6B-vLLM

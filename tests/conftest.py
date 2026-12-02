@@ -4,6 +4,7 @@ import dataclasses
 import json
 import os
 import ssl
+import subprocess
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -101,9 +102,23 @@ class Lemonade:
         return sum(used) if used else None
 
 
+def kubectl(*args: str) -> str:
+    """Runs kubectl in the install's namespace.
+
+    Args:
+        args: The command's arguments, after the namespace.
+
+    Returns:
+        Its standard output.
+    """
+    return subprocess.run(
+        ["kubectl", "-n", "lemonade", *args], check=True, capture_output=True, text=True
+    ).stdout
+
+
 @dataclasses.dataclass(frozen=True)
 class LoadedModel:
-    """A model the tests pulled and loaded, and the GPU memory loading it took."""
+    """A declared model the tests loaded, and the GPU memory loading it took."""
 
     entry: dict
     gpu_gb_gained: float | None
@@ -114,11 +129,16 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "--backend", help="the llama.cpp backend the install runs, such as vulkan"
     )
     parser.addoption(
-        "--model", default="Qwen3-0.6B-GGUF", help="a model in Lemonade's registry"
+        "--model", default="Qwen3-0.6B", help="a model the install declares"
     )
     parser.addoption(
         "--gateway",
         help="the gateway's URL, such as https://localhost:13308, to test it too",
+    )
+    parser.addoption(
+        "--upgrades",
+        action="store_true",
+        help="upgrade the install and roll it back, to test its download Job",
     )
 
 
@@ -147,11 +167,6 @@ def loaded_model(pytestconfig: pytest.Config, lemonade: Lemonade) -> LoadedModel
     status, body, _ = lemonade.call("unload", {})
     assert status == 200, body
     before = lemonade.gpu_gb_used()
-    # Without do_not_upgrade, a pull can move a declared model past its pins.
-    status, body, _ = lemonade.call(
-        "pull", {"model_name": name, "do_not_upgrade": True}, timeout=1800
-    )
-    assert status == 200 and body.get("status") == "success", body
     status, body, _ = lemonade.call("load", {"model_name": name}, timeout=1800)
     assert status == 200, body
     after = lemonade.gpu_gb_used()

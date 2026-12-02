@@ -1,9 +1,4 @@
-{{- $devices := dict }}
-{{- range $name, $count := .Values.devices }}
-{{- if $count }}
-{{- $_ := set $devices $name $count }}
-{{- end }}
-{{- end }}
+{{- $devices := include "lemon8s.devices" . | fromJson }}
 {{- $limits := mergeOverwrite (deepCopy ((.Values.resources).limits | default dict)) $devices }}
 {{- $requests := deepCopy ((.Values.resources).requests | default dict) }}
 {{- /* With the gateway, a memory request keeps Lemonade from being the first pod a node short of
@@ -18,7 +13,13 @@ metadata:
   labels:
     {{- include "lemon8s.labels" . | nindent 4 }}
 spec:
+  {{- /* With models, Helm leaves the count to the Jobs that stop and start Lemonade around a download, and a first install
+  starts it after its download. Without models, no Job starts it again, even after a failed download, so Helm does. */}}
+  {{- if not .Values.models }}
   replicas: 1
+  {{- else if .Release.IsInstall }}
+  replicas: 0
+  {{- end }}
   strategy:
     type: Recreate
   selector:
@@ -34,103 +35,53 @@ spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
       securityContext:
-        runAsNonRoot: true
-        runAsUser: 10001
-        runAsGroup: 10001
-        fsGroup: 10001
-        fsGroupChangePolicy: OnRootMismatch
-        {{- if $devices }}
-        {{- with required "Set deviceGroups to the host groups that may open the devices, such as --set \"deviceGroups={$(getent group render | cut -d: -f3)}\", or --set-json 'deviceGroups=[]' if they need none" .Values.deviceGroups }}
-        supplementalGroups:
-          {{- toYaml . | nindent 10 }}
+        {{- include "lemon8s.podSecurityContext" . | nindent 8 }}
+        {{- with include "lemon8s.deviceGroups" . }}
+        {{- . | nindent 8 }}
         {{- end }}
-        {{- end }}
-        seccompProfile:
-          type: RuntimeDefault
       {{- if and .Values.gateway.image .Values.priority }}
       priorityClassName: {{ include "lemon8s.priorityClass" . }}
       {{- end }}
-      {{- with .Values.nodeSelector }}
-      nodeSelector:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.tolerations }}
-      tolerations:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- $affinity := deepCopy (.Values.affinity | default dict) }}
-      {{- with .Values.node }}
-      {{- /* By the Node's name, not a label: each of the affinity's own terms must also hold. */}}
-      {{- $pin := dict "key" "metadata.name" "operator" "In" "values" (list .) }}
-      {{- $nodeAffinity := $affinity.nodeAffinity | default dict }}
-      {{- $required := $nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution | default dict }}
-      {{- $terms := list }}
-      {{- range $required.nodeSelectorTerms | default (list dict) }}
-      {{- $terms = append $terms (set (deepCopy .) "matchFields" (append (.matchFields | default list) $pin)) }}
-      {{- end }}
-      {{- $_ := set $required "nodeSelectorTerms" $terms }}
-      {{- $_ := set $nodeAffinity "requiredDuringSchedulingIgnoredDuringExecution" $required }}
-      {{- $_ := set $affinity "nodeAffinity" $nodeAffinity }}
-      {{- end }}
-      {{- with $affinity }}
-      affinity:
-        {{- toYaml . | nindent 8 }}
+      {{- with include "lemon8s.placement" . }}
+      {{- . | nindent 6 }}
       {{- end }}
       {{- if .Values.models }}
       initContainers:
-        - name: models
+        - name: download
           image: {{ .Values.image }}
           command:
             - sh
             - -c
             - |
               set -eu
+              trap 'exit 0' TERM
+              echo "lemon8s: waiting for revision {{ .Release.Revision }}'s download; kubectl -n {{ .Release.Namespace }} logs job/{{ .Release.Name }}-download shows it"
+              until [ "$(cat /var/lib/lemonade/lemon8s-download 2>/dev/null)" = {{ .Release.Revision }} ]; do sleep 2; done
+              {{- include "lemon8s.offline" . | nindent 14 }}
               lemond --host 127.0.0.1 --port 13305 --no-broadcast &
               curl -sf --retry 60 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:13305/live ||
                 { echo "lemon8s: Lemonade didn't start"; exit 1; }
-              for model in /etc/lemonade/model-*.json; do
-                lemonade import "$model" || {
-                  echo "lemon8s: $(sed -n 's/.*"model_name": "\(.*\)".*/\1/p' "$model") didn't import, for the reason Lemonade gives above. Check its entry in models (see Declare models in the playbook)."
-                  exit 1
-                }
-              done
-              while read -r id role pins; do
-                listed=$(curl -sf -H "Authorization: Bearer $LEMONADE_API_KEY" "http://127.0.0.1:13305/v1/models/$id/files?include_paths=true" |
-                  grep -o "\"exists\":true,\"name\":\"[^\"]*\",\"path\":\"[^\"]*\",\"role\":\"$role\"" | sed 's/.*"path":"\([^"]*\)".*/\1/')
-                root=$(printf '%s\n' "$listed" | sed -n '1s|^\(.*/snapshots/[^/]*\)/.*|\1|p')
-                found=$(printf '%s\n' "$listed" | sed "s|^$root/||" | sort)
-                pinned=$(sed 's/^[0-9a-f]*  //' "/etc/lemonade/$pins" | sort)
-                [ -n "$root" ] && [ "$found" = "$pinned" ] || {
-                  echo "lemon8s: $id's $role files are" $found "but its pins list" $pinned
-                  exit 1
-                }
-                cd "$root"
-                sha256sum --strict --quiet -c "/etc/lemonade/$pins" || {
-                  echo "lemon8s: $id differs from its pins. Check them; to download it again, remove it from models, upgrade, run kubectl -n {{ .Release.Namespace }} exec deploy/{{ .Release.Name }} -- lemonade delete $id, and add it back."
-                  exit 1
-                }
-              done < /etc/lemonade/models.txt
-              for engine in /etc/lemonade/engine-*.json; do
-                [ -e "$engine" ] || continue
-                lemonade import "$engine" || {
-                  echo "lemon8s: engine $(sed -n 's/.*"model_name": "user\.\(.*\)".*/\1/p' "$engine") didn't import, for the reason Lemonade gives above. Check its entry in engines, and its model's in models."
-                  exit 1
-                }
-              done
+              {{- include "lemon8s.checkPins" . | nindent 14 }}
           env:
-            {{- include "lemon8s.env" . | nindent 12 }}
+            - name: HOME
+              value: /var/lib/lemonade
+            - name: LEMONADE_DEFAULTS_PATH
+              value: /etc/lemonade/defaults.json
           securityContext:
             {{- include "lemon8s.containerSecurityContext" . | nindent 12 }}
-          {{- with .Values.resources }}
-          resources:
-            {{- toYaml . | nindent 12 }}
-          {{- end }}
           volumeMounts:
-            {{- include "lemon8s.volumeMounts" . | nindent 12 }}
+            {{- include "lemon8s.servingVolumeMounts" . | nindent 12 }}
       {{- end }}
       containers:
         - name: lemonade
           image: {{ .Values.image }}
+          command:
+            - sh
+            - -c
+            - |
+              set -eu
+              {{- include "lemon8s.offline" . | nindent 14 }}
+              exec lemond --host 0.0.0.0
           env:
             {{- include "lemon8s.env" . | nindent 12 }}
             - name: LEMONADE_ADMIN_API_KEY
@@ -164,7 +115,7 @@ spec:
             {{- end }}
           {{- end }}
           volumeMounts:
-            {{- include "lemon8s.volumeMounts" . | nindent 12 }}
+            {{- include "lemon8s.servingVolumeMounts" . | nindent 12 }}
       volumes:
         - name: data
           persistentVolumeClaim:

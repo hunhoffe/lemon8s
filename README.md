@@ -33,28 +33,38 @@ The chart supports Kubernetes 1.35 to 1.37, and should run on any distribution w
      --namespace kube-system --set dp.image.tag=1.31.0.9@sha256:26212c665aab415019cfca7a7f1a5c495a306c1e1e03c88f67dfcfda8e81b6e5
    ```
 
-2. Install lemon8s, letting its pod open the GPU through the host's render group, and wait for it:
+2. Declare a model, pinned by its SHA-256, then install lemon8s, letting its pod open the GPU through the host's render group, and wait for it. Lemonade runs offline: a Job downloads the model and the llama.cpp build that runs it, Helm waits for it, and then Lemonade starts.
 
    ```bash
    git clone https://github.com/lemonade-sdk/lemon8s && cd lemon8s
+   cat > models.yaml <<'MODELS'
+   models:
+     - name: Qwen3-4B-Instruct-2507
+       recipe: llamacpp
+       checkpoints:
+         main:
+           checkpoint: unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M
+           files:
+             Qwen3-4B-Instruct-2507-Q4_K_M.gguf: "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597"
+   MODELS
    kubectl create namespace lemonade
    kubectl label namespace lemonade pod-security.kubernetes.io/enforce=restricted
-   helm install lemonade deploy/chart/lemon8s --namespace lemonade \
+   helm install lemonade deploy/chart/lemon8s --namespace lemonade -f models.yaml --timeout 30m \
      --set "deviceGroups={$(getent group render | cut -d: -f3)}"
    kubectl -n lemonade rollout status deploy/lemonade --timeout=15m
    ```
 
-   If it doesn't become ready, `kubectl -n lemonade describe pod` says why, and `kubectl -n lemonade logs deploy/lemonade` shows Lemonade's log.
+   `kubectl -n lemonade logs -f job/lemonade-download` shows the download's progress. If Lemonade doesn't become ready, `kubectl -n lemonade describe pod` says why, and `kubectl -n lemonade logs deploy/lemonade` shows Lemonade's log.
 
 3. Load a model and connect an app:
 
    ```bash
-   kubectl -n lemonade exec deploy/lemonade -- lemonade load Qwen3-4B-Instruct-2507-GGUF
+   kubectl -n lemonade exec deploy/lemonade -- lemonade load Qwen3-4B-Instruct-2507
    kubectl -n lemonade port-forward svc/lemonade 13308 >/dev/null &
    export OPENAI_BASE_URL=http://localhost:13308/v1
    export OPENAI_API_KEY=$(kubectl -n lemonade get secret lemonade-api-key -o jsonpath='{.data.api-key}' | base64 -d)
    curl "$OPENAI_BASE_URL/chat/completions" -H "Authorization: Bearer $OPENAI_API_KEY" -H "Content-Type: application/json" \
-     -d '{"model": "Qwen3-4B-Instruct-2507-GGUF", "messages": [{"role": "user", "content": "Hello"}]}'
+     -d '{"model": "Qwen3-4B-Instruct-2507", "messages": [{"role": "user", "content": "Hello"}]}'
    ```
 
    The OpenAI SDKs read these variables, and other apps take the same URL, key, and model name in their settings.

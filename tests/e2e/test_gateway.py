@@ -5,13 +5,12 @@ import email.message
 import json
 import os
 import pathlib
-import subprocess
 import time
 import urllib.request
 
 import fastjsonschema
 import pytest
-from conftest import Lemonade
+from conftest import Lemonade, kubectl
 
 # The label header's schema, as the chart ships it.
 validate_label = fastjsonschema.compile(
@@ -78,20 +77,6 @@ def keys() -> dict[str, str]:
     if missing:
         raise pytest.UsageError(f"set KEY_{', KEY_'.join(missing)}")
     return {n.lower(): os.environ[f"KEY_{n}"] for n in names}
-
-
-def kubectl(*args: str) -> str:
-    """Runs kubectl in the install's namespace.
-
-    Args:
-        args: The command's arguments, after the namespace.
-
-    Returns:
-        Its standard output.
-    """
-    return subprocess.run(
-        ["kubectl", "-n", "lemonade", *args], check=True, capture_output=True, text=True
-    ).stdout
 
 
 def gateway_setting(name: str) -> str:

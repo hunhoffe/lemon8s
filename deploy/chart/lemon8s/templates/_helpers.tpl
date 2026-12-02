@@ -22,6 +22,125 @@ capabilities:
     - ALL
 {{- end }}
 
+{{- define "lemon8s.podSecurityContext" -}}
+runAsNonRoot: true
+runAsUser: 10001
+runAsGroup: 10001
+fsGroup: 10001
+fsGroupChangePolicy: OnRootMismatch
+seccompProfile:
+  type: RuntimeDefault
+{{- end }}
+
+{{- /* The devices with a count, as JSON, which Lemonade's pod and the download Job's both request. */}}
+{{- define "lemon8s.devices" -}}
+{{- $devices := dict }}
+{{- range $name, $count := .Values.devices }}
+{{- if $count }}
+{{- $_ := set $devices $name $count }}
+{{- end }}
+{{- end }}
+{{- toJson $devices }}
+{{- end }}
+
+{{- define "lemon8s.deviceGroups" -}}
+{{- if include "lemon8s.devices" . | fromJson }}
+{{- with required "Set deviceGroups to the host groups that may open the devices, such as --set \"deviceGroups={$(getent group render | cut -d: -f3)}\", or --set-json 'deviceGroups=[]' if they need none" .Values.deviceGroups }}
+supplementalGroups:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{- /* Where Lemonade's pod runs, and the download Job's pod beside it, on the node that holds the volume. */}}
+{{- define "lemon8s.placement" -}}
+{{- with .Values.nodeSelector }}
+nodeSelector:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with .Values.tolerations }}
+tolerations:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- $affinity := deepCopy (.Values.affinity | default dict) }}
+{{- with .Values.node }}
+{{- /* By the Node's name, not a label: each of the affinity's own terms must also hold. */}}
+{{- $pin := dict "key" "metadata.name" "operator" "In" "values" (list .) }}
+{{- $nodeAffinity := $affinity.nodeAffinity | default dict }}
+{{- $required := $nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution | default dict }}
+{{- $terms := list }}
+{{- range $required.nodeSelectorTerms | default (list dict) }}
+{{- $terms = append $terms (set (deepCopy .) "matchFields" (append (.matchFields | default list) $pin)) }}
+{{- end }}
+{{- $_ := set $required "nodeSelectorTerms" $terms }}
+{{- $_ := set $nodeAffinity "requiredDuringSchedulingIgnoredDuringExecution" $required }}
+{{- $_ := set $affinity "nodeAffinity" $nodeAffinity }}
+{{- end }}
+{{- with $affinity }}
+affinity:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- end }}
+
+{{- define "lemon8s.clusterDNS" -}}
+- to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+  ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+{{- end }}
+
+{{- define "lemon8s.downloadSelectorLabels" -}}
+app.kubernetes.io/name: lemon8s
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/component: download
+{{- end }}
+
+{{- define "lemon8s.scaleSelectorLabels" -}}
+app.kubernetes.io/name: lemon8s
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/component: scale
+{{- end }}
+
+{{- /* Egress to the API server: its addresses and ports from values, or else from the default
+namespace's kubernetes EndpointSlice. */}}
+{{- define "lemon8s.apiServerEgress" -}}
+{{- $cidrs := .Values.gateway.apiServer.cidrs | default list }}
+{{- $ports := .Values.gateway.apiServer.ports | default list }}
+{{- if not (and $cidrs $ports) }}
+{{- with lookup "discovery.k8s.io/v1" "EndpointSlice" "default" "kubernetes" }}
+{{- range .endpoints | default list }}
+{{- range .addresses }}
+{{- $cidrs = append $cidrs (printf "%s/%s" . (ternary "128" "32" (contains ":" .))) }}
+{{- end }}
+{{- end }}
+{{- range .ports | default list }}
+{{- $ports = append $ports .port }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if not (and $cidrs $ports) }}
+{{- fail "set gateway.apiServer.cidrs and gateway.apiServer.ports: Helm can't read the API server's address from the default namespace's kubernetes EndpointSlice here, as with helm template; kubectl get endpointslice -n default kubernetes shows it" }}
+{{- end }}
+- to:
+    {{- range $cidrs | uniq }}
+    - ipBlock:
+        cidr: {{ . }}
+    {{- end }}
+  ports:
+    {{- range $ports | uniq }}
+    - port: {{ . }}
+      protocol: TCP
+    {{- end }}
+{{- end }}
+
 {{- define "lemon8s.env" -}}
 - name: HOME
   value: /var/lib/lemonade
@@ -44,6 +163,25 @@ capabilities:
   mountPath: /run/lemonade
 - name: tmp
   mountPath: /tmp
+{{- end }}
+
+{{- /* Lemonade's pod reads the engine builds, the model files, and the models the download Job recorded,
+which only the Job writes, so an engine it runs can't change what the next Job runs or deletes, or
+what the next start loads. */}}
+{{- define "lemon8s.servingVolumeMounts" -}}
+{{ include "lemon8s.volumeMounts" . }}
+- name: data
+  mountPath: /var/lib/lemonade/.cache/lemonade/bin
+  subPath: .cache/lemonade/bin
+  readOnly: true
+- name: data
+  mountPath: /var/lib/lemonade/.cache/huggingface/hub
+  subPath: .cache/huggingface/hub
+  readOnly: true
+- name: data
+  mountPath: /var/lib/lemonade/lemon8s
+  subPath: lemon8s
+  readOnly: true
 {{- end }}
 
 {{- define "lemon8s.gatewaySelectorLabels" -}}
@@ -134,4 +272,134 @@ makes a new engine, and data of one label never reaches an engine that held anot
 {{/* A PriorityClass's value is immutable, so its name carries the value. */}}
 {{- define "lemon8s.priorityClass" -}}
 {{- printf "%s-%d" (include "lemon8s.clusterName" .) (int .Values.priority) }}
+{{- end }}
+
+{{- /* Lemonade's settings, and the files the download Job reads, as JSON: each model and engine
+in Lemonade's JSON, and each role's pins, for sha256sum -c. */}}
+{{- define "lemon8s.files" -}}
+{{- if hasKey (.Values.settings | default dict) "port" }}
+{{- fail "settings.port would move Lemonade off the port the pod serves; set service.port instead" }}
+{{- end }}
+{{- if hasKey (.Values.settings | default dict) "offline" }}
+{{- fail "settings.offline is the chart's: Lemonade always runs offline, and only the download Job reaches the internet" }}
+{{- end }}
+{{- $defaults := mergeOverwrite (deepCopy (.Values.settings | default dict)) (dict "llamacpp" (dict "backend" .Values.backend)) }}
+{{- if and .Values.engines (not (hasKey (.Values.settings | default dict) "max_loaded_models")) }}
+{{- $_ := set $defaults "max_loaded_models" (len .Values.engines) }}
+{{- end }}
+{{- $names := dict }}
+{{- $models := dict }}
+{{- range .Values.models }}
+{{- if hasKey $names .name }}
+{{- fail (printf "models lists %s twice" .name) }}
+{{- end }}
+{{- $_ := set $names .name true }}
+{{- $_ := set $models .name . }}
+{{- end }}
+{{- $engines := dict }}
+{{- range .Values.engines }}
+{{- if hasKey $engines .name }}
+{{- fail (printf "engines lists %s twice" .name) }}
+{{- end }}
+{{- $_ := set $engines .name true }}
+{{- if not (hasKey $models .model) }}
+{{- fail (printf "engine %s serves %s, which models doesn't list" .name .model) }}
+{{- end }}
+{{- end }}
+{{- $files := dict "defaults.json" (printf "%s\n" (mergeOverwrite (deepCopy $defaults) (dict "offline" true) | toPrettyJson)) }}
+{{- if .Values.models }}
+{{- $_ := set $files "download.json" (printf "%s\n" (mergeOverwrite (deepCopy $defaults) (dict "offline" false) | toPrettyJson)) }}
+{{- end }}
+{{- $pinned := list }}
+{{- range $i, $model := .Values.models }}
+{{- $checkpoints := dict }}
+{{- range $role, $checkpoint := $model.checkpoints }}
+{{- $_ := set $checkpoints $role $checkpoint.checkpoint }}
+{{- end }}
+{{- $options := mergeOverwrite (deepCopy ($model.recipeOptions | default dict)) (dict "auto_update" false) }}
+{{- $definition := dict "model_name" (printf "user.%s" $model.name) "recipe" $model.recipe "checkpoints" $checkpoints "recipe_options" $options }}
+{{- with $model.source }}
+{{- $_ := set $definition "source" . }}
+{{- end }}
+{{- with $model.labels }}
+{{- $_ := set $definition "labels" . }}
+{{- end }}
+{{- $_ := set $files (printf "model-%d.json" $i) (printf "%s\n" ($definition | toPrettyJson)) }}
+{{- range $role, $checkpoint := $model.checkpoints }}
+{{- with $checkpoint.files }}
+{{- $pins := list }}
+{{- range $path, $sha256 := . }}
+{{- $pins = append $pins (printf "%s  %s\n" $sha256 $path) }}
+{{- end }}
+{{- $_ := set $files (printf "model-%d-%s.sha256" $i $role) (join "" $pins) }}
+{{- $pinned = append $pinned (printf "user.%s %s model-%d-%s.sha256\n" $model.name $role $i $role) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- range $i, $engine := .Values.engines }}
+{{- $model := index $models $engine.model }}
+{{- $checkpoints := dict }}
+{{- range $role, $checkpoint := $model.checkpoints }}
+{{- $_ := set $checkpoints $role $checkpoint.checkpoint }}
+{{- end }}
+{{- $options := mergeOverwrite (deepCopy ($model.recipeOptions | default dict)) (dict "auto_update" false "ctx_size" $engine.ctxSize) }}
+{{- /* The recipes that run llama-server, by the option that takes its arguments. */}}
+{{- $argsOption := get (dict "llamacpp" "llamacpp_args" "llamacpp-hrx" "hrx_args") $model.recipe }}
+{{- if $argsOption }}
+{{- $args := get ($model.recipeOptions | default dict) $argsOption | default "" }}
+{{- if regexMatch "(^|\\s)[\"']?(--parallel|-np)[\"']?(\\s|=|$)" $args }}
+{{- fail (printf "model %s sets llama-server's slots; set engineParallel instead" $model.name) }}
+{{- end }}
+{{- if regexMatch "(^|\\s)[\"']?(--cache-ram|-cram|--cache-idle-slots)[\"']?(\\s|=|$)" $args }}
+{{- fail (printf "model %s sets llama-server's host-memory prompt cache, which engines run without (llama.cpp issue 27148)" $model.name) }}
+{{- end }}
+{{- /* As many slots as the gateway sends at once, each with the engine's whole context. */}}
+{{- $slots := printf "--parallel %d" (int $.Values.engineParallel) }}
+{{- /* No host-memory prompt cache, which can restore one conversation into another (llama.cpp issue 27148). */}}
+{{- $cache := "--cache-ram 0 --no-cache-idle-slots" }}
+{{- $_ := set $options "ctx_size" (mul $engine.ctxSize $.Values.engineParallel) }}
+{{- $_ := set $options $argsOption (join " " (compact (list $args $cache $slots))) }}
+{{- end }}
+{{- $definition := dict "model_name" (printf "user.%s" (include "lemon8s.deploymentObject" (list $ $engine))) "recipe" $model.recipe "checkpoints" $checkpoints "recipe_options" $options }}
+{{- with $model.source }}
+{{- $_ := set $definition "source" . }}
+{{- end }}
+{{- with $model.labels }}
+{{- $_ := set $definition "labels" . }}
+{{- end }}
+{{- $_ := set $files (printf "engine-%d.json" $i) (printf "%s\n" ($definition | toPrettyJson)) }}
+{{- end }}
+{{- if .Values.models }}
+{{- $_ := set $files "models.txt" (join "" $pinned) }}
+{{- end }}
+{{- toJson $files }}
+{{- end }}
+
+{{- /* Lemonade's saved settings override its defaults, so a saved offline is dropped before Lemonade
+starts, leaving each process the one its defaults file sets. A file that isn't a JSON object stays
+for Lemonade, which sets it aside and starts from its defaults. */}}
+{{- define "lemon8s.offline" -}}
+config=$HOME/.config/lemonade/config.json
+[ ! -e "$config" ] || perl -MJSON::PP -0777 -i -pe '$c = eval { decode_json($_) }; if (ref $c eq "HASH") { delete $c->{offline}; $_ = JSON::PP->new->pretty->canonical->encode($c) }' "$config"
+{{- end }}
+
+{{- /* Checks each llama.cpp role's files, as the Lemonade on 127.0.0.1:13305 resolves them, against
+its pins: in the download Job, and in Lemonade's pod before Lemonade starts. */}}
+{{- define "lemon8s.checkPins" -}}
+while read -r id role pins; do
+  listed=$(curl -sf "http://127.0.0.1:13305/v1/models/$id/files?include_paths=true" |
+    grep -o "\"exists\":true,\"name\":\"[^\"]*\",\"path\":\"[^\"]*\",\"role\":\"$role\"" | sed 's/.*"path":"\([^"]*\)".*/\1/')
+  root=$(printf '%s\n' "$listed" | sed -n '1s|^\(.*/snapshots/[^/]*\)/.*|\1|p')
+  found=$(printf '%s\n' "$listed" | sed "s|^$root/||" | sort)
+  pinned=$(sed 's/^[0-9a-f]*  //' "/etc/lemonade/$pins" | sort)
+  [ -n "$root" ] && [ "$found" = "$pinned" ] || {
+    echo "lemon8s: $id's $role files are" $found "but its pins list" $pinned
+    exit 2
+  }
+  cd "$root"
+  sha256sum --strict --quiet -c "/etc/lemonade/$pins" || {
+    echo "lemon8s: $id differs from its pins. Check them; each upgrade downloads a file that differs from its pin again."
+    exit 2
+  }
+done < /etc/lemonade/models.txt
 {{- end }}

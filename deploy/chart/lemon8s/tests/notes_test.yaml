@@ -26,3 +26,26 @@ tests:
     asserts:
       - matchRegexRaw:
           pattern: "get secret team-keys -o "
+
+  - it: asks for models when none are declared
+    asserts:
+      - matchRegexRaw:
+          pattern: "Declare some as the playbook's \"Declare models\" section shows"
+      - matchRegexRaw:
+          pattern: "lemonade load <a model in models>\n"
+
+  - it: loads the first declared model
+    set:
+      models:
+        - name: Qwen3-0.6B
+          recipe: llamacpp
+          checkpoints:
+            main:
+              checkpoint: unsloth/Qwen3-0.6B-GGUF:Q4_0
+              files:
+                Qwen3-0.6B-Q4_0.gguf: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    asserts:
+      - matchRegexRaw:
+          pattern: "lemonade load Qwen3-0.6B\n"
+      - notMatchRegexRaw:
+          pattern: "Declare some"

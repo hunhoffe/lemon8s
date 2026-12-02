@@ -3,7 +3,7 @@ description: Install lemon8s with no devices and Lemonade's CPU backend, then ru
 
 inputs:
   upgrade-from:
-    description: Install this chart first, download a model, then upgrade to this commit's chart as the playbook does.
+    description: Install this chart first with the test model, then upgrade to this commit's chart as the playbook does.
     default: ""
   flavor:
     description: The cluster cluster.sh started, for loading the gateway's image into it.
@@ -52,7 +52,7 @@ runs:
           fi
         } > "$RUNNER_TEMP/gateway.yaml"
 
-    - name: Install lemon8s on the CPU, with the test model and the gateway unless the base chart comes first
+    - name: Install lemon8s on the CPU with the test model, and the gateway unless the base chart comes first
       shell: bash
       env:
         CHART: ${{ inputs.upgrade-from || 'deploy/chart/lemon8s' }}
@@ -63,8 +63,7 @@ runs:
         kubectl create namespace lemonade
         kubectl label namespace lemonade pod-security.kubernetes.io/enforce=restricted
         values=(-f tests/e2e/models.yaml)
-        [ "$GATEWAY" != true ] || values+=(-f tests/e2e/gateway.yaml -f "$RUNNER_TEMP/gateway.yaml")
-        [ -z "$UPGRADE_FROM" ] || values=()
+        [ -n "$UPGRADE_FROM" ] || [ "$GATEWAY" != true ] || values+=(-f tests/e2e/gateway.yaml -f "$RUNNER_TEMP/gateway.yaml")
         # A fixed context keeps memory use the same everywhere: Lemonade's auto-tune reads /proc/meminfo, which ignores a container's memory limit.
         values=(--set devices=null --set backend=cpu --set settings.ctx_size=8192 "${values[@]}")
         if [ "$INSTALL_AS" = namespace-admin ]; then
@@ -87,14 +86,13 @@ runs:
         kubectl -n lemonade rollout status deploy/lemonade --timeout=15m
         [ -n "$UPGRADE_FROM" ] || [ "$GATEWAY" != true ] || kubectl -n lemonade rollout status deploy/lemonade-gateway --timeout=5m
 
-    - name: Download a model, then upgrade to this commit's chart with the playbook's CPU-only command and the test model declared, which keeps the model and the keys
+    - name: Upgrade to this commit's chart with the playbook's CPU-only command and the test model declared, which keeps the base chart's download and the keys
       if: inputs.upgrade-from
       shell: bash
       env:
         BASE_CHART: ${{ inputs.upgrade-from }}
       run: |
         helm lint --strict deploy/chart/lemon8s -f "$BASE_CHART/tests/all-values.yaml"
-        kubectl -n lemonade exec deploy/lemonade -- lemonade pull "$MODEL"
         kubectl -n lemonade exec deploy/lemonade -- lemonade list --downloaded | grep -w "$MODEL"
         kubectl -n lemonade get secret lemonade-api-key -o jsonpath='{.data}' | sha256sum > "$RUNNER_TEMP/keys.sha256"
         # Helm installs crds/ only on a first install, so an upgrade applies them as the playbook says.
@@ -119,6 +117,7 @@ runs:
         kubectl apply --server-side -f "$RUNNER_TEMP/podmonitors.yaml"
         kubectl wait --for=condition=Established crd/podmonitors.monitoring.coreos.com --timeout=1m
         helm -n lemonade upgrade lemonade deploy/chart/lemon8s --reset-then-reuse-values --set metrics.podMonitor.enabled=true --set metrics.podMonitor.labels.release=kube-prometheus-stack
+        kubectl -n lemonade rollout status deploy/lemonade --timeout=15m
 
     - name: No other pod reaches Lemonade, unless its NetworkPolicy is removed or the playbook's metrics NetworkPolicy admits it
       shell: bash
@@ -147,6 +146,9 @@ runs:
         echo "The other pod, without the NetworkPolicy: $result"
         grep -qx reached <<< "$result"
         helm -n lemonade upgrade lemonade deploy/chart/lemon8s --reset-then-reuse-values
+        # With models, every upgrade stops Lemonade for the download and starts a new pod.
+        kubectl -n lemonade rollout status deploy/lemonade --timeout=15m
+        ip=$(kubectl -n lemonade get pod -l app.kubernetes.io/component=lemonade -o jsonpath='{.items[0].status.podIP}')
         for _ in $(seq 10); do
           result=$(reach other)
           grep -qx blocked <<< "$result" && break
@@ -255,19 +257,6 @@ runs:
         kubectl -n lemonade get modeldeployments
         python -m pytest tests/e2e/test_gateway.py --backend cpu --model Qwen3-0.6B --gateway "$url"
 
-    - name: A wrong pin stops Lemonade from starting, with sha256sum's FAILED line, until a rollback
+    - name: The download Job, which takes turns with Lemonade; a wrong pin fails the upgrade, and an added model downloads before Lemonade serves it
       shell: bash
-      run: |
-        zeros=$(printf '%064d' 0)
-        helm -n lemonade upgrade lemonade deploy/chart/lemon8s --reset-then-reuse-values -f tests/e2e/models.yaml \
-          --set "models[0].checkpoints.main.files.Qwen3-0\.6B-Q4_0\.gguf=$zeros"
-        for _ in $(seq 60); do
-          log=$(kubectl -n lemonade logs -l app.kubernetes.io/component=lemonade -c models --tail=-1 2>/dev/null || true)
-          grep -aqF 'Qwen3-0.6B-Q4_0.gguf: FAILED' <<< "$log" && break
-          sleep 5
-        done
-        echo "$log" | grep -aF -e ': FAILED' -e 'lemon8s:'
-        grep -aqF 'lemon8s: user.Qwen3-0.6B differs from its pins' <<< "$log"
-        [ "$(kubectl -n lemonade get deploy lemonade -o jsonpath='{.status.availableReplicas}')" = "" ]
-        helm -n lemonade rollback lemonade
-        kubectl -n lemonade rollout status deploy/lemonade --timeout=15m
+      run: python -m pytest tests/e2e/test_download.py --upgrades

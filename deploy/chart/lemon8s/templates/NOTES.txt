@@ -24,11 +24,15 @@ lemon8s-ca.pem is a CA that may vouch only for the gateway's names and addresses
 change, cert-manager makes a new CA, and apps must trust it again.
 {{- end }}
 {{- else }}
-Wait for Lemonade to start and load a model, then connect your apps through a port-forward,
-with the API key and the model's name:
+Lemonade runs offline: it serves the models in models, which a Job downloads before it starts.
+{{- if not .Values.models }}
+Declare some as the playbook's "Declare models" section shows, then upgrade.
+{{- end }}
+Wait for Lemonade, load a model, then connect your apps through a port-forward, with the API key
+and the model's name:
 
   kubectl -n {{ .Release.Namespace }} rollout status deploy/{{ .Release.Name }}
-  kubectl -n {{ .Release.Namespace }} exec deploy/{{ .Release.Name }} -- lemonade load Qwen3-4B-Instruct-2507-GGUF
+  kubectl -n {{ .Release.Namespace }} exec deploy/{{ .Release.Name }} -- lemonade load {{ with .Values.models }}{{ (first .).name }}{{ else }}<a model in models>{{ end }}
   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ .Release.Name }} {{ .Values.service.port }} >/dev/null &
   export OPENAI_BASE_URL=http://localhost:{{ .Values.service.port }}/v1
   export OPENAI_API_KEY=$(kubectl -n {{ .Release.Namespace }} get secret {{ .Values.apiKey.existingSecret | default (printf "%s-api-key" .Release.Name) }} -o jsonpath='{.data.api-key}' | base64 -d)

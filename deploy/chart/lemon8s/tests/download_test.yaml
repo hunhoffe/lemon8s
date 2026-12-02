@@ -1,0 +1,530 @@
+suite: the download Job, which takes turns with Lemonade, and Lemonade offline
+templates:
+  - download.yaml
+  - scale.yaml
+  - deployment.yaml
+  - configmap.yaml
+  - networkpolicy.yaml
+release:
+  name: lemonade
+  namespace: lemonade
+set:
+  devices: null
+  gateway.apiServer.cidrs: [192.0.2.1/32]
+  gateway.apiServer.ports: [6443]
+  models:
+    - name: Qwen3-0.6B
+      recipe: llamacpp
+      checkpoints:
+        main:
+          checkpoint: unsloth/Qwen3-0.6B-GGUF:Q4_0
+          files:
+            Qwen3-0.6B-Q4_0.gguf: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+tests:
+  - it: downloads after an install and before an upgrade or rollback, with Lemonade's image and its own settings
+    template: download.yaml
+    documentIndex: 2
+    release:
+      revision: 3
+    set:
+      image: example.com/lemonade-server:test
+    asserts:
+      - isKind:
+          of: Job
+      - equal:
+          path: metadata.name
+          value: lemonade-download
+      - equal:
+          path: metadata.annotations
+          value:
+            helm.sh/hook: post-install,pre-upgrade,pre-rollback
+            helm.sh/hook-weight: "0"
+            helm.sh/hook-delete-policy: before-hook-creation
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: example.com/lemonade-server:test
+      - equal:
+          path: spec.template.spec.containers[0].env
+          value:
+            - name: HOME
+              value: /var/lib/lemonade
+            - name: LEMONADE_DEFAULTS_PATH
+              value: /etc/lemonade/download.json
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'echo 3 > /var/lib/lemonade/lemon8s-download\n$'
+      - equal:
+          path: spec.template.spec.volumes[0].persistentVolumeClaim.claimName
+          value: lemonade-models
+      - equal:
+          path: spec.template.spec.volumes[1].configMap.name
+          value: lemonade-download
+
+  - it: fails at once on a pin that doesn't match, and tries other failures twice more
+    template: download.yaml
+    documentIndex: 2
+    asserts:
+      - equal:
+          path: spec.podFailurePolicy.rules
+          value:
+            - action: FailJob
+              onExitCodes:
+                containerName: download
+                operator: In
+                values: [2]
+      - equal:
+          path: spec.backoffLimit
+          value: 2
+      - equal:
+          path: spec.template.spec.restartPolicy
+          value: Never
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: '\n *sha256sum --strict --quiet -c "/etc/lemonade/\$pins" \|\| \{\n *echo "lemon8s: \$id differs from its pins\. [^\n]*"\n *exit 2\n *\}\ndone < /etc/lemonade/models\.txt\nfor engine in '
+
+  - it: installs the engine build each declared recipe needs, once
+    template: download.yaml
+    documentIndex: 2
+    set:
+      models:
+        - name: Qwen3-0.6B
+          recipe: llamacpp
+          checkpoints:
+            main:
+              checkpoint: unsloth/Qwen3-0.6B-GGUF:Q4_0
+              files:
+                Qwen3-0.6B-Q4_0.gguf: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        - name: Qwen3-0.6B-vLLM
+          recipe: vllm
+          checkpoints:
+            main:
+              checkpoint: Qwen/Qwen3-0.6B
+        - name: Qwen3-0.6B-Q8
+          recipe: llamacpp
+          checkpoints:
+            main:
+              checkpoint: unsloth/Qwen3-0.6B-GGUF:Q8_0
+              files:
+                Qwen3-0.6B-Q8_0.gguf: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: '\n *for build in llamacpp: vllm:; do\n'
+
+  - it: deletes, before its imports, each model and engine it recorded at its last success that values no longer declare
+    template: download.yaml
+    documentIndex: 2
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: '\ndeclared=\$\(cat /etc/lemonade/model-\*\.json /etc/lemonade/engine-\*\.json 2>/dev/null \| sed -n ''s/\.\*"model_name": "\\\(\.\*\\\)"\.\*/\\1/p''\)\n\[ ! -e /var/lib/lemonade/lemon8s/models \] \|\| while read -r id; do\n *printf ''%s\\n'' "\$declared" \| grep -qxF "\$id" \|\| lemonade delete "\$id" \|\|\n.*\ndone < /var/lib/lemonade/lemon8s/models\n'
+
+  - it: deletes each pinned file that differs from its pin before its imports, which download it again
+    template: download.yaml
+    documentIndex: 2
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: '\ndone < /var/lib/lemonade/lemon8s/models\nwhile read -r id role pins; do\n(.*\n){3} *\[ -z "\$root" \] \|\| \(cd "\$root" && sha256sum -c "/etc/lemonade/\$pins" 2>/dev/null \| sed -n ''s/: FAILED\.\*\$//p'' \| while read -r file; do rm -f "\$file"; done\)\ndone < /etc/lemonade/models\.txt\nfor model in /etc/lemonade/model-\*\.json; do\n'
+
+  - it: records the models it declared only once it has downloaded and checked them, just before its revision
+    template: download.yaml
+    documentIndex: 2
+    release:
+      revision: 3
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: '\ndone < /etc/lemonade/models\.txt\n(.*\n)*mkdir -p /var/lib/lemonade/lemon8s\nprintf ''%s\\n'' "\$declared" > /var/lib/lemonade/lemon8s/models\.new\nmv /var/lib/lemonade/lemon8s/models\.new /var/lib/lemonade/lemon8s/models\necho 3 > /var/lib/lemonade/lemon8s-download\n$'
+
+  - it: installs the builds before it imports the models, since importing an flm model runs FastFlowLM's own download
+    template: download.yaml
+    documentIndex: 2
+    set:
+      models:
+        - name: Gemma3-1B-FLM
+          recipe: flm
+          checkpoints:
+            main:
+              checkpoint: gemma3:1b
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: '\n *for build in flm:; do\n(.*\n)* *lemonade backends install "\$recipe:\$backend" \|\| \{\n(.*\n)* *done\n(.*\n)*for model in /etc/lemonade/model-\*\.json; do\n *lemonade import "\$model"'
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'lemonade import "\$model"(.*\n)*.*lemonade backends install'
+
+  - it: also installs the build a model's recipeOptions name, once, and asks Lemonade only for defaults
+    template: download.yaml
+    documentIndex: 2
+    set:
+      backend: vulkan
+      models:
+        - name: Qwen3-0.6B
+          recipe: llamacpp
+          checkpoints:
+            main:
+              checkpoint: unsloth/Qwen3-0.6B-GGUF:Q4_0
+              files:
+                Qwen3-0.6B-Q4_0.gguf: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        - name: Qwen3-0.6B-CPU
+          recipe: llamacpp
+          recipeOptions:
+            llamacpp_backend: cpu
+          checkpoints:
+            main:
+              checkpoint: unsloth/Qwen3-0.6B-GGUF:Q4_0
+              files:
+                Qwen3-0.6B-Q4_0.gguf: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        - name: Qwen3-0.6B-Q8-CPU
+          recipe: llamacpp
+          recipeOptions:
+            llamacpp_backend: cpu
+          checkpoints:
+            main:
+              checkpoint: unsloth/Qwen3-0.6B-GGUF:Q8_0
+              files:
+                Qwen3-0.6B-Q8_0.gguf: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+        - name: Qwen3-0.6B-Auto
+          recipe: llamacpp
+          recipeOptions:
+            llamacpp_backend: auto
+          checkpoints:
+            main:
+              checkpoint: unsloth/Qwen3-0.6B-GGUF:Q4_0
+              files:
+                Qwen3-0.6B-Q4_0.gguf: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        - name: Qwen3-0.6B-vLLM
+          recipe: vllm
+          recipeOptions:
+            vllm_backend: rocm
+          checkpoints:
+            main:
+              checkpoint: Qwen/Qwen3-0.6B
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: '\n *for build in llamacpp: llamacpp:cpu vllm:rocm; do\n *recipe=\$\{build%%:\*\}\n *backend=\$\{build#\*:\}\n *\[ -n "\$backend" \] \|\| backend=\$\(curl -sf http://127\.0\.0\.1:13305/api/v1/system-info \|\n'
+
+  - it: holds Lemonade's devices, with the groups that may open them, while Lemonade is stopped
+    template: download.yaml
+    documentIndex: 2
+    set:
+      devices:
+        amd.com/gpu: 1
+        example.com/npu: 0
+      deviceGroups: [992]
+      resources:
+        requests:
+          memory: 4Gi
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests:
+              memory: 4Gi
+            limits:
+              amd.com/gpu: 1
+      - equal:
+          path: spec.template.spec.securityContext.supplementalGroups
+          value: [992]
+
+  - it: runs unprivileged, with a read-only root filesystem and no service account token
+    template: download.yaml
+    documentIndex: 2
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext.runAsNonRoot
+          value: true
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false
+
+  - it: runs on Lemonade's node, with its node selector, tolerations, and affinity
+    template: download.yaml
+    documentIndex: 2
+    set:
+      node: node-a
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      tolerations:
+        - key: gpu
+          operator: Exists
+    asserts:
+      - equal:
+          path: spec.template.spec.nodeSelector
+          value:
+            kubernetes.io/arch: amd64
+      - equal:
+          path: spec.template.spec.tolerations
+          value:
+            - key: gpu
+              operator: Exists
+      - equal:
+          path: spec.template.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms
+          value:
+            - matchFields:
+                - {key: metadata.name, operator: In, values: [node-a]}
+
+  - it: reads the models from a ConfigMap made with it, since the release's own still holds the old ones before an upgrade
+    template: download.yaml
+    documentIndex: 0
+    asserts:
+      - isKind:
+          of: ConfigMap
+      - equal:
+          path: metadata.annotations["helm.sh/hook-weight"]
+          value: "-5"
+      - equal:
+          path: data["download.json"]
+          value: |
+            {
+              "llamacpp": {
+                "backend": "auto"
+              },
+              "offline": false
+            }
+      - equal:
+          path: data["models.txt"]
+          value: |
+            user.Qwen3-0.6B main model-0-main.sha256
+      - notExists:
+          path: data["defaults.json"]
+
+  - it: reaches only cluster DNS, and HTTPS anywhere
+    template: download.yaml
+    documentIndex: 1
+    asserts:
+      - isKind:
+          of: NetworkPolicy
+      - equal:
+          path: metadata.annotations["helm.sh/hook-weight"]
+          value: "-5"
+      - equal:
+          path: spec.podSelector.matchLabels["app.kubernetes.io/component"]
+          value: download
+      - equal:
+          path: spec.policyTypes
+          value: [Ingress, Egress]
+      - notExists:
+          path: spec.ingress
+      - equal:
+          path: spec.egress[0].to
+          value:
+            - namespaceSelector:
+                matchLabels: {kubernetes.io/metadata.name: kube-system}
+              podSelector:
+                matchLabels: {k8s-app: kube-dns}
+      - equal:
+          path: spec.egress[1]
+          value:
+            to:
+              - ipBlock: {cidr: 0.0.0.0/0}
+              - ipBlock: {cidr: "::/0"}
+            ports:
+              - {port: 443, protocol: TCP}
+
+  - it: stops Lemonade before an upgrade or rollback, and waits for its pod to go
+    template: scale.yaml
+    documentIndex: 4
+    asserts:
+      - isKind:
+          of: Job
+      - equal:
+          path: metadata.name
+          value: lemonade-stop
+      - equal:
+          path: metadata.annotations
+          value:
+            helm.sh/hook: pre-upgrade,pre-rollback
+            helm.sh/hook-weight: "-10"
+            helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: lemonade-scale
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: '"replicas":0'
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: '\n *call -G --data-urlencode "labelSelector=app\.kubernetes\.io/component=lemonade,app\.kubernetes\.io/instance=lemonade,app\.kubernetes\.io/name=lemon8s" \\\n *"https://\$host:\$KUBERNETES_SERVICE_PORT/api/v1/namespaces/lemonade/pods" \|\n *perl -MJSON::PP -0777 -ne ''exit !!@\{decode_json\(\$_\)->\{items\}\}''; do\n'
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: terminatingReplicas
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: '\nhost=\$KUBERNETES_SERVICE_HOST\ncase \$host in \*:\*\) host="\[\$host\]" ;; esac\napi="https://\$host:\$KUBERNETES_SERVICE_PORT/apis/apps/v1/namespaces/lemonade/deployments/lemonade"\n'
+
+  - it: starts Lemonade after an install, upgrade, or rollback, once its download is done
+    template: scale.yaml
+    documentIndex: 5
+    asserts:
+      - equal:
+          path: metadata.name
+          value: lemonade-start
+      - equal:
+          path: metadata.annotations
+          value:
+            helm.sh/hook: post-install,post-upgrade,post-rollback
+            helm.sh/hook-weight: "10"
+            helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: '"replicas":1'
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: /pods
+
+  - it: may only scale Lemonade's own Deployment, read it, and list pods
+    template: scale.yaml
+    documentIndex: 1
+    asserts:
+      - isKind:
+          of: Role
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [apps]
+              resources: [deployments/scale]
+              resourceNames: [lemonade]
+              verbs: [patch]
+            - apiGroups: [apps]
+              resources: [deployments]
+              resourceNames: [lemonade]
+              verbs: [get]
+            - apiGroups: [""]
+              resources: [pods]
+              verbs: [list]
+
+  - it: lets the Jobs that stop and start Lemonade reach only the API server
+    template: scale.yaml
+    documentIndex: 3
+    asserts:
+      - isKind:
+          of: NetworkPolicy
+      - equal:
+          path: spec.policyTypes
+          value: [Ingress, Egress]
+      - equal:
+          path: spec.egress
+          value:
+            - to:
+                - ipBlock: {cidr: 192.0.2.1/32}
+              ports:
+                - {port: 6443, protocol: TCP}
+
+  - it: needs the API server's address where Helm can't read it
+    template: scale.yaml
+    set:
+      gateway.apiServer.cidrs: []
+    asserts:
+      - failedTemplate:
+          errorPattern: "set gateway.apiServer.cidrs and gateway.apiServer.ports"
+
+  - it: makes no download or turn-taking Jobs without models
+    set:
+      models: []
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: download.yaml
+      - hasDocuments:
+          count: 0
+        template: scale.yaml
+
+  - it: creates Lemonade stopped on an install with models, which the Jobs start once the download is done
+    template: deployment.yaml
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 0
+
+  - it: leaves Lemonade's count to the Jobs on an upgrade
+    template: deployment.yaml
+    release:
+      upgrade: true
+    asserts:
+      - notExists:
+          path: spec.replicas
+
+  - it: runs Lemonade without models, on an install or an upgrade, since no Job starts it after a failed download
+    template: deployment.yaml
+    set:
+      models: []
+    release:
+      upgrade: true
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 1
+
+  - it: lets Lemonade reach nothing, with or without models
+    template: networkpolicy.yaml
+    documentIndex: 0
+    set:
+      models: []
+    asserts:
+      - equal:
+          path: spec.policyTypes
+          value: [Ingress, Egress]
+      - notExists:
+          path: spec.egress
+
+  - it: runs Lemonade offline, with the pins its pod checks before it starts
+    template: configmap.yaml
+    asserts:
+      - equal:
+          path: data["defaults.json"]
+          value: |
+            {
+              "llamacpp": {
+                "backend": "auto"
+              },
+              "offline": true
+            }
+      - equal:
+          path: data["models.txt"]
+          value: |
+            user.Qwen3-0.6B main model-0-main.sha256
+      - equal:
+          path: data["model-0-main.sha256"]
+          value: |
+            aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  Qwen3-0.6B-Q4_0.gguf
+      - notExists:
+          path: data["download.json"]
+
+  - it: drops an offline saved in Lemonade's config.json before each Lemonade in its pod starts, so they stay offline
+    template: deployment.yaml
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].command[2]
+          pattern: 'do sleep 2; done\nconfig=\$HOME/\.config/lemonade/config\.json\n\[ ! -e "\$config" \] \|\| perl [^\n]*delete \$c->\{offline\};[^\n]*\nlemond --host 127\.0\.0\.1 '
+      - equal:
+          path: spec.template.spec.containers[0].command
+          value:
+            - sh
+            - -c
+            - |
+              set -eu
+              config=$HOME/.config/lemonade/config.json
+              [ ! -e "$config" ] || perl -MJSON::PP -0777 -i -pe '$c = eval { decode_json($_) }; if (ref $c eq "HASH") { delete $c->{offline}; $_ = JSON::PP->new->pretty->canonical->encode($c) }' "$config"
+              exec lemond --host 0.0.0.0
+
+  - it: sets the settings Lemonade's pod saved aside while the download Job's Lemonade runs, and puts them back at its end
+    template: download.yaml
+    documentIndex: 2
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'rm -f /var/lib/lemonade/lemon8s-download\nconfig=\$HOME/\.config/lemonade/config\.json\n\[ ! -e "\$config" \] \|\| mv "\$config" "\$config\.serving"\ntrap ''\[ ! -e "\$config\.serving" \] \|\| mv "\$config\.serving" "\$config"'' EXIT\ntrap ''exit 1'' TERM INT\nlemond --host 127\.0\.0\.1 '
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'delete \$c->\{offline\}'

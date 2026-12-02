@@ -8,6 +8,7 @@ templates:
   - tls.yaml
   - engines.yaml
   - configmap.yaml
+  - download.yaml
 release:
   name: lemonade
   namespace: lemonade
@@ -354,7 +355,8 @@ tests:
           value: Qwen3-0.6B
 
   - it: registers each engine in Lemonade under its own name, with a slot of its context for each request the gateway sends at once
-    template: configmap.yaml
+    template: download.yaml
+    documentIndex: 0
     asserts:
       - matchRegex:
           path: data["engine-1.json"]
@@ -368,9 +370,11 @@ tests:
       - matchRegex:
           path: data["defaults.json"]
           pattern: '"max_loaded_models": 2'
+        template: configmap.yaml
 
   - it: keeps a model's own arguments for its engines, before the chart's cache and slot settings, which win
-    template: configmap.yaml
+    template: download.yaml
+    documentIndex: 0
     set:
       models:
         - name: Qwen3-0.6B
@@ -390,7 +394,7 @@ tests:
           pattern: '"llamacpp_args": "-fa on"'
 
   - it: refuses a model whose own arguments turn the host-memory prompt cache back on
-    template: configmap.yaml
+    template: download.yaml
     set:
       models:
         - name: Qwen3-0.6B
@@ -406,7 +410,7 @@ tests:
           errorPattern: "model Qwen3-0.6B sets llama-server's host-memory prompt cache, which engines run without"
 
   - it: refuses a model whose own arguments turn the host-memory prompt cache back on with a quoted flag
-    template: configmap.yaml
+    template: download.yaml
     set:
       models:
         - name: Qwen3-0.6B
@@ -422,7 +426,7 @@ tests:
           errorPattern: "model Qwen3-0.6B sets llama-server's host-memory prompt cache, which engines run without"
 
   - it: refuses a model whose own arguments set llama-server's slots with a quoted flag
-    template: configmap.yaml
+    template: download.yaml
     set:
       models:
         - name: Qwen3-0.6B
@@ -438,7 +442,8 @@ tests:
           errorPattern: "model Qwen3-0.6B sets llama-server's slots; set engineParallel instead"
 
   - it: gives an HRX engine the slots, context, and cache settings of a llama.cpp one, in its own arguments
-    template: configmap.yaml
+    template: download.yaml
+    documentIndex: 0
     set:
       models:
         - name: Qwen3-0.6B
@@ -467,7 +472,7 @@ tests:
 
   - it: gives a vLLM engine its own context and no llama.cpp arguments, and its Model no pins
     templates:
-      - configmap.yaml
+      - download.yaml
       - engines.yaml
     set:
       models:
@@ -485,11 +490,13 @@ tests:
       - matchRegex:
           path: data["engine-0.json"]
           pattern: '"ctx_size": 8192\s'
-        template: configmap.yaml
+        template: download.yaml
+        documentIndex: 0
       - notMatchRegex:
           path: data["engine-0.json"]
           pattern: llamacpp_args
-        template: configmap.yaml
+        template: download.yaml
+        documentIndex: 0
       - equal:
           path: spec.checkpoints
           value:
@@ -499,7 +506,7 @@ tests:
         documentIndex: 0
 
   - it: refuses a model whose own arguments set the engines' slots
-    template: configmap.yaml
+    template: download.yaml
     set:
       models:
         - name: Qwen3-0.6B
@@ -523,7 +530,7 @@ tests:
           errorPattern: "engines need node"
 
   - it: refuses an engine of a model that models doesn't list
-    template: configmap.yaml
+    template: download.yaml
     set:
       engines:
         - name: other
