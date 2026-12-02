@@ -650,7 +650,7 @@ tests:
       - hasDocuments:
           count: 0
 
-  - it: grants l8s:operators what l8s session needs
+  - it: grants l8s:operators what l8s key needs
     template: operator.yaml
     documentIndex: 0
     asserts:

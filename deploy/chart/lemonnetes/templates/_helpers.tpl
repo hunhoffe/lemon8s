@@ -27,8 +27,8 @@ chat, for the public label, at a context that fits a 4B model's four slots in a 
 {{- $labels := .labels | default list }}
 {{- if eq (len (without $labels "embeddings" "embedding" "reranking")) (len $labels) }}
 {{- $name := regexReplaceAll "[^a-z0-9]+" (lower .name) "-" | trimAll "-" }}
-{{- /* A name changed to fit takes a hash of the model's, so two models never get the same engine name. */}}
-{{- if or (ne $name .name) (gt (len $name) 40) }}
+{{- /* A name changed to fit, or one ending as a changed one does, takes a hash of the model's, so two models never get the same engine name. */}}
+{{- if or (ne $name .name) (gt (len $name) 40) (regexMatch "-[0-9a-f]{6}$" $name) }}
 {{- $name = printf "%s-%s" ($name | trunc 33 | trimSuffix "-") (sha256sum .name | trunc 6) }}
 {{- end }}
 {{- $engines = append $engines (dict "name" $name "model" .name "tags" list "ctxSize" 4096) }}

@@ -46,41 +46,54 @@ tests:
       - notMatchRegexRaw:
           pattern: "Declare some"
 
-  - it: names the gateway's rollout, Service, certificate, and key, and its HTTPS URL
+  - it: names this release and its namespace for l8s's status, user, key, and env
     asserts:
       - matchRegexRaw:
-          pattern: "kubectl -n ai rollout status deploy/team-ai-gateway\n"
+          pattern: "  l8s -n ai --release team-ai status\n"
       - matchRegexRaw:
-          pattern: "kubectl -n ai get service team-ai\n"
+          pattern: "  l8s -n ai --release team-ai user add ana\n"
       - matchRegexRaw:
-          pattern: "kubectl -n ai get secret team-ai-gateway-tls -o jsonpath='\\{\\.data\\.ca\\\\\\.crt\\}' \\| base64 -d > l8s-ca\\.pem\n"
+          pattern: "  export L8S_KEY=\\$\\(l8s -n ai --release team-ai key create --user ana\\)\n"
       - matchRegexRaw:
-          pattern: "l8s -n ai session create --user ana\n"
-      - matchRegexRaw:
-          pattern: "OPENAI_BASE_URL=https://<address>:13310/v1\n"
+          pattern: "  eval \"\\$\\(l8s -n ai --release team-ai env\\)\"\n"
       - notMatchRegexRaw:
           pattern: "port-forward"
+
+  - it: leaves out the release named lemonade, l8s's default
+    release:
+      name: lemonade
+    asserts:
+      - matchRegexRaw:
+          pattern: "  l8s -n ai status\n"
+
+  - it: leaves out the namespace lemonade, l8s's default
+    release:
+      name: lemonade
+      namespace: lemonade
+    asserts:
+      - matchRegexRaw:
+          pattern: "  l8s status\n"
       - notMatchRegexRaw:
           pattern: "lemonade load"
 
-  - it: says l8s-ca.pem is the gateway's own certificate without cert-manager
+  - it: says the certificate is the gateway's own without cert-manager
     asserts:
       - matchRegexRaw:
-          pattern: "l8s-ca\\.pem is the gateway's own self-signed certificate"
+          pattern: "The certificate is the gateway's own, self-signed"
       - notMatchRegexRaw:
           pattern: "is a CA that may vouch"
 
-  - it: says l8s-ca.pem is a CA for the gateway's names alone with cert-manager
+  - it: says the certificate is a CA for the gateway's names alone with cert-manager
     capabilities:
       apiVersions:
         - cert-manager.io/v1
     asserts:
       - matchRegexRaw:
-          pattern: "l8s-ca\\.pem is a CA that may vouch only for the gateway's names and addresses"
+          pattern: "The certificate is a CA that may vouch only for the gateway's names and addresses"
       - notMatchRegexRaw:
           pattern: "self-signed"
 
-  - it: says l8s-ca.pem is the gateway's own certificate when told to use the chart's, even with cert-manager
+  - it: says the certificate is the gateway's own when told to use the chart's, even with cert-manager
     capabilities:
       apiVersions:
         - cert-manager.io/v1
@@ -88,14 +101,12 @@ tests:
       tls.source: chart
     asserts:
       - matchRegexRaw:
-          pattern: "l8s-ca\\.pem is the gateway's own self-signed certificate"
+          pattern: "The certificate is the gateway's own, self-signed"
 
-  - it: reads the certificate from a TLS Secret of your own, and says nothing of its source
+  - it: says nothing of the certificate's source with a TLS Secret of your own
     set:
       tls.existingSecret: team-cert
     asserts:
-      - matchRegexRaw:
-          pattern: "get secret team-cert -o "
       - notMatchRegexRaw:
           pattern: "self-signed"
       - notMatchRegexRaw:
@@ -106,7 +117,7 @@ tests:
       node: node-a
     asserts:
       - matchRegexRaw:
-          pattern: "must be in the certificate: the node's, unless you set\ntls\\.ipAddresses or tls\\.dnsNames"
+          pattern: "must be in the certificate: the node's, unless you set\ntls\\.ipAddresses or tls\\.dnsNames\\."
 
   - it: names the addresses set as the certificate's
     set:

@@ -120,7 +120,7 @@ service:
 
 apiKey:
   # Lemonade's own keys, which only the gateway (api-key) and an operator in the pod
-  # (admin-api-key) use; people get keys of their own from `l8s session create`. A Secret of
+  # (admin-api-key) use; people get keys of their own from `l8s key create`. A Secret of
   # your own with two different, non-empty keys, api-key and admin-api-key, instead of a
   # generated one.
   existingSecret: ""

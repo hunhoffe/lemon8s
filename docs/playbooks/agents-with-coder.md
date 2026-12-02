@@ -28,7 +28,7 @@ git clone https://github.com/lemonade-sdk/lemonnetes && cd lemonnetes
 deploy/coder/demo.sh --distribution k3s
 ```
 
-Give `--distribution` your distribution: `k3s`, `rke2`, `kubeadm`, `k0s`, `kind`, `minikube`, or `rancher-desktop`. `--release` names the Lemonnetes release the demo installs or adds its gateway and engine to, `lemonade` by default, and the script changes an existing release it didn't install only when you name it there. `--namespace` names that release's namespace, `lemonade` by default. The script keeps its files in `.demo`, the CLIs, the Coder password, and an operator's kubeconfig included, so only you should read them. It can run again after a failure, and continues from what's there. It:
+Give `--distribution` your distribution: `k3s`, `rke2`, `kubeadm`, `k0s`, `kind`, `minikube`, or `rancher-desktop`. `--release` names the Lemonnetes release the demo installs or adds its gateway and engine to, `lemonade` by default, and the script changes an existing release it didn't install only when you name it there. `--namespace` names that release's namespace, `lemonade` by default. The script keeps its files in `.demo`, the CLIs and the Coder password included, so only you should read them. It can run again after a failure, and continues from what's there. It:
 
 1. Builds the gateway's image, the `l8s` CLI, and the workspace's image, and loads the images into the cluster, since no one publishes them yet. Claude Code's license doesn't allow others to redistribute it, so Lemonnetes never publishes an image with it: the [Dockerfile](../../deploy/coder/claude-code/Dockerfile) downloads Claude Code from npm and checks its SHA-256 when you build.
 2. Installs Lemonnetes with its gateway, or adds the gateway to the README's install when you pass `--release lemonade`, with the model and engine in [demo.yaml](../../deploy/coder/demo.yaml): Qwen3-0.6B, small enough for any host's CPU, and an engine for keys with no tags. Without an install, it installs Lemonnetes on the CPU; for a GPU, install Lemonnetes as the README does first. It replaces the install's models and engines with the demo's, so run it on a test cluster, or before you declare your own.
@@ -67,18 +67,18 @@ For another model, take its pins as [Declare models](lemonade-on-kubernetes.md#d
 
 ## Give a person an agent
 
-These steps use the CLIs and the operator's kubeconfig the demo left in `.demo`, from the repository's root:
+These steps use the CLIs the demo left in `.demo`, from the repository's root:
 
 ```bash
 export CODER_CONFIG_DIR=$PWD/.demo/coder-config CODER_USE_KEYRING=false PATH=$PWD/.demo/bin:$PATH
 ```
 
 1. Add them to Coder, in the dashboard's **Admin settings**, **Users**, or with `coder users create --username lee --email lee@example.com`, which prints their password.
-2. Give them a Lemonnetes User, with the tags they're cleared for, as the playbook's [gateway steps](lemonade-on-kubernetes.md#give-each-person-a-key) do, then issue their key straight into the Secret their workspaces read, named for their Coder user ID, which stays theirs when usernames change:
+2. Give them a Lemonnetes User, with the tags they're cleared for, as the playbook's [gateway steps](lemonade-on-kubernetes.md#give-each-person-a-key) do, then issue their key, as a member of `l8s:operators` as that playbook says, straight into the Secret their workspaces read, named for their Coder user ID, which stays theirs when usernames change:
 
    ```bash
    id=$(coder users show lee -o json | jq -b -r .id)
-   KUBECONFIG=.demo/operator.json l8s -n lemonade session create --user lee --expires 30d |
+   l8s key create --user lee --expires 30d |
      kubectl -n agents create secret generic "l8s-key-$id" --from-file=key=/dev/stdin
    ```
 
@@ -91,7 +91,7 @@ A key lasts at most `sessions.maxLifetimeDays`, 30 days by default. To give them
 
 ```bash
 id=$(coder users show lee -o json | jq -b -r .id)
-kubectl -n agents get secret "l8s-key-$id" -o jsonpath='{.data.key}' | base64 -d | KUBECONFIG=.demo/operator.json l8s -n lemonade session close
+kubectl -n agents get secret "l8s-key-$id" -o jsonpath='{.data.key}' | base64 -d | l8s key close
 kubectl -n agents delete secret "l8s-key-$id"
 ```
 
