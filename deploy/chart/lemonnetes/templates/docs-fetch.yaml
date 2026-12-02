@@ -1,0 +1,254 @@
+{{- $hosts := .Values.tools.docsFetch.hosts | default list | uniq | sortAlpha }}
+{{- if and .Values.tools.enabled $hosts }}
+{{- $fetch := printf "%s-docs-fetch" .Release.Name }}
+{{- $proxy := printf "%s-docs-fetch-proxy" .Release.Name }}
+{{- $envoy := include "l8s.docsFetchProxyConfig" (dict "hosts" $hosts) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $proxy }}
+  labels:
+    {{- include "l8s.docsFetchProxyLabels" . | nindent 4 }}
+data:
+  envoy.yaml: |
+    {{- $envoy | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $proxy }}
+  labels:
+    {{- include "l8s.docsFetchProxyLabels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "l8s.docsFetchProxySelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "l8s.docsFetchProxySelectorLabels" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ $envoy | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      # A listed host is tried once as given: the host's search domains can each take seconds.
+      dnsConfig:
+        options:
+          - name: ndots
+            value: "1"
+      containers:
+        - name: envoy
+          image: {{ .Values.tools.docsFetch.proxy.image }}
+          args: ["-c", "/etc/envoy/envoy.yaml", "--log-level", "warning"]
+          ports:
+            - name: proxy
+              containerPort: 3128
+          readinessProbe:
+            tcpSocket:
+              port: proxy
+            periodSeconds: 5
+          securityContext:
+            {{- include "l8s.containerSecurityContext" . | nindent 12 }}
+          {{- with .Values.tools.docsFetch.proxy.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/envoy
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $proxy }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $proxy }}
+  labels:
+    {{- include "l8s.docsFetchProxyLabels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "l8s.docsFetchProxySelectorLabels" . | nindent 4 }}
+  ports:
+    - name: proxy
+      port: 3128
+      targetPort: proxy
+---
+# Only the docs fetcher reaches the proxy, and it reaches only DNS and port 443 outside the excluded
+# ranges, so a listed host that resolves to the cluster or the LAN is refused too.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $proxy }}
+  labels:
+    {{- include "l8s.docsFetchProxyLabels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "l8s.docsFetchProxySelectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "l8s.docsFetchSelectorLabels" . | nindent 14 }}
+      ports:
+        - port: proxy
+  egress:
+    {{- include "l8s.clusterDNS" . | nindent 4 }}
+    {{- $excluded := .Values.tools.docsFetch.proxy.excludedCIDRs | default list }}
+    - to:
+        {{- range $all := list "0.0.0.0/0" "::/0" }}
+        - ipBlock:
+            cidr: {{ $all }}
+            {{- $family := list }}
+            {{- range $excluded }}
+            {{- if eq (contains ":" .) (contains ":" $all) }}
+            {{- $family = append $family . }}
+            {{- end }}
+            {{- end }}
+            {{- with $family }}
+            except: {{ toJson . }}
+            {{- end }}
+        {{- end }}
+      ports:
+        - port: 443
+          protocol: TCP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fetch }}
+  labels:
+    {{- include "l8s.docsFetchLabels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "l8s.docsFetchSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "l8s.docsFetchSelectorLabels" . | nindent 8 }}
+        l8s.io/tool-server: "true"
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      dnsConfig:
+        options:
+          - name: ndots
+            value: "1"
+      containers:
+        - name: docs-fetch
+          image: {{ required "set tools.docsFetch.image: build it from deploy/docs-fetch" .Values.tools.docsFetch.image }}
+          args:
+            - --transport=streamable-http
+            - --no-readability-js
+            - --proxy-url=http://{{ $proxy }}.{{ .Release.Namespace }}.svc:3128
+            - --allowed-hosts
+            {{- range $hosts }}
+            - {{ . | quote }}
+            {{- end }}
+          env:
+            - name: HOST
+              value: 0.0.0.0
+            - name: PORT
+              value: "8080"
+          ports:
+            - name: mcp
+              containerPort: 8080
+          readinessProbe:
+            tcpSocket:
+              port: mcp
+            periodSeconds: 5
+          securityContext:
+            {{- include "l8s.containerSecurityContext" . | nindent 12 }}
+          {{- with .Values.tools.docsFetch.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fetch }}
+  labels:
+    {{- include "l8s.docsFetchLabels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "l8s.docsFetchSelectorLabels" . | nindent 4 }}
+  ports:
+    - name: mcp
+      port: 8080
+      targetPort: mcp
+---
+# Only agentgateway reaches the docs fetcher, and it reaches only DNS and the proxy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fetch }}
+  labels:
+    {{- include "l8s.docsFetchLabels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "l8s.docsFetchSelectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "l8s.agentgatewaySelectorLabels" . | nindent 14 }}
+      ports:
+        - port: mcp
+  egress:
+    {{- include "l8s.clusterDNS" . | nindent 4 }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "l8s.docsFetchProxySelectorLabels" . | nindent 14 }}
+      ports:
+        - port: 3128
+---
+apiVersion: l8s.io/v1alpha1
+kind: Tool
+metadata:
+  name: docs-fetch
+  labels:
+    {{- include "l8s.docsFetchLabels" . | nindent 4 }}
+spec:
+  server:
+    service:
+      name: {{ $fetch }}
+    port: 8080
+  capabilities:
+    internet: true
+    credential: false
+    sideEffects: false
+  approvedFor: []
+  isolation: perLabel
+  # agent once approvals are built: a person approves each call an agent's key makes.
+  approval: never
+{{- end }}

@@ -220,7 +220,7 @@ def gateway(pytestconfig: pytest.Config) -> Lemonade:
 @pytest.fixture(scope="session")
 def keys() -> dict[str, str]:
     """Keys issued by the workflow, by the person or state they stand for."""
-    names = ["FINANCE", "FINANCE_LEGAL", "LEGAL", "CLOSED", "EXPIRED"]
+    names = ["PUBLIC", "FINANCE", "FINANCE_LEGAL", "LEGAL", "CLOSED", "EXPIRED"]
     missing = [n for n in names if not os.environ.get(f"KEY_{n}")]
     if missing:
         raise pytest.UsageError(f"set KEY_{', KEY_'.join(missing)}")

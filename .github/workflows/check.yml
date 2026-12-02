@@ -350,11 +350,13 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Build the gateway's image and the CLI for Windows, where the runner's Docker builds only Windows images
+      - name: Build the gateway's and the docs fetcher's images and the CLI for Windows, where the runner's Docker builds only Windows images
         run: |
           mkdir "$RUNNER_TEMP/windows"
           docker build -t l8s-gateway:ci crates
           docker save l8s-gateway:ci -o "$RUNNER_TEMP/windows/gateway.tar"
+          docker build -t l8s-docs-fetch:ci deploy/docs-fetch
+          docker save l8s-docs-fetch:ci -o "$RUNNER_TEMP/windows/docs-fetch.tar"
           docker build --target cli-windows --output "type=local,dest=$RUNNER_TEMP/windows" crates
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -408,9 +410,10 @@ jobs:
           name: windows
           path: ${{ runner.temp }}/windows
 
-      - name: Load the gateway's image into Rancher Desktop, and put the CLI with the job's others
+      - name: Load the images into Rancher Desktop, and put the CLI with the job's others
         run: |
           nerdctl --namespace k8s.io load < "$RUNNER_TEMP/windows/gateway.tar"
+          nerdctl --namespace k8s.io load < "$RUNNER_TEMP/windows/docs-fetch.tar"
           mkdir -p "$RUNNER_TEMP/bin"
           cp "$RUNNER_TEMP/windows/l8s.exe" "$RUNNER_TEMP/bin/"
 

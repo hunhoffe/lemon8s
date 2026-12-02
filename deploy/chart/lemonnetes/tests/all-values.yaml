@@ -56,6 +56,18 @@ tools:
         limits:
           cpu: 500m
           memory: 256Mi
+  docsFetch:
+    hosts: [kubernetes.io, helm.sh]
+    image: ghcr.io/example/l8s-docs-fetch:dev
+    resources:
+      limits:
+        memory: 256Mi
+    proxy:
+      image: docker.io/envoyproxy/envoy:distroless-v1.40.2@sha256:09ca6f2140a61ad8df11779a4a30d52b48433d444466328494f9188c9c35eded
+      excludedCIDRs: [10.0.0.0/8, 203.0.113.0/24, fc00::/7]
+      resources:
+        limits:
+          memory: 128Mi
 tls:
   source: existing
   existingSecret: gateway-cert

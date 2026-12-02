@@ -1,0 +1,163 @@
+suite: the docs fetcher, and its egress proxy
+templates:
+  - docs-fetch.yaml
+release:
+  name: lemonade
+  namespace: lemonade
+set:
+  devices: null
+  gateway.enabled: true
+  gateway.image: l8s-gateway:test
+  gateway.apiServer.cidrs: [192.0.2.1/32]
+  gateway.apiServer.ports: [6443]
+  tools.enabled: true
+  tools.docsFetch.image: l8s-docs-fetch:test
+  tools.docsFetch.hosts: [kubernetes.io, "*.kubernetes.io", helm.sh, helm.sh]
+tests:
+  - it: makes nothing without hosts, or without tools
+    set:
+      tools.docsFetch.hosts: []
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: makes nothing when tools are off, whatever it lists
+    set:
+      tools.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: needs the fetcher's image once it lists hosts
+    set:
+      tools.docsFetch.image: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: "set tools.docsFetch.image"
+
+  - it: refuses a host with a scheme, a port, a path, a capital, or no dot
+    set:
+      tools.docsFetch.hosts: [https://kubernetes.io, "kubernetes.io:443", kubernetes.io/docs, Kubernetes.io, localhost, "*kubernetes.io"]
+    asserts:
+      - failedTemplate: {}
+
+  - it: lets the proxy tunnel only to port 443 of each listed host, once each, and refuse everything else
+    documentSelector: {path: kind, value: ConfigMap}
+    asserts:
+      - matchRegex:
+          path: data["envoy.yaml"]
+          pattern: 'domains: \["\*\.kubernetes\.io:443","helm\.sh:443","kubernetes\.io:443"\]'
+      - matchRegex:
+          path: data["envoy.yaml"]
+          pattern: 'domains: \["\*"\]\n\s+routes:\n\s+- match: \{connect_matcher: \{\}\}\n\s+direct_response: \{status: 403\}\n\s+- match: \{prefix: "/"\}\n\s+direct_response: \{status: 403\}'
+      - matchRegex:
+          path: data["envoy.yaml"]
+          pattern: "max_stream_duration: \\{max_stream_duration: 60s\\}"
+
+  - it: runs Envoy pinned by digest, restarted when its configuration changes
+    documentIndex: 1
+    asserts:
+      - isKind:
+          of: Deployment
+      - matchRegex:
+          path: spec.template.spec.containers[0].image
+          pattern: "^docker\\.io/envoyproxy/envoy:distroless-v[0-9.]+@sha256:[0-9a-f]{64}$"
+      - matchRegex:
+          path: spec.template.metadata.annotations["checksum/config"]
+          pattern: "^[0-9a-f]{64}$"
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false
+
+  - it: lets only the fetcher reach the proxy, and the proxy reach only DNS and port 443 outside the excluded ranges
+    documentIndex: 3
+    asserts:
+      - isKind:
+          of: NetworkPolicy
+      - equal:
+          path: spec.ingress
+          value:
+            - from:
+                - podSelector:
+                    matchLabels:
+                      app.kubernetes.io/name: l8s
+                      app.kubernetes.io/instance: lemonade
+                      app.kubernetes.io/component: docs-fetch
+              ports:
+                - port: proxy
+      - equal:
+          path: spec.egress[1]
+          value:
+            to:
+              - ipBlock:
+                  cidr: 0.0.0.0/0
+                  except: [0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16]
+              - ipBlock:
+                  cidr: "::/0"
+                  except: ["::1/128", "fc00::/7", "fe80::/10"]
+            ports:
+              - port: 443
+                protocol: TCP
+      - lengthEqual:
+          path: spec.egress
+          count: 2
+
+  - it: lets only agentgateway reach the fetcher, and the fetcher reach only DNS and the proxy
+    documentIndex: 6
+    asserts:
+      - isKind:
+          of: NetworkPolicy
+      - equal:
+          path: spec.ingress[0].from[0].podSelector.matchLabels["app.kubernetes.io/component"]
+          value: agentgateway
+      - equal:
+          path: spec.egress[1]
+          value:
+            to:
+              - podSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: l8s
+                    app.kubernetes.io/instance: lemonade
+                    app.kubernetes.io/component: docs-fetch-proxy
+            ports:
+              - port: 3128
+
+  - it: runs the fetcher through the proxy, on the listed hosts, as a tool server agentgateway reaches
+    documentIndex: 4
+    asserts:
+      - isKind:
+          of: Deployment
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value:
+            - --transport=streamable-http
+            - --no-readability-js
+            - --proxy-url=http://lemonade-docs-fetch-proxy.lemonade.svc:3128
+            - --allowed-hosts
+            - "*.kubernetes.io"
+            - helm.sh
+            - kubernetes.io
+      - equal:
+          path: spec.template.metadata.labels["l8s.io/tool-server"]
+          value: "true"
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+          value: true
+
+  - it: declares a public, per-label Tool that reaches the internet
+    documentSelector: {path: kind, value: Tool}
+    asserts:
+      - equal:
+          path: spec
+          value:
+            server:
+              service:
+                name: lemonade-docs-fetch
+              port: 8080
+            capabilities:
+              internet: true
+              credential: false
+              sideEffects: false
+            approvedFor: []
+            isolation: perLabel
+            approval: never

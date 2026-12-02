@@ -510,3 +510,86 @@ app.kubernetes.io/name: l8s
 app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/component: sandbox
 {{- end }}
+
+{{- define "l8s.docsFetchSelectorLabels" -}}
+app.kubernetes.io/name: l8s
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/component: docs-fetch
+{{- end }}
+
+{{- define "l8s.docsFetchLabels" -}}
+{{ include "l8s.docsFetchSelectorLabels" . }}
+{{ include "l8s.chartLabels" . }}
+{{- end }}
+
+{{- define "l8s.docsFetchProxySelectorLabels" -}}
+app.kubernetes.io/name: l8s
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/component: docs-fetch-proxy
+{{- end }}
+
+{{- define "l8s.docsFetchProxyLabels" -}}
+{{ include "l8s.docsFetchProxySelectorLabels" . }}
+{{ include "l8s.chartLabels" . }}
+{{- end }}
+
+{{- /* Envoy as an HTTPS-only forward proxy: CONNECT to port 443 of a listed host, and 403 for anything else.
+Domains keep their port, so a tunnel to another port matches no listed host. */}}
+{{- define "l8s.docsFetchProxyConfig" -}}
+{{- $domains := list }}
+{{- range .hosts }}
+{{- $domains = append $domains (printf "%s:443" .) }}
+{{- end -}}
+static_resources:
+  listeners:
+    - name: egress
+      address:
+        socket_address: {address: 0.0.0.0, port_value: 3128}
+      filter_chains:
+        - filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: egress
+                upgrade_configs:
+                  - upgrade_type: CONNECT
+                route_config:
+                  virtual_hosts:
+                    - name: listed
+                      domains: {{ toJson $domains }}
+                      routes:
+                        - match: {connect_matcher: {}}
+                          route:
+                            cluster: internet
+                            max_stream_duration: {max_stream_duration: 60s}
+                            upgrade_configs:
+                              - upgrade_type: CONNECT
+                                connect_config: {}
+                    - name: unlisted
+                      domains: ["*"]
+                      routes:
+                        - match: {connect_matcher: {}}
+                          direct_response: {status: 403}
+                        - match: {prefix: "/"}
+                          direct_response: {status: 403}
+                http_filters:
+                  - name: envoy.filters.http.dynamic_forward_proxy
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.dynamic_forward_proxy.v3.FilterConfig
+                      dns_cache_config: &dns
+                        name: internet
+                        dns_lookup_family: V4_PREFERRED
+                        dns_failure_refresh_rate: {base_interval: 1s, max_interval: 10s}
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+  clusters:
+    - name: internet
+      connect_timeout: 5s
+      lb_policy: CLUSTER_PROVIDED
+      cluster_type:
+        name: envoy.clusters.dynamic_forward_proxy
+        typed_config:
+          "@type": type.googleapis.com/envoy.extensions.clusters.dynamic_forward_proxy.v3.ClusterConfig
+          dns_cache_config: *dns
+{{- end }}

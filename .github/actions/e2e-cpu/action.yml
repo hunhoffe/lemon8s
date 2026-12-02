@@ -32,7 +32,7 @@ runs:
       with:
         version: ${{ env.HELM_VERSION }}
 
-    - name: Build the gateway's image and the CLI, load the image into the cluster, and write the gateway's values
+    - name: Build the gateway's and the docs fetcher's images and the CLI, load the images into the cluster, and write the gateway's values
       if: inputs.gateway == 'true'
       shell: bash
       env:
@@ -40,14 +40,17 @@ runs:
         LOAD_BALANCER: ${{ inputs.load-balancer }}
         INSTALL_AS: ${{ inputs.install-as }}
       run: |
-        # On Windows, the job has already loaded the image and the CLI that a Linux job built.
+        # On Windows, the job has already loaded the images and the CLI that a Linux job built.
         if [ "$RUNNER_OS" != Windows ]; then
           docker build -t l8s-gateway:ci crates
+          docker build -t l8s-docs-fetch:ci deploy/docs-fetch
           docker build --target cli --output "type=local,dest=$RUNNER_TEMP/bin" crates
           bash .github/scripts/load-image.sh "$FLAVOR" l8s-gateway:ci
+          bash .github/scripts/load-image.sh "$FLAVOR" l8s-docs-fetch:ci
         fi
         {
           echo "gateway: {enabled: true, image: l8s-gateway:ci}"
+          echo "tools: {docsFetch: {image: l8s-docs-fetch:ci}}"
           if [ "$LOAD_BALANCER" = true ]; then
             echo "service: {type: LoadBalancer}"
           else
@@ -245,6 +248,7 @@ runs:
         # The CLI under an operator's identity: a member of l8s:operators, as the admission policy requires.
         kubectl config view --raw -o json | jq '.users[].user += {"as": "ci-operator", "as-groups": ["l8s:operators"]}' > "$RUNNER_TEMP/operator.json"
         operator() { KUBECONFIG="$RUNNER_TEMP/operator.json" l8s -n lemonade "$@"; }
+        KEY_PUBLIC=$(operator session create --user ana --expires 1h)
         KEY_FINANCE=$(operator session create --user ana --label finance --expires 1h)
         KEY_FINANCE_LEGAL=$(operator session create --user ana --label finance,legal --expires 1h)
         KEY_LEGAL=$(operator session create --user lee --label legal --expires 1h)
@@ -269,7 +273,7 @@ runs:
           exit 1
         fi
         grep -F 'only l8s:operators create sessions' <<< "$refused"
-        export KEY_FINANCE KEY_FINANCE_LEGAL KEY_LEGAL KEY_CLOSED KEY_EXPIRED
+        export KEY_PUBLIC KEY_FINANCE KEY_FINANCE_LEGAL KEY_LEGAL KEY_CLOSED KEY_EXPIRED
         kubectl -n lemonade get secret lemonade-gateway-tls -o jsonpath='{.data.ca\.crt}' | base64 -d > "$RUNNER_TEMP/l8s-ca.pem"
         export GATEWAY_CA=$RUNNER_TEMP/l8s-ca.pem
         if [ "$LOAD_BALANCER" = true ]; then

@@ -1,4 +1,5 @@
-"""Tools through the gateway's /mcp: the code runner, for keys of the tags it's approved for."""
+"""Tools through the gateway's /mcp: the code runner, for keys of the tags it's approved for, and the
+docs fetcher, for public keys, which reaches only the hosts it lists."""
 
 import concurrent.futures
 import json
@@ -10,6 +11,9 @@ from conftest import Lemonade, kubectl
 
 # The code runner's tool, as agentgateway names it: the Tool's name, then the server's own.
 RUN = "code-runner_run"
+FETCH = "docs-fetch_fetch"
+PROXY = "http://lemonade-docs-fetch-proxy.lemonade.svc:3128"
+CURL = "docker.io/curlimages/curl:8.17.0@sha256:935d9100e9ba842cdb060de42472c7ca90cfe9a7c96e4dacb55e79e560b3ff40"
 
 SANDBOXES = "lemonade-sandboxes"
 
@@ -356,3 +360,131 @@ def test_a_deleted_tool_is_refused_at_once_and_leaves_the_list_once_agentgateway
     while RUN not in listed(gateway, keys["finance"]):
         assert time.monotonic() < deadline, "agentgateway never brought the tool back"
         time.sleep(5)
+
+
+def fetch(mcp: Mcp, url: str) -> tuple[dict, dict]:
+    """Fetches a page with the docs fetcher.
+
+    Args:
+        mcp: A started session.
+        url: The page.
+
+    Returns:
+        The JSON-RPC response, and the answer's headers.
+    """
+    id_ = mcp.next_id
+    mcp.next_id += 1
+    status, headers, messages = mcp.post(
+        {
+            "jsonrpc": "2.0",
+            "id": id_,
+            "method": "tools/call",
+            "params": {"name": FETCH, "arguments": {"url": url, "max_length": 2000}},
+        }
+    )
+    answers = [m for m in messages if m.get("id") == id_]
+    assert answers, f"HTTP {status}, {messages}"
+    return answers[0], headers
+
+
+def test_a_public_key_fetches_a_listed_page_as_untrusted_text(gateway, keys):
+    mcp = Mcp(gateway, keys["public"]).start()
+    assert FETCH in mcp.tools()
+
+    page, headers = fetch(
+        mcp, "https://kubernetes.io/docs/concepts/services-networking/network-policies/"
+    )
+    assert "result" in page and not page["result"].get("isError"), page
+    assert "NetworkPolicy" in page["result"]["content"][0]["text"], page
+    assert json.loads(headers["l8s-label"]) == {
+        "version": 1,
+        "confidentiality": [],
+        "integrity": "untrusted",
+    }
+
+
+def test_the_docs_fetcher_refuses_a_host_it_doesnt_list(gateway, keys):
+    page, _ = fetch(Mcp(gateway, keys["public"]).start(), "https://example.com/")
+    assert page["result"]["isError"], page
+    assert "not one of the hosts" in page["result"]["content"][0]["text"], page
+
+
+@pytest.mark.parametrize("which", ["finance", "finance_legal"])
+def test_a_key_with_tags_neither_lists_nor_calls_the_docs_fetcher(gateway, keys, which):
+    mcp = Mcp(gateway, keys[which]).start()
+    assert FETCH not in mcp.tools()
+
+    refused, _ = fetch(mcp, "https://kubernetes.io/")
+    assert refused["error"]["message"].startswith("internet_tool_public_only"), refused
+
+
+def test_a_pod_with_the_docs_fetchers_labels_reaches_only_listed_hosts_through_the_proxy():
+    pod = {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+            "name": "as-docs-fetch",
+            "labels": {
+                "app.kubernetes.io/name": "l8s",
+                "app.kubernetes.io/instance": "lemonade",
+                "app.kubernetes.io/component": "docs-fetch",
+            },
+        },
+        "spec": {
+            "automountServiceAccountToken": False,
+            "securityContext": {
+                "runAsNonRoot": True,
+                "runAsUser": 65532,
+                "seccompProfile": {"type": "RuntimeDefault"},
+            },
+            "containers": [
+                {
+                    "name": "curl",
+                    "image": CURL,
+                    "command": ["sleep", "600"],
+                    "securityContext": {
+                        "allowPrivilegeEscalation": False,
+                        "capabilities": {"drop": ["ALL"]},
+                    },
+                }
+            ],
+        },
+    }
+    subprocess.run(
+        ["kubectl", "-n", "lemonade", "apply", "-f", "-"],
+        input=json.dumps(pod),
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    try:
+        kubectl("wait", "pod/as-docs-fetch", "--for=condition=Ready", "--timeout=3m")
+
+        def curl(*args: str) -> str:
+            """The CONNECT status and the HTTP status curl got, such as 403 000."""
+            return subprocess.run(
+                ["kubectl", "-n", "lemonade", "exec", "as-docs-fetch", "--"]
+                + ["curl", "-s", "-m", "10", "-o", "/dev/null"]
+                + ["-w", "%{http_connect} %{http_code}", *args],
+                check=False,
+                capture_output=True,
+                text=True,
+            ).stdout
+
+        # A new pod's first connections can wait for the network plugin, so the one allowed path is retried.
+        deadline = time.monotonic() + 60
+        while (listed := curl("-x", PROXY, "https://kubernetes.io/")) != "200 200":
+            assert time.monotonic() < deadline, listed
+            time.sleep(3)
+        assert curl("-x", PROXY, "https://example.com/") == "403 000"
+        assert curl("-x", PROXY, "https://kubernetes.io:8443/") == "403 000"
+        assert curl("-x", PROXY, "http://kubernetes.io/") == "000 403"
+        # Listed, but it resolves to the API server: the proxy's NetworkPolicy refuses the connection.
+        assert (
+            curl("-x", PROXY, "https://kubernetes.default.svc.cluster.local/")
+            == "503 000"
+        )
+        assert curl("https://kubernetes.io/") == "000 000"
+        assert curl("https://example.com/") == "000 000"
+    finally:
+        kubectl("delete", "pod", "as-docs-fetch", "--wait=false")
