@@ -107,7 +107,7 @@ When the gateway's certificate changes, as the playbook's gateway step 3 says, c
 
 ## Add another agent
 
-An agent is an image and the variables that point it at the gateway. Build its image as [deploy/coder/claude-code](../../deploy/coder/claude-code/Dockerfile) does, with a user whose uid is 1000 and whose home is `/home/coder`. An agent that speaks OpenAI's API takes the gateway's `/v1/chat/completions` or `/v1/responses` at `https://lemonade.lemonade.svc:13308/v1`, with the key from the same Secret, and the CA from `/etc/l8s/ca.crt` the way that agent takes one, for the gateway only. Then either:
+An agent is an image and the variables that point it at the gateway. Build its image as [deploy/coder/claude-code](../../deploy/coder/claude-code/Dockerfile) does, with a user whose uid is 1000 and whose home is `/home/coder`. An agent that speaks OpenAI's API takes the gateway's `/v1/chat/completions` or `/v1/responses` at `https://lemonade.lemonade.svc:13308/v1`, with the key from the same Secret, and the CA from `/etc/l8s/ca.crt` the way that agent takes one, for the gateway only. Codex CLI, as of rust-v0.172.0, takes only the Responses API. The network blocks update checks, such as OpenClaw's `update.checkOnStart`, so turn them off. Then either:
 
 - **A template of its own:** copy [deploy/coder/template](../../deploy/coder/template) with the new image and variables, and push it under another name; each person picks one when they create a workspace.
 - **One image with both:** build an image with both agents, and add a `coder_app` for the new one to the template, beside Claude Code's.

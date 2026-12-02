@@ -53,6 +53,7 @@ End-to-end on the CPU, on every distribution, on each streaming route:
 6. **The engine stops:** the engine's count of generated tokens, read at the cut and 5 s later, doesn't grow.
 7. **Lemonade killed:** deleting its pod with no grace period ends the stream with `engine_stream_truncated`.
 8. **An answer that isn't streamed,** revoked while it's generated, gets 403 `access_revoked`.
+9. **No mixed answers:** 64 concurrent requests, each echoing its own nonce, with a third cut and a third dropped by the client; every chunk matches its request.
 
 After it merges, a measurement on the GPU: time from a revocation to the stream's end, tokens generated after a cut, a revoked key's refusal time, and time from `l8s session create` to the key's first use, with 200 samples per route in each of 5 blocks (1,000 per route), reporting p50, p99, and the maximum.
 
@@ -64,12 +65,15 @@ On a prototype gateway on a Strix Halo, with Qwen3-30B-A3B Q4_0 on Vulkan and a 
 - a killed engine's stream ended as `engine_stream_truncated` 0.84 s after one SIGTERM to its llama-server, and the engine was reloaded 8.8 s after it (one run);
 - when a second host was stopped with `k3s-killall.sh`, its 3 streams ended the same way 0.9 s after (two runs).
 
+With control in the gateway's process, handing it a change took a median of 25–52 µs, against 193 ms when polling every 200 ms (8 runs of 21 revocations each, a debug build with no engine), so cuts follow a change signal, not a poll.
+
 These aren't claims about Lemonnetes's gateway until the measurement above runs. Among existing proxies, agentgateway documents that "a request that is already in flight when you delete a key can still complete", and Envoy Gateway checks a request once.
 
 ## Open questions
 
-- **Does Lemonade stop generating when the gateway closes the connection?** Test 6 answers it. If it doesn't, the queue keeps the slot counted until the engine finishes, and it becomes a request to Lemonade.
-- **A hung engine under a live Lemonade isn't detected.** Lemonade keeps sending `: ping`, so the idle timeout can't see it, and Lemonade's health report missed a stopped engine for 37.1 s in one measurement.
+- **Does Lemonade stop generating when the gateway closes the connection?** Test 6 answers it. If it doesn't, the queue keeps the slot counted until the engine finishes, and it becomes a request to Lemonade. In [Lemonade issue 3719](https://github.com/lemonade-sdk/lemonade/issues/3719), a dropped stream stopped, but a dropped request that wasn't streamed ran on to 3,000 tokens and held the next request for 60.4 s (Lemonade 2026.39.1). At v2026.48.3, Lemonade's own rules require the abort on OpenAI's routes but not on its Messages route.
+- **A hung engine under a live Lemonade isn't detected.** Lemonade keeps sending `: ping`, so the idle timeout can't see it. Lemonade's health report missed a stopped engine for 37.1 s in one measurement (Lemonade 2026.47.1), since its watchdog checks only whether the process exited. A TCP connect to the engine's port every 500 ms caught the same stop in 0.84 s.
+- **Staleness per kind.** Control refuses everything within 80 s of any one stalled watch, so once cuts exist, a stall in one kind of resource cuts every stream.
 
 ## What brings it in
 

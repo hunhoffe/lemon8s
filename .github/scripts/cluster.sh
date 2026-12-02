@@ -47,7 +47,8 @@ case "$flavor" in
     chmod +x "$bin/minikube"
     # minikube's default node, 2 CPUs and a quarter of the runner's memory, doesn't fit the gateway's
     # Guaranteed request beside Lemonade's and its engines' KV caches, which every other flavor fits.
-    minikube start --driver=docker --cni=calico --kubernetes-version=v1.37.2 --cpus=max --memory=max --wait=all
+    # v1.37.0 is the newest minikube v1.39.0 lists; a newer one makes it ask GitHub's rate-limited API.
+    minikube start --driver=docker --cni=calico --kubernetes-version=v1.37.0 --cpus=max --memory=max --wait=all
     ;;
   rke2)
     fetch "https://raw.githubusercontent.com/rancher/rke2/v1.37.2+rke2r1/install.sh" \
