@@ -45,7 +45,7 @@ runs:
         node=$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')
         address=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')
         {
-          echo "gateway: {image: l8s-gateway:ci}"
+          echo "gateway: {enabled: true, image: l8s-gateway:ci}"
           echo "node: $node"
           if [ "$LOAD_BALANCER" = true ]; then
             echo "service: {type: LoadBalancer}"

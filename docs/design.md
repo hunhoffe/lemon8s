@@ -372,7 +372,7 @@ Under memory pressure, the kernel's OOM killer and the kubelet act alone, and an
 ## Releases and tests
 
 - **CI:** every job runs on every pull request, and all are required: lint, schema checks, two renders of the chart, actionlint, shellcheck, and zizmor; Rust `fmt`, `clippy`, tests, `cargo deny`, `cargo about`, and shuttle; the end-to-end tests on every distribution; and an upgrade from main's chart. A weekly Trivy scan reports to the Security tab.
-- **Releases:** versions are `0.MINOR.PATCH-alpha`, marked as alpha everywhere a release shows. The release workflow builds the chart, the gateway image, and the CLI for Linux, Windows, and macOS, attests them with `actions/attest` (provenance, and an SBOM by Trivy), and pins image digests in the packaged chart. Nothing publishes from main.
+- **Releases:** versions are `0.MINOR.PATCH-alpha`, marked as alpha everywhere a release shows. The release workflow builds the chart, the gateway's image for amd64 and arm64, and the CLI for Linux, Windows, and macOS, each on amd64 and arm64, twice, and publishes only files that match byte for byte. It attests them with `actions/attest`: provenance for every file, and an SPDX SBOM by Syft for each architecture's image. The packaged chart pins the image by digest. Nothing publishes from main.
 - **What the first release, 0.1.0-alpha, waits for:**
   - the demo passing in CI on every distribution and on Windows, as `demo.sh` does on every pull request, and on a Strix Halo with Qwen3.6-35B-A3B, through the gateway;
   - licensing closed: a source offer for the GPL and LGPL code in Lemonnetes's images, the models' licenses, and Coder installed as its own AGPL chart, never bundled;

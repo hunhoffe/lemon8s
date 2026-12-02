@@ -1,4 +1,4 @@
-{{- if .Values.gateway.image }}
+{{- if .Values.gateway.enabled }}
 {{- range (lookup "apps/v1" "Deployment" .Release.Namespace "").items | default list }}
 {{- $labels := .metadata.labels | default dict }}
 {{- if and (eq (get $labels "app.kubernetes.io/name") "l8s") (eq (get $labels "app.kubernetes.io/component") "gateway") (ne (get $labels "app.kubernetes.io/instance") $.Release.Name) }}
@@ -80,7 +80,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: gateway
-          image: {{ .Values.gateway.image }}
+          image: {{ required "set gateway.image: a released chart pins it, and a chart from the repository runs an image built from crates/Dockerfile" .Values.gateway.image }}
           env:
             - name: L8S_MAX_SESSION_DAYS
               value: {{ .Values.sessions.maxLifetimeDays | quote }}

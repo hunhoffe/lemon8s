@@ -1,22 +1,67 @@
 # The gateway's image: docker build -t l8s-gateway crates
 # The CLI alone: docker build --target cli --output <directory> crates
-# The CLI for Windows: docker build --target cli-windows --output <directory> crates
-FROM docker.io/library/rust:1.100.0-slim-trixie@sha256:6f14b2b4b278ec0d50aa1d69541c304ce0f95e0f6268487aa9924af1c2e9aebe AS build
+# The CLI for Windows: docker build --target cli-windows --output <directory> crates, or cli-windows-arm64 for Arm
+# The third-party notices alone: docker build --target notices --output <directory> crates
+# The image and the Linux CLI cross-compile, so --platform linux/amd64,linux/arm64 builds both on either.
+FROM --platform=$BUILDPLATFORM docker.io/library/rust:1.100.0-slim-trixie@sha256:6f14b2b4b278ec0d50aa1d69541c304ce0f95e0f6268487aa9924af1c2e9aebe AS rust
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 # The image's own toolchain is the one rust-toolchain.toml pins, without its lint components.
 ENV RUSTUP_TOOLCHAIN=1.100.0
+# Packages come from the Debian snapshot the base image was built from, so a rebuild matches byte for byte.
+RUN echo "APT::Snapshot \"$(sed -n 's|^# http://snapshot.debian.org/archive/debian/||p' /etc/apt/sources.list.d/debian.sources)\"; Acquire::Check-Valid-Until \"false\";" \
+      > /etc/apt/apt.conf.d/snapshot
+
+FROM scratch AS zig-amd64
+ADD --checksum=sha256:3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a \
+    https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz /zig.tar.xz
+FROM scratch AS zig-arm64
+ADD --checksum=sha256:a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795 \
+    https://ziglang.org/download/0.17.1/zig-aarch64-linux-0.17.1.tar.xz /zig.tar.xz
+FROM zig-$BUILDARCH AS zig
+
+FROM rust AS zigbuild
+COPY --from=zig /zig.tar.xz /tmp/
+RUN apt-get update; \
+    apt-get install -y --no-install-recommends xz-utils; \
+    rm -rf /var/lib/apt/lists/*; \
+    mkdir /opt/zig; \
+    tar -xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1; \
+    rm /tmp/zig.tar.xz; \
+    cargo install --locked --root /usr/local cargo-zigbuild@0.24.1 cargo-auditable@0.7.8
+ENV PATH=/opt/zig:$PATH
 WORKDIR /src
 COPY . .
-RUN cargo build --release --locked -p gateway -p cli
+
+# Linked statically with musl, so the image holds nothing else. cargo-auditable records the gateway's crates in
+# it, for the image's SBOM and for scanners.
+FROM zigbuild AS build
+ARG TARGETARCH
+RUN case $TARGETARCH in amd64) target=x86_64-unknown-linux-musl ;; arm64) target=aarch64-unknown-linux-musl ;; esac; \
+    rustup target add "$target"; \
+    cargo auditable zigbuild --release --locked --target "$target" -p gateway; \
+    cp "target/$target/release/l8s-gateway" /; \
+    touch -d @0 /l8s-gateway
+
+# Linked statically with musl, so it runs on any distribution.
+FROM zigbuild AS build-cli
+ARG TARGETARCH
+RUN case $TARGETARCH in amd64) target=x86_64-unknown-linux-musl ;; arm64) target=aarch64-unknown-linux-musl ;; esac; \
+    rustup target add "$target"; \
+    cargo zigbuild --release --locked --target "$target" -p cli; \
+    cp "target/$target/release/l8s" /
 
 FROM scratch AS cli
-COPY --from=build /src/target/release/l8s /l8s
+COPY --from=build-cli /l8s /l8s
 
-FROM docker.io/library/rust:1.100.0-slim-trixie@sha256:6f14b2b4b278ec0d50aa1d69541c304ce0f95e0f6268487aa9924af1c2e9aebe AS build-windows
-ENV RUSTUP_TOOLCHAIN=1.100.0
-RUN apt-get update \
-  && apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 \
-  && rm -rf /var/lib/apt/lists/* \
-  && rustup target add x86_64-pc-windows-gnu
+FROM rust AS build-windows
+RUN apt-get update; \
+    apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64; \
+    rm -rf /var/lib/apt/lists/*; \
+    rustup target add x86_64-pc-windows-gnu
+# Otherwise the executable carries the time it was linked, and symbols named after rustc's random temporary
+# directories.
+ENV CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-C link-arg=-Wl,--no-insert-timestamp" \
+    CARGO_PROFILE_RELEASE_STRIP=symbols
 WORKDIR /src
 COPY . .
 RUN cargo build --release --locked -p cli --target x86_64-pc-windows-gnu
@@ -24,7 +69,45 @@ RUN cargo build --release --locked -p cli --target x86_64-pc-windows-gnu
 FROM scratch AS cli-windows
 COPY --from=build-windows /src/target/x86_64-pc-windows-gnu/release/l8s.exe /l8s.exe
 
-FROM gcr.io/distroless/cc-debian13:nonroot@sha256:29ee70762214fe8190cea04ef1c0a84a8365879e047ce8f911ae5a5ab2355fa2
-COPY --from=build /src/target/release/l8s-gateway /l8s-gateway
+# Rust's gnullvm targets expect LLVM's MinGW toolchain, whose libunwind zig also provides. -Brepro is
+# LLD's --no-insert-timestamp.
+FROM zigbuild AS build-windows-arm64
+ENV CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_RUSTFLAGS="-C link-arg=-lunwind -C link-arg=-Wl,-Brepro"
+RUN rustup target add aarch64-pc-windows-gnullvm; \
+    cargo zigbuild --release --locked --target aarch64-pc-windows-gnullvm -p cli
+
+FROM scratch AS cli-windows-arm64
+COPY --from=build-windows-arm64 /src/target/aarch64-pc-windows-gnullvm/release/l8s.exe /l8s.exe
+
+FROM scratch AS about-amd64
+ADD --checksum=sha256:3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4 \
+    https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/cargo-about-0.9.3-x86_64-unknown-linux-musl.tar.gz /about.tar.gz
+FROM scratch AS about-arm64
+ADD --checksum=sha256:eb4d9ff6ebd2518152a8308729431a04b3836e71d2bd5ead7aea69f91a71162e \
+    https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/cargo-about-0.9.3-aarch64-unknown-linux-musl.tar.gz /about.tar.gz
+FROM about-$BUILDARCH AS about
+
+# The licenses of the crates in the gateway and the CLIs and of the runtimes linked into them, then Rust's own
+# notices for its standard library, which about.hbs takes as the partial rust-library.
+FROM rust AS build-notices
+COPY --from=about /about.tar.gz /tmp/
+RUN tar -xzf /tmp/about.tar.gz -C /usr/local/bin --strip-components=1 --wildcards '*/cargo-about'; \
+    rm /tmp/about.tar.gz
+WORKDIR /src
+COPY . .
+RUN mkdir /about /licenses; \
+    cp about.hbs /about/; \
+    sed '1,/<body>/d; /<\/body>/,$d' "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" > /about/rust-library.hbs; \
+    cargo about generate --fail --locked --name about -o /licenses/NOTICES.html /about; \
+    touch -d @0 /licenses /licenses/NOTICES.html
+
+FROM scratch AS notices
+COPY --from=build-notices /licenses/NOTICES.html /NOTICES.html
+
+# Its files carry a fixed time, which rewrite-timestamp keeps: BuildKit reuses a layer by its files' contents, so
+# a layer cached from another commit's build must match one built at this commit's SOURCE_DATE_EPOCH.
+FROM scratch
+COPY --from=build /l8s-gateway /l8s-gateway
+COPY --from=build-notices /licenses /licenses
 USER 10002:10002
 ENTRYPOINT ["/l8s-gateway"]

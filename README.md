@@ -91,6 +91,8 @@ Questions and ideas are welcome in an issue or on [Lemonade's Discord](https://d
 
 Lemonnetes is an open-source project, licensed under the [Apache License 2.0](LICENSE).
 
+[THIRD-PARTY.md](THIRD-PARTY.md) lists the third-party code in what each release publishes, and the licenses of the models the docs use.
+
 <p align="center">
   <img alt="Capt. Lemon, the Lemonnetes captain, waving and steering a ship's wheel" title="Capt. Lemon" src="docs/assets/brand/mascot.svg" width="120">
   <br>

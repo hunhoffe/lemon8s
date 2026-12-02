@@ -1,4 +1,4 @@
-{{- if and .Values.gateway.image .Values.clusterResources }}
+{{- if and .Values.gateway.enabled .Values.clusterResources }}
 {{- $name := include "l8s.clusterName" . }}
 # Control places engines by their Node's readiness, so the gateway reads Nodes.
 apiVersion: rbac.authorization.k8s.io/v1

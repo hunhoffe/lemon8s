@@ -3,13 +3,13 @@ kind: Service
 metadata:
   name: {{ .Release.Name }}
   labels:
-    {{- if .Values.gateway.image }}
+    {{- if .Values.gateway.enabled }}
     {{- include "l8s.gatewayLabels" . | nindent 4 }}
     {{- else }}
     {{- include "l8s.labels" . | nindent 4 }}
     {{- end }}
 spec:
-  {{- if .Values.gateway.image }}
+  {{- if .Values.gateway.enabled }}
   type: {{ .Values.service.type }}
   selector:
     {{- include "l8s.gatewaySelectorLabels" . | nindent 4 }}
@@ -25,7 +25,7 @@ spec:
       port: {{ .Values.service.port }}
       targetPort: http
   {{- end }}
-{{- if or .Values.gateway.image .Values.engines }}
+{{- if or .Values.gateway.enabled .Values.engines }}
 ---
 # Lemonade inside the cluster, for the gateway. Its EndpointSlices tell control whether Lemonade
 # is ready.

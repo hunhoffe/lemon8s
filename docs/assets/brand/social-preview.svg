@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-labelledby="t">
   <title id="t">Lemonnetes: Refreshingly orchestrated local AI</title>
   <rect width="1280" height="640" fill="#FFE566"/>
-  <g transform="translate(178.7 130) scale(1.4)">
+  <g transform="translate(138.8 130) scale(1.4)">
     <g fill="#1F2328">
       <path d="M61.5 27 V21 C61.5 19 59.5 18 59.5 13.5 A4.5 4.5 0 0 1 68.5 13.5 C68.5 18 66.5 19 66.5 21 V27 Z M66.5 101 V107 C66.5 109 68.5 110 68.5 114.5 A4.5 4.5 0 0 1 59.5 114.5 C59.5 110 61.5 109 61.5 107 V101 Z"/>
       <path d="M61.5 27 V21 C61.5 19 59.5 18 59.5 13.5 A4.5 4.5 0 0 1 68.5 13.5 C68.5 18 66.5 19 66.5 21 V27 Z M66.5 101 V107 C66.5 109 68.5 110 68.5 114.5 A4.5 4.5 0 0 1 59.5 114.5 C59.5 110 61.5 109 61.5 107 V101 Z" transform="rotate(45 64 64)"/>
@@ -18,10 +18,11 @@
       <path d="M64 60 V100 M64 74 A14 14 0 0 1 92 74 V100 M92 74 A14 14 0 0 1 120 74 V100"/>
       <path d="M172 80 A20 20 0 1 1 132 80 A20 20 0 1 1 172 80"/>
       <path d="M184 60 V100 M184 76 A16 16 0 0 1 216 76 V100"/>
-      <path d="M228 80 H268 A20 20 0 1 0 262.14 94.14"/>
-      <path d="M287 44 V88 A12 12 0 0 0 299 100 M277 60 H299"/>
-      <path d="M308 80 H348 A20 20 0 1 0 342.14 94.14"/>
-      <path d="M382.39 65 A12 10 0 1 0 372 80 A12 10 0 1 1 361.61 95"/>
+      <path d="M228 60 V100 M228 76 A16 16 0 0 1 260 76 V100"/>
+      <path d="M272 80 H312 A20 20 0 1 0 306.14 94.14"/>
+      <path d="M331 44 V88 A12 12 0 0 0 343 100 M321 60 H343"/>
+      <path d="M352 80 H392 A20 20 0 1 0 386.14 94.14"/>
+      <path d="M426.39 65 A12 10 0 1 0 416 80 A12 10 0 1 1 405.61 95"/>
     </g>
   </g>
   <g transform="translate(211.24 343.2) scale(0.66)" fill="none" stroke="#1F2328" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">

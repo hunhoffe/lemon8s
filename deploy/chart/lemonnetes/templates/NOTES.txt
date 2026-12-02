@@ -1,4 +1,4 @@
-{{- if .Values.gateway.image }}
+{{- if .Values.gateway.enabled }}
 The gateway serves HTTPS on port {{ .Values.service.port }}. Wait for it, find its address, and
 save the certificate apps must trust:
 

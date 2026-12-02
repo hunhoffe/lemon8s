@@ -97,7 +97,7 @@ selector=app.kubernetes.io/instance=$release,app.kubernetes.io/component=lemonad
 node=$(kubectl -n "$namespace" get pod -l "$selector" -o jsonpath='{.items[0].spec.nodeName}' 2>/dev/null || true)
 [ -n "$node" ] || node=$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')
 helm upgrade --install "$release" deploy/chart/lemonnetes --namespace "$namespace" --timeout 30m --reset-then-reuse-values "${first[@]}" \
-  -f deploy/coder/demo.yaml --set gateway.image="$gateway_image" --set node="$node"
+  -f deploy/coder/demo.yaml --set gateway.enabled=true --set gateway.image="$gateway_image" --set node="$node"
 if [ -n "$built" ]; then
   # An image built again keeps its tag, so the gateway restarts to run it.
   kubectl -n "$namespace" rollout restart "deploy/$release-gateway"

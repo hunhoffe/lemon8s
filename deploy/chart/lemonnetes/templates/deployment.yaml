@@ -3,7 +3,7 @@
 {{- $requests := deepCopy ((.Values.resources).requests | default dict) }}
 {{- /* With the gateway, a memory request keeps Lemonade from being the first pod a node short of
 memory evicts; a memory limit alone already sets the request, as Kubernetes defaults it. */}}
-{{- if and .Values.gateway.image (not (hasKey $requests "memory")) (not (hasKey $limits "memory")) }}
+{{- if and .Values.gateway.enabled (not (hasKey $requests "memory")) (not (hasKey $limits "memory")) }}
 {{- $_ := set $requests "memory" (printf "%dMi" (add 512 (mul (len (.Values.engines | default list)) .Values.engineMemoryMiB))) }}
 {{- end }}
 apiVersion: apps/v1
@@ -39,7 +39,7 @@ spec:
         {{- with include "l8s.deviceGroups" . }}
         {{- . | nindent 8 }}
         {{- end }}
-      {{- if and .Values.gateway.image .Values.priority }}
+      {{- if and .Values.gateway.enabled .Values.priority }}
       priorityClassName: {{ include "l8s.priorityClass" . }}
       {{- end }}
       {{- with include "l8s.placement" . }}

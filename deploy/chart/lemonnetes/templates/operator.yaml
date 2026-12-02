@@ -1,4 +1,4 @@
-{{- if .Values.gateway.image }}
+{{- if .Values.gateway.enabled }}
 # What `l8s session` needs: members of the l8s:operators group issue, list, and close
 # keys, within the maximum lifetime the gateway's Deployment sets. Bind your operators to the
 # group in your cluster's authentication.

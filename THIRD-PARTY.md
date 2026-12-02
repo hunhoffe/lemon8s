@@ -1,0 +1,39 @@
+# Third-party software
+
+Lemonnetes is under the [Apache License 2.0](LICENSE). Its gateway and its `l8s` CLI hold third-party code, and its docs use third-party models; this page lists both.
+
+## What a release publishes
+
+- **The chart**, `lemonnetes-<version>.tgz`, also on ghcr.io: Lemonnetes's own templates. It runs Lemonade's image, which Lemonnetes doesn't publish, under Lemonade's licenses.
+- **The gateway's image**, `ghcr.io/lemonade-sdk/l8s-gateway`, for amd64 and arm64: on an empty base, only the gateway's statically linked binary and the notices, at `/licenses/NOTICES.html`.
+- **The `l8s` CLI**, for Linux, macOS, and Windows, each on amd64 and arm64.
+- **`NOTICES.html`**, the same notices the image carries: the license texts of all the third-party code below.
+- **`SHA256SUMS`**, each file's SHA-256.
+
+`docker build --target notices --output <directory> crates` writes the notices for any commit.
+
+## What the gateway and the CLI contain
+
+Besides Lemonnetes's own code:
+
+- **Rust crates**, each under Apache-2.0, MIT, BSD-3-Clause, ISC, Zlib, or Unicode-3.0, and the root certificates' data under CDLA-Permissive-2.0. CI refuses any other license, with [cargo-deny](crates/deny.toml).
+- **Rust's standard library**, under Apache-2.0 or MIT, with the crates it's built from.
+- **Runtimes**, linked statically:
+  - in the gateway and the Linux CLI: musl and zig's own runtime code, under MIT, and LLVM's libunwind, under Apache-2.0 with LLVM's exception;
+  - in the Windows CLI for amd64: the MinGW-w64 runtime, under the Zope Public License 2.1 and permissive licenses, winpthreads, under MIT and BSD-3-Clause, and GCC's runtime library, under the GPL version 3 with the GCC Runtime Library Exception;
+  - in the Windows CLI for arm64: the MinGW-w64 runtime, zig's own runtime code, and LLVM's libunwind;
+  - in the macOS CLI, none: it calls macOS's own libraries.
+
+None of this code is copyleft except GCC's runtime library, whose exception lets the Windows CLI be distributed under any terms. So redistributing the image or the CLI as published obliges no offer of source code, only the notices passed on with it.
+
+## Models
+
+Lemonnetes doesn't distribute models. Its docs use these, each under Apache-2.0 according to its Hugging Face card, which links Qwen's license:
+
+| Model | License |
+| --- | --- |
+| [unsloth/Qwen3-0.6B-GGUF](https://huggingface.co/unsloth/Qwen3-0.6B-GGUF) | [Apache-2.0](https://huggingface.co/Qwen/Qwen3-0.6B/blob/main/LICENSE) |
+| [unsloth/Qwen3-4B-Instruct-2507-GGUF](https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF) | [Apache-2.0](https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507/blob/main/LICENSE) |
+| [unsloth/Qwen3.6-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-GGUF) | [Apache-2.0](https://huggingface.co/Qwen/Qwen3.6-35B-A3B/blob/main/LICENSE) |
+
+An operator who declares a model in the chart's values, or loads one into Lemonade, accepts that model's license.

@@ -24,6 +24,7 @@ engines:
     ctxSize: 8192
 node: node-a
 gateway:
+  enabled: true
   image: ghcr.io/example/l8s-gateway:dev
   resources:
     requests:

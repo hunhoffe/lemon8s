@@ -315,6 +315,7 @@ tests:
       engines:
         - {name: finance, model: Qwen3-0.6B, tags: [finance], ctxSize: 8192}
         - {name: legal, model: Qwen3-0.6B, tags: [legal], ctxSize: 8192}
+      gateway.enabled: true
       gateway.image: l8s-gateway:test
     asserts:
       - equal:
@@ -336,6 +337,7 @@ tests:
     template: deployment.yaml
     set:
       devices: null
+      gateway.enabled: true
       gateway.image: l8s-gateway:test
       resources:
         limits:
@@ -351,6 +353,7 @@ tests:
     template: deployment.yaml
     set:
       devices: null
+      gateway.enabled: true
       gateway.image: l8s-gateway:test
       resources:
         requests:
@@ -366,6 +369,7 @@ tests:
     template: deployment.yaml
     set:
       devices: null
+      gateway.enabled: true
       gateway.image: l8s-gateway:test
       resources:
         requests:
@@ -399,6 +403,7 @@ tests:
     template: deployment.yaml
     set:
       devices: null
+      gateway.enabled: true
       gateway.image: l8s-gateway:test
     asserts:
       - equal:

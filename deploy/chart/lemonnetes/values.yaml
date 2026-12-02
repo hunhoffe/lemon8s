@@ -46,7 +46,10 @@ priority: 100000
 node: ""
 
 gateway:
-  # The gateway's image, built from crates/Dockerfile.
+  # Serve Lemonade through the gateway: HTTPS, a key per person, and engines by tags of data.
+  enabled: false
+  # The gateway's image. A released chart pins the one its release published; a chart from the
+  # repository needs one built from crates/Dockerfile.
   image: ""
   # Requests equal to limits make it Guaranteed, so the kernel kills other pods before it when
   # memory runs out; the memory limit bounds what many large requests at once can take.

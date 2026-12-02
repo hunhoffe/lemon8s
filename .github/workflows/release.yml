@@ -7,20 +7,201 @@ on:
       - deploy/chart/lemonnetes/Chart.yaml
   release:
     types: [published]
+  # A dry run: build and check everything a release publishes, and publish nothing.
+  pull_request:
+  workflow_dispatch:
 
 permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   HELM_VERSION: v4.3.2
   HELM_SHA256: d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983
+  BUILDKIT: docker.io/moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+  SYFT: docker.io/anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a
+  REGISTRY: docker.io/library/registry:3@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c
+  IMAGE: ghcr.io/lemonade-sdk/l8s-gateway
 
 defaults:
   run:
     shell: bash
 
 jobs:
+  # Each build runs twice, on two runners, so a build the tag's run couldn't repeat byte for byte fails before a draft.
+  image:
+    name: Build the gateway's image${{ matrix.again && ', again on another runner' || '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        again: [false, true]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - &buildkit
+        name: BuildKit
+        run: docker buildx create --use --driver docker-container --driver-opt "image=$BUILDKIT" --bootstrap
+
+      - name: Build the image for amd64 and arm64
+        run: |
+          # The commit's time, so that a rebuild at the tag matches the draft's image byte for byte.
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          export SOURCE_DATE_EPOCH
+          mkdir "$RUNNER_TEMP/image"
+          docker buildx build --platform linux/amd64,linux/arm64 --provenance=false --sbom=false \
+            --output "type=oci,dest=$RUNNER_TEMP/image/gateway.tar,rewrite-timestamp=true" crates
+          tar -xOf "$RUNNER_TEMP/image/gateway.tar" index.json | jq -r '.manifests[0].digest' > "$RUNNER_TEMP/image/digest"
+          echo "The gateway's image is $IMAGE@$(cat "$RUNNER_TEMP/image/digest")." | tee -a "$GITHUB_STEP_SUMMARY"
+          # From the build's cache: the notices in the image, which the release attaches too.
+          docker buildx build --target notices --output "type=local,dest=$RUNNER_TEMP/image" crates
+
+      - name: Push it to a registry of this job's own, as publish pushes it to ghcr.io, keeping its digest
+        if: ${{ !matrix.again }}
+        run: |
+          docker run -d -p 127.0.0.1:5000:5000 "$REGISTRY"
+          curl -fsS --retry 30 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:5000/v2/
+          skopeo copy --all --preserve-digests --dest-tls-verify=false \
+            "oci-archive:$RUNNER_TEMP/image/gateway.tar" docker://localhost:5000/l8s-gateway:dry-run
+          pushed=sha256:$(skopeo inspect --raw --tls-verify=false docker://localhost:5000/l8s-gateway:dry-run | sha256sum | cut -d' ' -f1)
+          [ "$pushed" = "$(cat "$RUNNER_TEMP/image/digest")" ]
+
+      - name: An SBOM for each architecture, from the crates cargo-auditable recorded
+        if: ${{ !matrix.again }}
+        run: |
+          for arch in amd64 arm64; do
+            docker run --rm --user "$(id -u):$(id -g)" --tmpfs /tmp:mode=1777 -e HOME=/tmp -v "$RUNNER_TEMP/image:/image" -w /image "$SYFT" \
+              scan oci-archive:gateway.tar --platform "linux/$arch" -o "spdx-json=gateway-$arch.spdx.json" -q
+            jq -e '[.packages[].externalRefs[]?.referenceLocator | select(startswith("pkg:cargo/kube-client@"))] | length == 1' \
+              "$RUNNER_TEMP/image/gateway-$arch.spdx.json" >/dev/null
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.again && 'again-image' || 'image' }}
+          path: ${{ matrix.again && format('{0}/image/digest', runner.temp) || format('{0}/image/', runner.temp) }}
+
+  cli:
+    name: Build the CLI for ${{ matrix.build.platform }}${{ matrix.again && ', again on another runner' || '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        again: [false, true]
+        build:
+          - {target: cli, platform: linux/amd64, file: l8s-linux-amd64}
+          - {target: cli, platform: linux/arm64, file: l8s-linux-arm64}
+          - {target: cli-windows, platform: windows/amd64, file: l8s-windows-amd64.exe}
+          - {target: cli-windows-arm64, platform: windows/arm64, file: l8s-windows-arm64.exe}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - *buildkit
+
+      - name: Build it
+        env:
+          FILE: ${{ matrix.build.file }}
+          PLATFORM: ${{ matrix.build.platform }}
+          TARGET: ${{ matrix.build.target }}
+        run: |
+          docker buildx build --platform "$PLATFORM" --target "$TARGET" --output "type=local,dest=$RUNNER_TEMP/build" crates
+          mkdir "$RUNNER_TEMP/cli"
+          mv "$RUNNER_TEMP"/build/l8s* "$RUNNER_TEMP/cli/$FILE"
+          file "$RUNNER_TEMP/cli/$FILE" | tee "$RUNNER_TEMP/file"
+          if [[ $PLATFORM == linux/* ]] && ! grep -qE 'statically linked|static-pie linked' "$RUNNER_TEMP/file"; then
+            echo "::error::$FILE must be linked statically, to run on any distribution"
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.again && 'again' || 'cli' }}-${{ matrix.build.file }}
+          path: ${{ runner.temp }}/cli/
+
+  cli-macos:
+    name: Build the CLI for macOS${{ matrix.again && ', again on another runner' || '' }}
+    runs-on: macos-15
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        again: [false, true]
+    env:
+      # One Xcode, by its path, so that a rebuild at the tag links the draft's binaries byte for byte.
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    defaults:
+      run:
+        working-directory: crates
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build it for arm64 and amd64
+        run: |
+          rustup toolchain install
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          cargo build --release --locked -p cli --target aarch64-apple-darwin --target x86_64-apple-darwin
+          mkdir "$RUNNER_TEMP/cli"
+          cp target/aarch64-apple-darwin/release/l8s "$RUNNER_TEMP/cli/l8s-macos-arm64"
+          cp target/x86_64-apple-darwin/release/l8s "$RUNNER_TEMP/cli/l8s-macos-amd64"
+          file "$RUNNER_TEMP"/cli/*
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.again && 'again-macos' || 'cli-macos' }}
+          path: ${{ runner.temp }}/cli/
+
+  cli-check:
+    name: Run the CLI on ${{ matrix.runner }}
+    needs: [cli, cli-macos]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, file: l8s-linux-amd64}
+          - {runner: ubuntu-24.04-arm, file: l8s-linux-arm64}
+          - {runner: macos-15, file: l8s-macos-arm64}
+          - {runner: macos-15-intel, file: l8s-macos-amd64}
+          - {runner: windows-2025, file: l8s-windows-amd64.exe}
+          - {runner: windows-11-arm, file: l8s-windows-arm64.exe}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: cli-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/cli
+
+      - name: It prints the chart's custom resource definitions
+        env:
+          FILE: ${{ matrix.file }}
+        run: |
+          chmod +x "$RUNNER_TEMP/cli/$FILE"
+          # Windows checks the chart out with CRLF.
+          diff <("$RUNNER_TEMP/cli/$FILE" crds) <(tr -d '\r' < deploy/chart/lemonnetes/crds/l8s.yaml)
+
   package:
-    name: Package the chart
+    name: Package the chart, and check the release's files
+    needs: [image, cli, cli-macos, cli-check]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -28,6 +209,7 @@ jobs:
     outputs:
       version: ${{ steps.package.outputs.version }}
       epoch: ${{ steps.package.outputs.epoch }}
+      digest: ${{ steps.package.outputs.digest }}
       draft: ${{ steps.decide.outputs.draft }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -43,16 +225,53 @@ jobs:
           tar -xzf "$RUNNER_TEMP/helm.tar.gz" -C "$RUNNER_TEMP/bin" --strip-components=1 linux-amd64/helm
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
-      - name: Package the chart
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: cli-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/release
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image
+          path: ${{ runner.temp }}/image
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: again-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/again
+
+      - name: The other runners built the same image and CLI, byte for byte, as the tag's run must to publish
+        run: |
+          cmp "$RUNNER_TEMP/again/digest" "$RUNNER_TEMP/image/digest"
+          [ "$(find "$RUNNER_TEMP/again" -name 'l8s-*' | wc -l)" = 6 ]
+          for file in "$RUNNER_TEMP"/again/l8s-*; do
+            cmp "$file" "$RUNNER_TEMP/release/$(basename "$file")"
+          done
+
+      - name: Package the chart, with the gateway's image pinned by digest, add the notices, and write the checksums
         id: package
         run: |
           version=$(sed -n 's/^version: //p' deploy/chart/lemonnetes/Chart.yaml)
           # The commit's time, not the checkout's, so that a rebuild at the tag matches the draft's archive byte for byte.
           epoch=$(git log -1 --format=%ct)
-          SOURCE_DATE_EPOCH=$epoch helm package deploy/chart/lemonnetes -d "$RUNNER_TEMP/chart"
-          helm show chart "$RUNNER_TEMP/chart/lemonnetes-$version.tgz"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "epoch=$epoch" >> "$GITHUB_OUTPUT"
+          digest=$(tar -xOf "$RUNNER_TEMP/image/gateway.tar" index.json | jq -r '.manifests[0].digest')
+          values=deploy/chart/lemonnetes/values.yaml
+          [ "$(grep -c '^  image: ""$' "$values")" = 1 ]
+          sed -i "s|^  image: \"\"$|  image: $IMAGE:$version@$digest|" "$values"
+          SOURCE_DATE_EPOCH=$epoch helm package deploy/chart/lemonnetes -d "$RUNNER_TEMP/release"
+          helm show chart "$RUNNER_TEMP/release/lemonnetes-$version.tgz"
+          helm show values "$RUNNER_TEMP/release/lemonnetes-$version.tgz" | grep -xF "  image: $IMAGE:$version@$digest"
+          cp "$RUNNER_TEMP/image/NOTICES.html" "$RUNNER_TEMP/release/"
+          cd "$RUNNER_TEMP/release"
+          LC_ALL=C sha256sum "lemonnetes-$version.tgz" l8s-* NOTICES.html | tee SHA256SUMS
+          [ "$(wc -l < SHA256SUMS)" = 8 ]
+          {
+            echo "version=$version"
+            echo "epoch=$epoch"
+            echo "digest=$digest"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Draft a release only if this push changed the version to an unreleased alpha
         id: decide
@@ -76,11 +295,13 @@ jobs:
             echo "This drafts nothing: the version is $VERSION, and was $previous." | tee -a "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Write the notes' alpha warning
+      - name: Write the notes' alpha warning, and how to verify the release's files
         env:
+          DIGEST: ${{ steps.package.outputs.digest }}
           VERSION: ${{ steps.package.outputs.version }}
         run: |
-          cat > "$RUNNER_TEMP/chart/notes.md" <<EOF
+          mkdir "$RUNNER_TEMP/notes"
+          cat > "$RUNNER_TEMP/notes/notes.md" <<EOF
           > [!WARNING]
           > **Alpha.** Lemonnetes is an experimental prototype. Expect breaking changes, and don't rely on it.
 
@@ -93,10 +314,14 @@ jobs:
           \`\`\`
 
           Then install the file you verified with the README's [Try it](https://github.com/lemonade-sdk/lemonnetes/blob/v$VERSION/README.md#try-it) steps, with \`lemonnetes-$VERSION.tgz\` in place of \`oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version $VERSION\`.
-          EOF
-          cat "$RUNNER_TEMP/chart/notes.md" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Check the published release against this tag's chart
+          With \`gateway.enabled\`, the chart runs the gateway's image by its digest, \`$IMAGE:$VERSION@$DIGEST\`, for amd64 and arm64. The \`l8s\` CLI, which issues people's keys, is attached for Linux, macOS, and Windows, each on amd64 and arm64, with every file's SHA-256 in \`SHA256SUMS\`; verify the one you download as you verify the chart.
+
+          \`NOTICES.html\` holds the licenses of the third-party code in the gateway's image, which carries it at \`/licenses/NOTICES.html\`, and in the CLI; [THIRD-PARTY.md](https://github.com/lemonade-sdk/lemonnetes/blob/v$VERSION/THIRD-PARTY.md) sums them up.
+          EOF
+          cat "$RUNNER_TEMP/notes/notes.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check the published release against this tag's files
         if: github.event_name == 'release'
         env:
           GH_REPO: ${{ github.repository }}
@@ -119,21 +344,24 @@ jobs:
               exit 1
               ;;
           esac
-          if ! gh release view "$TAG" --json isPrerelease,body,assets \
-            --jq '.isPrerelease and (.body | startswith("> [!WARNING]")) and (.assets | length == 1)' | grep -qx true; then
-            echo "::error::$TAG must stay a pre-release with its alpha warning first and only lemonnetes-$VERSION.tgz attached; fix the release, then re-run this job"
+          if ! gh release view "$TAG" --json isPrerelease,body \
+            --jq '.isPrerelease and (.body | startswith("> [!WARNING]"))' | grep -qx true; then
+            echo "::error::$TAG must stay a pre-release with its alpha warning first; fix the release, then re-run this job"
             exit 1
           fi
-          gh release download "$TAG" --pattern "lemonnetes-$VERSION.tgz" --dir "$RUNNER_TEMP/released"
-          if ! cmp "$RUNNER_TEMP/released/lemonnetes-$VERSION.tgz" "$RUNNER_TEMP/chart/lemonnetes-$VERSION.tgz"; then
-            echo "::error::The release's lemonnetes-$VERSION.tgz isn't the chart packaged from $TAG"
+          gh release download "$TAG" --dir "$RUNNER_TEMP/released"
+          # The chart pins the image's digest, so a matching chart also means a matching image.
+          if ! diff -r "$RUNNER_TEMP/released" "$RUNNER_TEMP/release"; then
+            echo "::error::The release's files aren't the ones built from $TAG: the lines above list each that differs, is missing, or is extra"
             exit 1
           fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: chart
-          path: ${{ runner.temp }}/chart/
+          name: release
+          path: |
+            ${{ runner.temp }}/release/
+            ${{ runner.temp }}/notes/
 
   draft:
     name: Draft the release
@@ -148,10 +376,10 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: chart
-          path: ${{ runner.temp }}/chart
+          name: release
+          path: ${{ runner.temp }}
 
-      - name: Draft a pre-release of this commit, with the chart and generated notes
+      - name: Draft a pre-release of this commit, with the chart, the CLI, the notices, the checksums, and generated notes
         env:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
@@ -162,16 +390,16 @@ jobs:
             exit 1
           fi
           previous=$(gh release list --exclude-drafts --limit 1 --json tagName --jq '.[].tagName')
-          gh release create "v$VERSION" "$RUNNER_TEMP/chart/lemonnetes-$VERSION.tgz" --draft --prerelease \
-            --target "$GITHUB_SHA" --title "Lemonnetes $VERSION" --notes-file "$RUNNER_TEMP/chart/notes.md" \
+          gh release create "v$VERSION" "$RUNNER_TEMP"/release/* --draft --prerelease \
+            --target "$GITHUB_SHA" --title "Lemonnetes $VERSION" --notes-file "$RUNNER_TEMP/notes/notes.md" \
             --generate-notes ${previous:+--notes-start-tag "$previous"}
 
   publish:
-    name: Push the chart to ghcr.io and attest it
+    name: Push the chart and the image to ghcr.io, and attest every file
     needs: package
     if: github.event_name == 'release' && github.repository == 'lemonade-sdk/lemonnetes'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     environment: release
     permissions:
       attestations: write
@@ -180,10 +408,35 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: chart
-          path: ${{ runner.temp }}/chart
+          name: release
+          path: ${{ runner.temp }}
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image
+          path: ${{ runner.temp }}/image
 
       - *helm
+
+      - name: Push the gateway's image
+        id: image
+        env:
+          DIGEST: ${{ needs.package.outputs.digest }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.package.outputs.version }}
+        run: |
+          auth=$RUNNER_TEMP/auth.json
+          skopeo login --authfile "$auth" ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GH_TOKEN"
+          skopeo copy --authfile "$auth" --all --preserve-digests "oci-archive:$RUNNER_TEMP/image/gateway.tar" "docker://$IMAGE:$VERSION"
+          pushed=sha256:$(skopeo inspect --authfile "$auth" --raw "docker://$IMAGE:$VERSION" | sha256sum | cut -d' ' -f1)
+          if [ "$pushed" != "$DIGEST" ]; then
+            echo "::error::$IMAGE:$VERSION is $pushed, not the chart's $DIGEST"
+            exit 1
+          fi
+          index=$(tar -xOf "$RUNNER_TEMP/image/gateway.tar" "blobs/sha256/${DIGEST#sha256:}")
+          for arch in amd64 arm64; do
+            echo "$arch=$(jq -r --arg arch "$arch" '.manifests[] | select(.platform.architecture == $arch) | .digest' <<< "$index")" >> "$GITHUB_OUTPUT"
+          done
 
       - name: Push the chart
         id: push
@@ -192,7 +445,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.package.outputs.version }}
         run: |
-          chart=$RUNNER_TEMP/chart/lemonnetes-$VERSION.tgz
+          chart=$RUNNER_TEMP/release/lemonnetes-$VERSION.tgz
           # helm push records the archive's modification time, so a re-run pushes the same manifest.
           touch -d "@$EPOCH" "$chart"
           helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GH_TOKEN"
@@ -204,13 +457,45 @@ jobs:
           fi
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
-      - name: Attest the chart's archive
+      - name: Attest the chart's archive, the CLI, and the notices
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: ${{ runner.temp }}/chart/lemonnetes-${{ needs.package.outputs.version }}.tgz
+          subject-checksums: ${{ runner.temp }}/release/SHA256SUMS
 
       - name: Attest the chart on ghcr.io
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-name: ghcr.io/lemonade-sdk/charts/lemonnetes
           subject-digest: ${{ steps.push.outputs.digest }}
+
+      - name: Attest the gateway's image
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ needs.package.outputs.digest }}
+
+      - name: Attest the image for amd64
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.image.outputs.amd64 }}
+
+      - name: Attest the image for arm64
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.image.outputs.arm64 }}
+
+      - name: Attest the image's SBOM for amd64
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.image.outputs.amd64 }}
+          sbom-path: ${{ runner.temp }}/image/gateway-amd64.spdx.json
+
+      - name: Attest the image's SBOM for arm64
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.image.outputs.arm64 }}
+          sbom-path: ${{ runner.temp }}/image/gateway-arm64.spdx.json
