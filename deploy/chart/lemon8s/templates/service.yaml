@@ -27,8 +27,8 @@ spec:
   {{- end }}
 {{- if or .Values.gateway.image .Values.engines }}
 ---
-# Lemonade inside the cluster, for the gateway. Its EndpointSlices, labeled as an engine's, tell
-# control whether Lemonade is ready.
+# Lemonade inside the cluster, for the gateway. Its EndpointSlices tell control whether Lemonade
+# is ready.
 apiVersion: v1
 kind: Service
 metadata:

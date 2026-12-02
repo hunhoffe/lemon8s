@@ -40,6 +40,13 @@ const BODY_TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Lemonade sends the headers of an answer that isn't streamed only once it's done.
 const HEADERS_TIMEOUT: Duration = Duration::from_secs(600);
+/// How long a Messages API stream may go without a byte from its engine, unless the idle timeout
+/// is longer: Lemonade's converter drops its own heartbeats there, so a prefill sends nothing at
+/// all. As long as an answer that isn't streamed gets.
+const MESSAGES_SILENCE: Duration = HEADERS_TIMEOUT;
+/// How often a Messages API stream gets a ping while its engine is silent between events.
+const PING_EVERY: Duration = Duration::from_secs(1);
+const PING: &[u8] = b"event: ping\ndata: {\"type\": \"ping\"}\n\n";
 /// Requests that may wait for an engine, beyond those it works on, until P5c's queue.
 const ENGINE_WAITING: usize = 32;
 
@@ -116,10 +123,24 @@ fn full(status: StatusCode, content_type: &'static str, body: impl Into<Bytes>) 
     response
 }
 
-/// A refusal in the shape `OpenAI` clients parse.
-fn refused(refusal: &Refusal) -> Response<Body> {
-    let body =
-        json!({"error": {"message": refusal.message, "type": "lemon8s", "code": refusal.code}});
+/// A refusal in the shape `OpenAI` clients parse, or Anthropic's on the Messages API, whose type
+/// its clients read the status by and whose message carries the code.
+fn refused(refusal: &Refusal, anthropic: bool) -> Response<Body> {
+    let body = if anthropic {
+        let kind = match refusal.status {
+            StatusCode::UNAUTHORIZED => "authentication_error",
+            StatusCode::FORBIDDEN => "permission_error",
+            StatusCode::NOT_FOUND => "not_found_error",
+            StatusCode::TOO_MANY_REQUESTS => "rate_limit_error",
+            StatusCode::SERVICE_UNAVAILABLE => "overloaded_error",
+            status if status.is_server_error() => "api_error",
+            _ => "invalid_request_error",
+        };
+        let message = format!("{}: {}", refusal.code, refusal.message);
+        json!({"type": "error", "error": {"type": kind, "message": message}})
+    } else {
+        json!({"error": {"message": refusal.message, "type": "lemon8s", "code": refusal.code}})
+    };
     full(refusal.status, "application/json", body.to_string())
 }
 
@@ -150,7 +171,11 @@ impl Gateway {
             body_budget_size: body_budget,
             idle_timeout,
             engine_parallel,
-            client: Client::builder(TokioExecutor::new()).build(connector),
+            // Lemonade closes a connection after a streamed answer though it says keep-alive, so a
+            // reused one can fail a request already sent.
+            client: Client::builder(TokioExecutor::new())
+                .pool_max_idle_per_host(0)
+                .build(connector),
             engines: Mutex::default(),
         }
     }
@@ -163,6 +188,7 @@ impl Gateway {
         B: http_body::Body<Data = Bytes>,
         B::Error: Into<BoxError>,
     {
+        let anthropic = request.uri().path() == "/v1/messages";
         let route = match (request.method(), request.uri().path()) {
             (&Method::GET, "/readyz") => {
                 return Ok(match self.control.current() {
@@ -173,32 +199,45 @@ impl Gateway {
             (&Method::GET, "/v1/models") => None,
             (&Method::POST, "/v1/chat/completions") => Some(Route::ChatCompletions),
             (&Method::POST, "/v1/responses") => Some(Route::Responses),
-            (_, "/v1/models" | "/v1/chat/completions" | "/v1/responses") => {
-                return Ok(refused(&Refusal::new(
-                    StatusCode::METHOD_NOT_ALLOWED,
-                    "method_not_allowed",
-                    "this route doesn't take that method",
-                )));
+            (&Method::POST, "/v1/messages") => Some(Route::Messages),
+            (_, "/v1/models" | "/v1/chat/completions" | "/v1/responses" | "/v1/messages") => {
+                return Ok(refused(
+                    &Refusal::new(
+                        StatusCode::METHOD_NOT_ALLOWED,
+                        "method_not_allowed",
+                        "this route doesn't take that method",
+                    ),
+                    anthropic,
+                ));
             }
             _ => {
-                return Ok(refused(&Refusal::new(
-                    StatusCode::NOT_FOUND,
-                    "route_not_served",
-                    "the gateway serves /v1/chat/completions, /v1/responses, and /v1/models",
-                )));
+                return Ok(refused(
+                    &Refusal::new(
+                        StatusCode::NOT_FOUND,
+                        "route_not_served",
+                        "the gateway serves /v1/chat/completions, /v1/responses, /v1/messages, and /v1/models",
+                    ),
+                    false,
+                ));
             }
         };
-        let key = request
-            .headers()
+        let headers = request.headers();
+        // Anthropic's clients send their key as x-api-key unless given a bearer token.
+        let key = headers
             .get(AUTHORIZATION)
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.strip_prefix("Bearer "))
+            .or_else(|| {
+                headers
+                    .get("x-api-key")
+                    .and_then(|value| value.to_str().ok())
+            })
             .map(str::trim)
             .filter(|key| !key.is_empty())
             .map(KeyHash::of);
         // A caller without a valid key gets its refusal and loses the connection.
         let unauthenticated = |refusal: &Refusal| {
-            let mut response = refused(refusal);
+            let mut response = refused(refusal, anthropic);
             response
                 .headers_mut()
                 .insert(CONNECTION, HeaderValue::from_static("close"));
@@ -216,7 +255,7 @@ impl Gateway {
             Some(route) => self
                 .forward(route, key, request)
                 .await
-                .unwrap_or_else(|refusal| refused(&refusal)),
+                .unwrap_or_else(|refusal| refused(&refusal, anthropic)),
         };
         // Once the session is known, every answer carries its label, refusals included.
         Ok(labeled(response, &label))
@@ -236,7 +275,7 @@ impl Gateway {
                 let body = json!({"object": "list", "data": data});
                 full(StatusCode::OK, "application/json", body.to_string())
             }
-            Err(reply) => refused(&reply.into()),
+            Err(reply) => refused(&reply.into(), false),
         }
     }
 
@@ -355,11 +394,14 @@ impl Gateway {
             })
             .clone();
         let busy = || {
-            let mut busy = refused(&Refusal::new(
-                StatusCode::TOO_MANY_REQUESTS,
-                "engine_busy",
-                "the model's engine for this key is busy; try again shortly",
-            ));
+            let mut busy = refused(
+                &Refusal::new(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "engine_busy",
+                    "the model's engine for this key is busy; try again shortly",
+                ),
+                route == Route::Messages,
+            );
             busy.headers_mut()
                 .insert(RETRY_AFTER, HeaderValue::from_static("1"));
             busy
@@ -449,7 +491,12 @@ impl Gateway {
                     );
                 }
             });
-            Response::new(Tracked::new(incoming, end, self.idle_timeout).boxed())
+            let (silence, pings) = if route == Route::Messages {
+                (self.idle_timeout.max(MESSAGES_SILENCE), true)
+            } else {
+                (self.idle_timeout, false)
+            };
+            Response::new(Tracked::new(incoming, end, silence, pings).boxed())
         } else {
             let answer = tokio::time::timeout(
                 self.idle_timeout,
@@ -483,29 +530,75 @@ impl Gateway {
     }
 }
 
+/// The longest start of a line `Events` keeps: enough for any event that ends an answer.
+const LINE_KEPT: usize = 32;
+
+/// What an engine's event stream has said so far, line by line: whether its last event ends an
+/// answer, as `data: [DONE]` and Anthropic's `message_stop` do and an `error` event doesn't.
+#[derive(Default)]
+struct Events {
+    line: Vec<u8>,
+    /// Whether the event being read ends an answer, once it has a field.
+    event: Option<bool>,
+    /// Whether the last event closed by its blank line ends an answer; one left open is
+    /// discarded, as the event stream format says.
+    ended: bool,
+}
+
+impl Events {
+    fn read(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            if byte != b'\n' {
+                if self.line.len() <= LINE_KEPT {
+                    self.line.push(byte);
+                }
+                continue;
+            }
+            let line = self.line.strip_suffix(b"\r").unwrap_or(&self.line);
+            if line.is_empty() {
+                self.ended = self.event.take().unwrap_or(self.ended);
+            } else if !line.starts_with(b":") {
+                let (field, value) =
+                    line.split_at(line.iter().position(|b| *b == b':').unwrap_or(line.len()));
+                let value = value.strip_prefix(b":").unwrap_or(value);
+                let value = value.strip_prefix(b" ").unwrap_or(value);
+                let ends = (field == b"data" && value == b"[DONE]")
+                    || (field == b"event" && value == b"message_stop");
+                self.event = Some(self.event.unwrap_or(false) || ends);
+            }
+            self.line.clear();
+        }
+    }
+}
+
 /// An engine's streamed answer, passed through frame by frame. `end` learns, once, whether it
-/// was whole: yes at its end; no on an error, after `idle_timeout` of silence, or if the client
-/// went away first.
+/// was whole: yes at its end if its last event ends an answer; no otherwise, on an error, after
+/// `idle_timeout` of silence, or if the client went away first. With `ping`, a ping event goes out
+/// each `PING_EVERY` the engine is silent between events, though not as the engine's output.
 struct Tracked<B> {
     inner: B,
     end: Option<End>,
     idle_timeout: Duration,
     idle: Pin<Box<Sleep>>,
+    ping: Option<Pin<Box<Sleep>>>,
+    events: Events,
 }
 
 impl<B> Tracked<B> {
-    fn new(inner: B, end: End, idle_timeout: Duration) -> Self {
+    fn new(inner: B, end: End, idle_timeout: Duration, pings: bool) -> Self {
         Self {
             inner,
             end: Some(end),
             idle_timeout,
             idle: Box::pin(tokio::time::sleep(idle_timeout)),
+            ping: pings.then(|| Box::pin(tokio::time::sleep(PING_EVERY))),
+            events: Events::default(),
         }
     }
 
     fn finish(&mut self, whole: bool) {
         if let Some(end) = self.end.take() {
-            end(whole);
+            end(whole && self.events.ended);
         }
     }
 }
@@ -528,12 +621,18 @@ where
                 Poll::Ready(None)
             }
             Poll::Ready(Some(Ok(frame))) => {
+                if let Some(data) = frame.data_ref() {
+                    self.events.read(data);
+                }
                 // hyper may stop polling once the body says it's at its end, so the last frame counts too.
                 if self.inner.is_end_stream() {
                     self.finish(true);
                 } else {
                     let deadline = Instant::now() + self.idle_timeout;
                     self.idle.as_mut().reset(deadline);
+                }
+                if let Some(ping) = self.ping.as_mut() {
+                    ping.as_mut().reset(Instant::now() + PING_EVERY);
                 }
                 Poll::Ready(Some(Ok(frame)))
             }
@@ -546,6 +645,18 @@ where
                     self.finish(false);
                     return Poll::Ready(Some(Err("the engine went silent".into())));
                 }
+                let this = &mut *self;
+                if this.end.is_some()
+                    && let Some(ping) = this.ping.as_mut()
+                    && ping.as_mut().poll(cx).is_ready()
+                {
+                    ping.as_mut().reset(Instant::now() + PING_EVERY);
+                    // Polled once more, so the next ping wakes this body.
+                    _ = ping.as_mut().poll(cx);
+                    if this.events.line.is_empty() && this.events.event.is_none() {
+                        return Poll::Ready(Some(Ok(Frame::data(Bytes::from_static(PING)))));
+                    }
+                }
                 Poll::Pending
             }
         }
@@ -556,7 +667,12 @@ where
     }
 
     fn size_hint(&self) -> SizeHint {
-        self.inner.size_hint()
+        // Pings lengthen the body, so its length is known only without them.
+        if self.ping.is_some() {
+            SizeHint::default()
+        } else {
+            self.inner.size_hint()
+        }
     }
 }
 
@@ -605,6 +721,7 @@ mod tests {
             inner,
             Box::new(move |whole| seen.lock().unwrap().push(whole)),
             IDLE,
+            false,
         );
         (body, ends)
     }
@@ -769,19 +886,40 @@ mod tests {
         (ana, session, model, deployment, node, slice)
     }
 
-    #[tokio::test]
-    async fn a_request_whose_client_leaves_before_the_engine_answers_is_ended() {
-        let (control, _sessions) = control();
+    /// A gateway over `control` whose every engine is `engine`, a listener the test answers on.
+    async fn gateway_and_engine(control: Control) -> (Arc<Gateway>, tokio::net::TcpListener) {
         let engine = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = engine.local_addr().unwrap();
         let gateway = Arc::new(Gateway::new(
-            control.clone(),
+            control,
             "lemonade-key".to_owned(),
             Box::new(move |_| format!("http://{address}")),
             ROOMY,
             IDLE,
             PARALLEL,
         ));
+        (gateway, engine)
+    }
+
+    /// A request the gateway sent on `socket`, through the last chunk of its body.
+    async fn received(socket: &mut tokio::net::TcpStream) -> String {
+        let mut received = Vec::new();
+        while !received.ends_with(b"\r\n0\r\n\r\n") {
+            let mut chunk = [0u8; 4096];
+            let n = tokio::time::timeout(Duration::from_secs(5), socket.read(&mut chunk))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(n > 0, "{}", String::from_utf8_lossy(&received));
+            received.extend_from_slice(&chunk[..n]);
+        }
+        String::from_utf8(received).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_request_whose_client_leaves_before_the_engine_answers_is_ended() {
+        let (control, _sessions) = control();
+        let (gateway, engine) = gateway_and_engine(control.clone()).await;
         let request = Request::post("/v1/chat/completions")
             .header(AUTHORIZATION, format!("Bearer {KEY}"))
             .body(Full::new(Bytes::from_static(
@@ -804,16 +942,7 @@ mod tests {
     #[tokio::test]
     async fn an_answer_whose_request_no_longer_passes_at_its_end_is_withheld() {
         let (control, mut sessions) = control();
-        let engine = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = engine.local_addr().unwrap();
-        let gateway = Arc::new(Gateway::new(
-            control,
-            "lemonade-key".to_owned(),
-            Box::new(move |_| format!("http://{address}")),
-            ROOMY,
-            IDLE,
-            PARALLEL,
-        ));
+        let (gateway, engine) = gateway_and_engine(control).await;
         let request = Request::post("/v1/chat/completions")
             .header(AUTHORIZATION, format!("Bearer {KEY}"))
             .body(Full::new(Bytes::from_static(
@@ -822,8 +951,7 @@ mod tests {
             .unwrap();
         let call = tokio::spawn(gateway.handle(request));
         let (mut socket, _) = engine.accept().await.unwrap();
-        let mut received = [0u8; 4096];
-        assert!(socket.read(&mut received).await.unwrap() > 0);
+        received(&mut socket).await;
         sessions.apply_watcher_event(&watcher::Event::Delete(objects().1));
         let answer =
             r#"{"model": "user.engine-finance", "choices": [{"message": {"content": "42"}}]}"#;
@@ -841,6 +969,134 @@ mod tests {
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         let body = response.into_body().collect().await.unwrap().to_bytes();
         assert!(!String::from_utf8_lossy(&body).contains("42"), "{body:?}");
+    }
+
+    #[tokio::test]
+    async fn a_request_after_a_streamed_answer_reaches_the_engine_on_a_new_connection() {
+        let (control, _sessions) = control();
+        let (gateway, engine) = gateway_and_engine(control).await;
+        // As Lemonade does, it answers each connection's first request, then closes it at the next.
+        let lemonade = tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = engine.accept().await.unwrap();
+                received(&mut socket).await;
+                let answer = "data: [DONE]\n\n";
+                socket
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nconnection: keep-alive\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n{:x}\r\n{answer}\r\n0\r\n\r\n",
+                            answer.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+                let mut next = [0u8; 4096];
+                let _ = socket.read(&mut next).await;
+            }
+        });
+        for _ in 0..2 {
+            let request = Request::post("/v1/chat/completions")
+                .header(AUTHORIZATION, format!("Bearer {KEY}"))
+                .body(Full::new(Bytes::from_static(
+                    br#"{"model": "Qwen3-0.6B", "messages": [], "stream": true}"#,
+                )))
+                .unwrap();
+            let response = gateway.clone().handle(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            assert_eq!(body, "data: [DONE]\n\n");
+        }
+        lemonade.abort();
+    }
+
+    #[tokio::test]
+    async fn a_messages_stream_with_its_length_set_goes_on_unsized_with_its_pings() {
+        let (control, _sessions) = control();
+        let (gateway, engine) = gateway_and_engine(control).await;
+        let answer = "event: message_start\ndata: {\"type\":\"message_start\"}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+        let lemonade = tokio::spawn(async move {
+            let (mut socket, _) = engine.accept().await.unwrap();
+            received(&mut socket).await;
+            let head = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n",
+                answer.len()
+            );
+            socket.write_all(head.as_bytes()).await.unwrap();
+            // A prefill longer than a ping's interval.
+            tokio::time::sleep(PING_EVERY + Duration::from_millis(300)).await;
+            socket.write_all(answer.as_bytes()).await.unwrap();
+            socket
+        });
+        let request = Request::post("/v1/messages")
+            .header(AUTHORIZATION, format!("Bearer {KEY}"))
+            .body(Full::new(Bytes::from_static(
+                br#"{"model": "Qwen3-0.6B", "messages": [], "stream": true}"#,
+            )))
+            .unwrap();
+        let response = gateway.handle(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(http_body::Body::size_hint(response.body()).exact(), None);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(body, [PING, answer.as_bytes()].concat());
+        drop(lemonade.await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_messages_request_keyed_by_x_api_key_reaches_its_engine_as_it_came() {
+        let (control, _sessions) = control();
+        let (gateway, engine) = gateway_and_engine(control).await;
+        let body = json!({
+            "model": "Qwen3-0.6B",
+            "max_tokens": 32,
+            "metadata": {"user_id": "ana"},
+            "system": [{"type": "text", "text": "Be brief.", "cache_control": {"type": "ephemeral"}}],
+            "messages": [{"role": "user", "content": "What is 7 times 6?"}]
+        });
+        let request = |path: &str| {
+            Request::post(path)
+                .header("x-api-key", KEY)
+                .body(Full::new(Bytes::from(body.to_string())))
+                .unwrap()
+        };
+        let models = gateway
+            .clone()
+            .handle(
+                Request::get("/v1/models")
+                    .header("x-api-key", KEY)
+                    .body(Empty::<Bytes>::new())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(models.status(), StatusCode::OK);
+        let call = tokio::spawn(gateway.handle(request("/v1/messages")));
+        let (mut socket, _) = engine.accept().await.unwrap();
+        let text = received(&mut socket).await;
+        assert!(text.starts_with("POST /v1/messages HTTP/1.1"), "{text}");
+        let (start, end) = (text.find('{').unwrap(), text.rfind('}').unwrap());
+        let sent: Value = serde_json::from_str(&text[start..=end]).unwrap();
+        let mut expected = body.clone();
+        expected["model"] = json!("user.engine-finance");
+        assert_eq!(sent, expected);
+        let answer = r#"{"type": "message", "model": "user.engine-finance", "content": [{"type": "text", "text": "42"}]}"#;
+        socket
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{answer}",
+                    answer.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let response = call.await.unwrap().unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(response.headers().contains_key(label::HEADER));
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let answer: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(answer["model"], "Qwen3-0.6B");
+        assert_eq!(answer["content"][0]["text"], "42");
     }
 
     #[tokio::test]
@@ -885,6 +1141,67 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(unknown.headers()[CONNECTION], "close");
+    }
+
+    #[tokio::test]
+    async fn the_messages_api_refuses_in_anthropics_shape_with_the_code_in_its_message() {
+        let gateway = Arc::new(Gateway::new(
+            control().0,
+            "lemonade-key".to_owned(),
+            Box::new(|_| String::new()),
+            ROOMY,
+            IDLE,
+            PARALLEL,
+        ));
+        let call = |path: &str, key: &str, body: &'static str| {
+            Request::post(path)
+                .header("x-api-key", key)
+                .body(Full::new(Bytes::from_static(body.as_bytes())))
+                .unwrap()
+        };
+        for (key, body, status, kind, code) in [
+            (
+                KEY,
+                r#"{"model": "Qwen3-0.6B", "messages": [], "ctx_size": 4096}"#,
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                "operator_field",
+            ),
+            (
+                "l8s-unknown",
+                "{}",
+                StatusCode::UNAUTHORIZED,
+                "authentication_error",
+                "invalid_api_key",
+            ),
+            (
+                KEY,
+                r#"{"model": "Other", "messages": []}"#,
+                StatusCode::FORBIDDEN,
+                "permission_error",
+                "no_deployment_for_label",
+            ),
+        ] {
+            let response = gateway
+                .clone()
+                .handle(call("/v1/messages", key, body))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), status);
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            let refusal: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(refusal["type"], "error", "{refusal}");
+            assert_eq!(refusal["error"]["type"], kind, "{refusal}");
+            let message = refusal["error"]["message"].as_str().unwrap();
+            assert!(message.starts_with(&format!("{code}: ")), "{refusal}");
+        }
+        let chat = gateway
+            .handle(call("/v1/chat/completions", "l8s-unknown", "{}"))
+            .await
+            .unwrap();
+        let body = chat.into_body().collect().await.unwrap().to_bytes();
+        let refusal: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(refusal["error"]["code"], "invalid_api_key", "{refusal}");
     }
 
     #[tokio::test]
@@ -990,7 +1307,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_answer_is_whole_at_its_last_frame_though_nothing_polls_past_it() {
-        let (mut body, ends) = tracked(Full::new(Bytes::from_static(b"data: {}\n\n")));
+        let (mut body, ends) = tracked(Full::new(Bytes::from_static(b"data: [DONE]\n\n")));
         assert!(matches!(body.frame().await, Some(Ok(_))));
         assert_eq!(*ends.lock().unwrap(), [true]);
         assert!(body.frame().await.is_none());
@@ -999,17 +1316,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_empty_answer_is_whole() {
+    async fn an_empty_answer_is_not_whole() {
         let (mut body, ends) = tracked(Empty::<Bytes>::new());
         assert!(!http_body::Body::is_end_stream(&body));
         assert!(body.frame().await.is_none());
-        assert_eq!(*ends.lock().unwrap(), [true]);
+        assert_eq!(*ends.lock().unwrap(), [false]);
     }
 
     #[tokio::test]
     async fn an_answer_that_ends_without_saying_so_ahead_is_whole_at_its_end() {
         let frames = stream::iter(
-            [b"data: 1\n\n", b"data: 2\n\n"]
+            [&b"data: 1\n\n"[..], b"data: [DONE]\n\n"]
                 .map(|text| Ok::<_, Infallible>(Frame::data(Bytes::from_static(text)))),
         );
         let (mut body, ends) = tracked(StreamBody::new(frames));
@@ -1018,6 +1335,51 @@ mod tests {
         assert!(ends.lock().unwrap().is_empty());
         assert!(body.frame().await.is_none());
         assert_eq!(*ends.lock().unwrap(), [true]);
+    }
+
+    #[tokio::test]
+    async fn an_answer_is_whole_only_if_its_last_event_ends_it() {
+        let message_start = r#"event: message_start
+data: {"type":"message_start","message":{"content":[]}}
+
+"#;
+        for (frames, whole) in [
+            (vec!["data: {}\n\n", "data: [DO", "NE]\n\n"], true),
+            (vec!["data: [DONE]\r\n\r\n: ping\n\n"], true),
+            (
+                vec![
+                    message_start,
+                    "event: message_st",
+                    "op\ndata: {\"type\":\"message_stop\"}\n\n",
+                ],
+                true,
+            ),
+            (vec!["data: {}\n\n"], false),
+            (
+                vec!["data: {\"error\":{\"message\":\"failed\"}}\n\n"],
+                false,
+            ),
+            (
+                vec![
+                    message_start,
+                    "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\"}}\n\n",
+                ],
+                false,
+            ),
+            (vec!["data: [DONE]\n\ndata: {}\n\n"], false),
+            (vec!["data: [DONE]\n\ndata: {}\n"], true),
+            (vec!["data: {}\n\ndata: [DONE]\n"], false),
+        ] {
+            let stream = stream::iter(
+                frames
+                    .clone()
+                    .into_iter()
+                    .map(|text| Ok::<_, Infallible>(Frame::data(Bytes::from(text)))),
+            );
+            let (body, ends) = tracked(StreamBody::new(stream));
+            body.collect().await.unwrap();
+            assert_eq!(*ends.lock().unwrap(), [whole], "{frames:?}");
+        }
     }
 
     #[tokio::test]
@@ -1037,6 +1399,69 @@ mod tests {
         let (mut body, ends) = tracked(StreamBody::new(frames));
         assert!(matches!(body.frame().await, Some(Err(_))));
         drop(body);
+        assert_eq!(*ends.lock().unwrap(), [false]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_messages_stream_gets_pings_while_its_engine_is_silent_between_events() {
+        let start = "event: message_start\ndata: {\"type\":\"message_start\"}\n\n";
+        let frames = stream::once(async move {
+            tokio::time::sleep(Duration::from_millis(3500)).await;
+            Ok::<_, Infallible>(Frame::data(Bytes::from(start)))
+        })
+        .chain(stream::iter([Ok(Frame::data(Bytes::from_static(
+            b"event: content_block_delta\n",
+        )))]))
+        .chain(stream::once(async {
+            tokio::time::sleep(Duration::from_millis(2500)).await;
+            Ok(Frame::data(Bytes::from_static(
+                b"data: {}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+            )))
+        }));
+        let ends = Arc::new(StdMutex::new(Vec::new()));
+        let seen = Arc::clone(&ends);
+        let mut body = Tracked::new(
+            StreamBody::new(Box::pin(frames)),
+            Box::new(move |whole| seen.lock().unwrap().push(whole)),
+            IDLE,
+            true,
+        );
+        let mut received = Vec::new();
+        while let Some(frame) = body.frame().await {
+            let data = frame.unwrap().into_data().unwrap();
+            received.push(if data.as_ref() == PING {
+                "ping"
+            } else {
+                "engine"
+            });
+        }
+        assert_eq!(
+            received,
+            ["ping", "ping", "ping", "engine", "engine", "engine"],
+            "pings while silent before the first event, and none inside one"
+        );
+        assert_eq!(*ends.lock().unwrap(), [true]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_messages_stream_ends_as_not_whole_after_its_silence_bound_despite_pings() {
+        let ends = Arc::new(StdMutex::new(Vec::new()));
+        let seen = Arc::clone(&ends);
+        let frames = stream::pending::<Result<Frame<Bytes>, Infallible>>();
+        let mut body = Tracked::new(
+            StreamBody::new(frames),
+            Box::new(move |whole| seen.lock().unwrap().push(whole)),
+            Duration::from_secs(5),
+            true,
+        );
+        let started = Instant::now();
+        let mut pings = 0;
+        while let Some(Ok(frame)) = body.frame().await {
+            assert_eq!(frame.into_data().unwrap().as_ref(), PING);
+            pings += 1;
+        }
+        assert_eq!(pings, 4);
+        assert_eq!(started.elapsed(), Duration::from_secs(5));
         assert_eq!(*ends.lock().unwrap(), [false]);
     }
 

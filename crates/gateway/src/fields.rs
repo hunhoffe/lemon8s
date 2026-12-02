@@ -1,6 +1,6 @@
-//! What the gateway lets through in a request body, and what it sets itself (R10): no prompt
-//! cache within a tag, no fields that steer Lemonade's engines, and on the Responses API nothing
-//! that reaches a stored conversation.
+//! What the gateway lets through in a request body, and what it sets itself (R10): no fields that
+//! steer Lemonade's engines or their prompt cache, and on the Responses API nothing that reaches a
+//! stored conversation.
 //!
 //! A body is never built into a tree: its top-level fields stay the raw JSON they came in, and
 //! the Responses API's input items are checked one at a time, so a body takes about its own size
@@ -22,11 +22,19 @@ use crate::refusal::Refusal;
 pub enum Route {
     ChatCompletions,
     Responses,
+    Messages,
 }
 
 /// Fields the operator owns: a request naming one is refused, so a client can't steer the engine's
-/// slots, context, or launch arguments.
-const OPERATOR_FIELDS: [&str; 4] = ["id_slot", "ctx_size", "n_ctx", "lora"];
+/// slots, prompt cache, context, or launch arguments.
+const OPERATOR_FIELDS: [&str; 6] = [
+    "id_slot",
+    "cache_prompt",
+    "n_cache_reuse",
+    "ctx_size",
+    "n_ctx",
+    "lora",
+];
 
 /// Responses API fields that reach a stored response or conversation.
 const STATEFUL_FIELDS: [&str; 2] = ["previous_response_id", "conversation"];
@@ -158,6 +166,39 @@ impl<'de> Deserialize<'de> for InputItems {
     }
 }
 
+/// What a Messages API message says about itself.
+#[derive(Deserialize)]
+struct Message {
+    role: Option<String>,
+}
+
+/// Whether any Messages API message has the system role; messages are read one at a time and
+/// dropped, and an entry that isn't a message is left for Lemonade to drop.
+struct SystemRole(bool);
+
+impl<'de> Deserialize<'de> for SystemRole {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Messages;
+        impl<'de> Visitor<'de> for Messages {
+            type Value = SystemRole;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a list of messages")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<Self::Value, A::Error> {
+                let mut system = false;
+                while let Some(item) = items.next_element::<&'de RawValue>()? {
+                    system |= serde_json::from_str::<Message>(item.get())
+                        .is_ok_and(|message| message.role.as_deref() == Some("system"));
+                }
+                Ok(SystemRole(system))
+            }
+        }
+        deserializer.deserialize_seq(Messages)
+    }
+}
+
 /// Checks `body` for `route`, and keeps its fields for `Checked::body_for`.
 pub fn check(route: Route, body: &[u8]) -> Result<Checked<'_>, Refusal> {
     let fields = top_level(body)?;
@@ -204,6 +245,17 @@ pub fn check(route: Route, body: &[u8]) -> Result<Checked<'_>, Refusal> {
             }
         }
     }
+    // Lemonade drops such a message; refused in these words, Claude Code sends it again without.
+    let system = raw("messages")
+        .filter(|v| route == Route::Messages && v.starts_with('['))
+        .and_then(|messages| serde_json::from_str::<SystemRole>(messages).ok());
+    if let Some(SystemRole(true)) = system {
+        return Err(Refusal::new(
+            StatusCode::BAD_REQUEST,
+            "system_role",
+            r#"Unexpected role "system": each input message role must be "user" or "assistant"; put system text in the top-level system field"#,
+        ));
+    }
     Ok(Checked {
         route,
         fields,
@@ -239,17 +291,14 @@ fn object(fields: &[(String, &RawValue)], replaced: &[&str], extra: &[(&str, Val
 }
 
 impl Checked<'_> {
-    /// The body to send the engine: `model` set to the engine's name in Lemonade, no prompt
-    /// cache, and on the Responses API nothing stored.
+    /// The body to send the engine: `model` set to the engine's name in Lemonade, and on the
+    /// Responses API nothing stored.
     pub fn body_for(&self, engine_model: &str) -> Vec<u8> {
-        let mut extra = vec![
-            ("model", Value::String(engine_model.to_owned())),
-            ("cache_prompt", Value::Bool(false)),
-        ];
+        let mut extra = vec![("model", Value::String(engine_model.to_owned()))];
         if self.route == Route::Responses {
             extra.push(("store", Value::Bool(false)));
         }
-        object(&self.fields, &["model", "cache_prompt", "store"], &extra)
+        object(&self.fields, &["model", "store"], &extra)
     }
 }
 
@@ -285,8 +334,8 @@ mod tests {
     }
 
     #[test]
-    fn chat_gets_the_cache_off_even_when_the_client_asks_for_it() {
-        let body = json!({"model": "Qwen3-0.6B", "messages": [], "cache_prompt": true});
+    fn chat_goes_to_the_engine_as_it_came_but_for_the_model() {
+        let body = json!({"model": "Qwen3-0.6B", "messages": [], "temperature": 0});
         assert_eq!(
             check(Route::ChatCompletions, body.to_string().as_bytes())
                 .unwrap()
@@ -295,29 +344,79 @@ mod tests {
         );
         assert_eq!(
             sent(Route::ChatCompletions, &body),
-            json!({"model": "user.engine", "messages": [], "cache_prompt": false})
+            json!({"model": "user.engine", "messages": [], "temperature": 0})
         );
     }
 
     #[test]
-    fn responses_are_never_stored_and_get_the_cache_off() {
+    fn responses_are_never_stored() {
         let sent = sent(
             Route::Responses,
             &json!({"model": "m", "input": "hi", "store": true}),
         );
-        assert_eq!(sent["store"], json!(false));
-        assert_eq!(sent["cache_prompt"], json!(false));
-        assert_eq!(sent["input"], json!("hi"));
+        assert_eq!(
+            sent,
+            json!({"model": "user.engine", "input": "hi", "store": false})
+        );
     }
 
     #[test]
-    fn operator_fields_are_refused_on_both_routes() {
-        for route in [Route::ChatCompletions, Route::Responses] {
-            for field in ["id_slot", "ctx_size", "n_ctx", "lora", "llamacpp_args"] {
+    fn operator_fields_are_refused_on_every_route() {
+        for route in [Route::ChatCompletions, Route::Responses, Route::Messages] {
+            for field in [
+                "id_slot",
+                "cache_prompt",
+                "n_cache_reuse",
+                "ctx_size",
+                "n_ctx",
+                "lora",
+                "llamacpp_args",
+            ] {
                 let body = format!(r#"{{"model": "m", "input": "hi", "{field}": 1}}"#);
                 assert_eq!(refused(route, &body), "operator_field", "{field}");
             }
         }
+    }
+
+    #[test]
+    fn messages_go_to_the_engine_as_they_came_but_for_the_model() {
+        let body = json!({
+            "model": "Qwen3-0.6B",
+            "max_tokens": 64,
+            "thinking": {"type": "enabled", "budget_tokens": 1024},
+            "metadata": {"user_id": "ana"},
+            "container": "container_1",
+            "system": [{"type": "text", "text": "Be brief.", "cache_control": {"type": "ephemeral"}}],
+            "messages": [{"role": "user", "content": [{"type": "document", "source": {"type": "text", "data": "42"}}]}]
+        });
+        let mut expected = body.clone();
+        expected["model"] = json!("user.engine");
+        assert_eq!(sent(Route::Messages, &body), expected);
+    }
+
+    #[test]
+    fn a_message_with_the_system_role_is_refused_in_the_words_claude_code_retries_on() {
+        let body = r#"{"model": "m", "messages": [
+            "not a message",
+            {"role": "user", "content": "hi"},
+            {"role": "system", "content": "Be brief."}
+        ]}"#;
+        let refusal = check(Route::Messages, body.as_bytes()).err().unwrap();
+        assert_eq!(refusal.code, "system_role");
+        assert!(
+            refusal.message.contains("Unexpected role"),
+            "{}",
+            refusal.message
+        );
+        assert!(
+            refusal.message.contains("input message role"),
+            "{}",
+            refusal.message
+        );
+        let chat = r#"{"model": "m", "messages": [{"role": "system", "content": "Be brief."}]}"#;
+        assert_eq!(refused(Route::ChatCompletions, chat), "");
+        let top = r#"{"model": "m", "system": "Be brief.", "messages": ["hi", 1]}"#;
+        assert_eq!(refused(Route::Messages, top), "");
     }
 
     #[test]
@@ -359,7 +458,7 @@ mod tests {
         assert_eq!(
             refused(
                 Route::ChatCompletions,
-                r#"{"model": "m", "cache_prompt": false, "cache_prompt": true}"#
+                r#"{"model": "m", "temperature": 0, "temperature": 1}"#
             ),
             "duplicate_field"
         );

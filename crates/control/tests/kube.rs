@@ -21,7 +21,9 @@ use k8s_openapi::api::rbac::v1::{Role, RoleBinding};
 use k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::CustomResourceDefinition;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
 use k8s_openapi::jiff::{SignedDuration, Timestamp};
-use kube::api::{DeleteParams, DynamicObject, ListParams, Patch, PatchParams, PostParams};
+use kube::api::{
+    ApiResource, DeleteParams, DynamicObject, ListParams, Patch, PatchParams, PostParams,
+};
 use kube::config::{KubeConfigOptions, Kubeconfig};
 use kube::core::GroupVersionKind;
 use kube::discovery::{self, Scope};
@@ -233,12 +235,12 @@ impl Cluster {
         named
     }
 
-    /// An engine on the test node: Service `name`, labeled as control's watch expects, in front
-    /// of a pause pod whose readiness gate starts `ready` or not.
+    /// An engine on the test node: Service `name` in front of a pause pod whose readiness gate
+    /// starts `ready` or not.
     async fn engine(&self, name: &str, ready: bool) {
         self.create(
             &serde_json::from_value::<Service>(json!({
-                "metadata": {"name": name, "labels": {"app.kubernetes.io/name": "engine"}},
+                "metadata": {"name": name},
                 "spec": {
                     "selector": {"lemon8s.io/test-engine": name},
                     "ports": [{"port": 8080}],
@@ -605,6 +607,12 @@ async fn the_api_server_enforces_the_crd_rules() {
 async fn the_api_server_enforces_the_model_rules() {
     let cluster = Cluster::connect().await;
     let models = cluster.api::<Model>();
+    // As written, without a typed Model's serde in between.
+    let raw: Api<DynamicObject> = Api::namespaced_with(
+        cluster.client.clone(),
+        &cluster.namespace,
+        &ApiResource::erase::<Model>(&()),
+    );
 
     let checkpoint = |file: &str, sha256: &str| json!({"checkpoint": "unsloth/Qwen3-0.6B-GGUF:Q4_0", "files": {file: sha256}});
     let pinned = "ab".repeat(32);
@@ -638,16 +646,30 @@ async fn the_api_server_enforces_the_model_rules() {
                      "approvedFor": []},
         });
         let (code, message) = refusal(
-            models
-                .create(
-                    &PostParams::default(),
-                    &serde_json::from_value(object).unwrap(),
-                )
-                .await,
+            raw.create(
+                &PostParams::default(),
+                &serde_json::from_value(object).unwrap(),
+            )
+            .await,
         );
         assert_eq!(code, 422, "{message}");
         assert!(message.contains(refused), "{refused}: {message}");
     }
+    let unpinned = json!({
+        "apiVersion": "lemon8s.io/v1alpha1",
+        "kind": "Model",
+        "metadata": {"name": "unpinned"},
+        "spec": {"name": "Qwen3-0.6B-vLLM", "recipe": "vllm", "approvedFor": [],
+                 "checkpoints": {"main": {"checkpoint": "Qwen/Qwen3-0.6B"}}},
+    });
+    let created = models
+        .create(
+            &PostParams::default(),
+            &serde_json::from_value(unpinned).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(created.spec.checkpoints["main"].files.is_empty());
 
     let created = cluster.create(&model("qwen3", MODEL, &["finance"])).await;
     assert_eq!(created.spec.source, "huggingface");
@@ -956,6 +978,44 @@ async fn an_engine_is_ready_only_while_its_pod_is_and_its_status_says_so() {
             [
                 ("Accepted", "True", "Applied"),
                 ("Ready", "False", "EndpointNotReady"),
+            ],
+        )
+        .await;
+
+    cluster.delete_namespace().await;
+}
+
+#[tokio::test]
+#[ignore = "needs a Kubernetes API server (LEMON8S_KUBECONFIG)"]
+async fn an_engine_whose_service_has_a_slice_on_another_node_from_any_writer_is_not_ready() {
+    let cluster = Cluster::connect().await;
+    let (_control, _running) = cluster.control(cluster.config.clone()).await;
+    cluster.configure(true).await;
+    cluster.until_conditions(DEPLOYMENT, READY).await;
+    // kube-proxy routes over it as over the controller's own; its endpoint's readiness is unset.
+    cluster
+        .create(
+            &serde_json::from_value::<EndpointSlice>(json!({
+                "metadata": {
+                    "name": format!("{DEPLOYMENT}-elsewhere"),
+                    "labels": {
+                        "kubernetes.io/service-name": DEPLOYMENT,
+                        "endpointslice.kubernetes.io/managed-by": "someone-else",
+                    },
+                },
+                "addressType": "IPv4",
+                "endpoints": [{"addresses": ["10.0.0.9"], "nodeName": "elsewhere"}],
+                "ports": [{"port": 8080}],
+            }))
+            .unwrap(),
+        )
+        .await;
+    cluster
+        .until_conditions(
+            DEPLOYMENT,
+            [
+                ("Accepted", "True", "Applied"),
+                ("Ready", "False", "EndpointOnOtherNode"),
             ],
         )
         .await;

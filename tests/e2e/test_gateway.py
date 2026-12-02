@@ -31,6 +31,28 @@ ANSWER = {
     "enable_thinking": False,
 }
 
+# The same question on the Messages API, where only the prompt turns Qwen3's reasoning off.
+MESSAGE = {
+    "max_tokens": 32,
+    "temperature": 0,
+    "messages": [
+        {
+            "role": "user",
+            "content": "What is 7 times 6? Answer with the number only. /no_think",
+        }
+    ],
+}
+
+MULTIPLY = {
+    "name": "multiply",
+    "description": "Multiplies two integers.",
+    "input_schema": {
+        "type": "object",
+        "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}},
+        "required": ["a", "b"],
+    },
+}
+
 
 @pytest.fixture(scope="module")
 def gateway(pytestconfig: pytest.Config) -> Lemonade:
@@ -70,6 +92,24 @@ def kubectl(*args: str) -> str:
     return subprocess.run(
         ["kubectl", "-n", "lemonade", *args], check=True, capture_output=True, text=True
     ).stdout
+
+
+def gateway_setting(name: str) -> str:
+    """A setting the chart gives the gateway in its environment.
+
+    Args:
+        name: The variable's name, such as `LEMON8S_IDLE_TIMEOUT_SECONDS`.
+
+    Returns:
+        Its value.
+    """
+    return kubectl(
+        "get",
+        "deploy/lemonade-gateway",
+        "-o",
+        "jsonpath={.spec.template.spec.containers[0].env"
+        f'[?(@.name=="{name}")].value}}',
+    )
 
 
 def granted_deployment(label: str) -> str:
@@ -190,16 +230,150 @@ def test_the_responses_api_answers_too(gateway, model, keys):
     assert label(headers)["confidentiality"] == ["finance"]
 
 
+def test_the_messages_api_answers_with_what_claude_code_sends(gateway, model, keys):
+    status, message, headers = gateway.call(
+        "/v1/messages",
+        {
+            "model": model,
+            **MESSAGE,
+            "system": [
+                {
+                    "type": "text",
+                    "text": "Be brief.",
+                    "cache_control": {"type": "ephemeral"},
+                }
+            ],
+            "thinking": {"type": "enabled", "budget_tokens": 1024},
+            "metadata": {"user_id": "ana"},
+        },
+        key=keys["finance"],
+    )
+    assert status == 200, message
+    assert message["type"] == "message", message
+    assert "42" in message["content"][0]["text"], message
+    assert message["model"] == model, message
+    assert label(headers)["confidentiality"] == ["finance"]
+
+
+def test_a_messages_api_answer_streams_to_message_stop_with_its_label(
+    gateway, model, keys
+):
+    request = gateway.request(
+        "/v1/messages", {"model": model, **MESSAGE, "stream": True}, key=keys["finance"]
+    )
+    with urllib.request.urlopen(
+        request, timeout=600, context=gateway.context
+    ) as answer:
+        headers = answer.headers
+        events = [
+            json.loads(line.removeprefix(b"data: "))
+            for line in answer
+            if line.startswith(b"data: ")
+        ]
+    assert headers["Content-Type"].startswith("text/event-stream")
+    assert label(headers)["confidentiality"] == ["finance"]
+    assert events[0]["type"] == "message_start", events
+    assert events[-1]["type"] == "message_stop", events
+    text = "".join(
+        event["delta"].get("text", "")
+        for event in events
+        if event["type"] == "content_block_delta"
+    )
+    assert "42" in text, events
+
+
+def test_the_messages_api_calls_a_tool_and_answers_from_its_result(
+    gateway, model, keys
+):
+    asked = {
+        "model": model,
+        "max_tokens": 128,
+        "temperature": 0,
+        "system": "Answer with the multiply tool. /no_think",
+        "tools": [{**MULTIPLY, "cache_control": {"type": "ephemeral"}}],
+        "messages": [{"role": "user", "content": "What is 7 times 6? /no_think"}],
+    }
+    status, called, _ = gateway.call("/v1/messages", asked, key=keys["finance"])
+    assert status == 200, called
+    assert called["stop_reason"] == "tool_use", called
+    (call,) = [block for block in called["content"] if block["type"] == "tool_use"]
+    assert call["name"] == "multiply", called
+    assert sorted(call["input"].values()) == [6, 7], called
+    asked["messages"] += [
+        {"role": "assistant", "content": called["content"]},
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "tool_result",
+                    "tool_use_id": call["id"],
+                    "content": [{"type": "text", "text": "42"}],
+                }
+            ],
+        },
+    ]
+    status, answered, _ = gateway.call("/v1/messages", asked, key=keys["finance"])
+    assert status == 200, answered
+    assert answered["stop_reason"] == "end_turn", answered
+    assert "42" in answered["content"][0]["text"], answered
+
+
+def test_a_tool_result_with_an_image_is_answered_from_its_text(gateway, model, keys):
+    # A 1x1 PNG, which Lemonade drops from a tool result before the engine sees it.
+    pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+    status, answered, _ = gateway.call(
+        "/v1/messages",
+        {
+            "model": model,
+            "max_tokens": 128,
+            "temperature": 0,
+            "system": "Answer with the multiply tool. /no_think",
+            "tools": [MULTIPLY],
+            "messages": [
+                {"role": "user", "content": "What is 7 times 6? /no_think"},
+                {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": "call_1",
+                            "name": "multiply",
+                            "input": {"a": 7, "b": 6},
+                        }
+                    ],
+                },
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": "call_1",
+                            "content": [
+                                {
+                                    "type": "image",
+                                    "source": {
+                                        "type": "base64",
+                                        "media_type": "image/png",
+                                        "data": pixel,
+                                    },
+                                },
+                                {"type": "text", "text": "42"},
+                            ],
+                        }
+                    ],
+                },
+            ],
+        },
+        key=keys["finance"],
+    )
+    assert status == 200, answered
+    assert "42" in answered["content"][0]["text"], answered
+
+
 def test_a_prefill_longer_than_the_idle_timeout_streams_to_its_end(
     gateway, model, keys
 ):
-    idle = kubectl(
-        "get",
-        "deploy/lemonade-gateway",
-        "-o",
-        "jsonpath={.spec.template.spec.containers[0].env"
-        '[?(@.name=="LEMON8S_IDLE_TIMEOUT_SECONDS")].value}',
-    )
+    idle = gateway_setting("LEMON8S_IDLE_TIMEOUT_SECONDS")
     long_prompt = "The quick brown fox jumps over the lazy dog. " * 700
     body = {
         "model": model,
@@ -213,18 +387,44 @@ def test_a_prefill_longer_than_the_idle_timeout_streams_to_its_end(
     assert first_content - started > float(idle), (first_content - started, idle)
 
 
+def test_a_messages_prefill_longer_than_the_idle_timeout_streams_to_its_end(
+    gateway, model, keys
+):
+    idle = gateway_setting("LEMON8S_IDLE_TIMEOUT_SECONDS")
+    filler = "The quick brown fox jumps over the lazy dog. " * 700
+    body = {
+        "model": model,
+        "max_tokens": 4,
+        "stream": True,
+        "messages": [
+            {
+                "role": "user",
+                "content": f"{os.urandom(8).hex()} {filler}Say yes. /no_think",
+            }
+        ],
+    }
+    request = gateway.request("/v1/messages", body, key=keys["finance"])
+    started = time.monotonic()
+    first_event = None
+    events = []
+    with urllib.request.urlopen(
+        request, timeout=600, context=gateway.context
+    ) as answer:
+        for line in answer:
+            if not line.startswith(b"data: "):
+                continue
+            events.append(json.loads(line.removeprefix(b"data: "))["type"])
+            if first_event is None and events[-1] != "ping":
+                first_event = time.monotonic()
+    assert "ping" in events, events
+    assert events[-1] == "message_stop", events
+    assert first_event - started > float(idle), (first_event - started, idle)
+
+
 def test_an_engine_works_on_as_many_requests_at_once_as_the_gateway_sends(
     gateway, model, keys
 ):
-    parallel = int(
-        kubectl(
-            "get",
-            "deploy/lemonade-gateway",
-            "-o",
-            "jsonpath={.spec.template.spec.containers[0].env"
-            '[?(@.name=="LEMON8S_ENGINE_PARALLEL")].value}',
-        )
-    )
+    parallel = int(gateway_setting("LEMON8S_ENGINE_PARALLEL"))
     bodies = [
         {
             "model": model,
@@ -279,6 +479,14 @@ def test_the_model_list_shows_what_the_key_may_use(gateway, model, keys):
     assert models["data"] == [], models
 
 
+def test_the_model_list_takes_the_key_as_x_api_key_too(gateway, model, keys):
+    request = gateway.request("/v1/models", authorized=False)
+    request.add_header("x-api-key", keys["finance"])
+    with urllib.request.urlopen(request, timeout=60, context=gateway.context) as answer:
+        models = json.load(answer)
+    assert [m["id"] for m in models["data"]] == [model], models
+
+
 def test_no_engine_for_the_label_is_forbidden(gateway, model, keys):
     status, body, _ = gateway.call(
         "/v1/chat/completions", {"model": model, **ANSWER}, key=keys["legal"]
@@ -298,35 +506,38 @@ def test_closed_expired_unknown_and_missing_keys_learn_only_that(gateway, keys, 
     assert "lemon8s-label" not in headers, headers
 
 
-def test_the_prompt_cache_stays_off_whatever_the_client_asks(gateway, model, keys):
-    prompt = {"model": model, **ANSWER, "cache_prompt": True}
-    for _ in range(2):
-        status, chat, _ = gateway.call(
-            "/v1/chat/completions", prompt, key=keys["finance"]
-        )
-        assert status == 200, chat
-    assert chat["usage"]["prompt_tokens_details"]["cached_tokens"] == 0, chat
-    assert chat["timings"]["cache_n"] == 0, chat
-
-
-def test_the_prompt_cache_stays_off_on_the_responses_api_too(gateway, model, keys):
+def test_a_label_shares_its_prompt_cache_and_no_other_label_reads_it(
+    gateway, model, keys
+):
+    filler = "The quick brown fox jumps over the lazy dog. " * 20
     prompt = {
         "model": model,
-        "input": ANSWER["messages"][0]["content"],
-        "max_output_tokens": 32,
-        "reasoning": {"effort": "none"},
-        "cache_prompt": True,
+        "messages": [
+            {"role": "user", "content": f"{os.urandom(8).hex()} {filler}Say yes."}
+        ],
+        "max_tokens": 4,
+        "enable_thinking": False,
     }
-    for _ in range(2):
-        status, response, _ = gateway.call("/v1/responses", prompt, key=keys["finance"])
-        assert status == 200, response
-    assert response["usage"]["input_tokens_details"]["cached_tokens"] == 0, response
+    answers = []
+    for key in ["finance", "finance", "finance_legal"]:
+        status, chat, _ = gateway.call("/v1/chat/completions", prompt, key=keys[key])
+        assert status == 200, chat
+        answers.append(chat["usage"])
+    _, again, other_label = answers
+    # llama.cpp evaluates a repeated prompt's last token again, to sample from it.
+    assert (
+        again["prompt_tokens_details"]["cached_tokens"] == again["prompt_tokens"] - 1
+    ), again
+    assert other_label["prompt_tokens_details"]["cached_tokens"] == 0, other_label
 
 
 @pytest.mark.parametrize(
     ("path", "field", "value", "code"),
     [
         ("/v1/chat/completions", "id_slot", 0, "operator_field"),
+        ("/v1/chat/completions", "cache_prompt", True, "operator_field"),
+        ("/v1/chat/completions", "n_cache_reuse", 256, "operator_field"),
+        ("/v1/responses", "cache_prompt", False, "operator_field"),
         ("/v1/chat/completions", "llamacpp_args", "--threads 1", "operator_field"),
         ("/v1/responses", "previous_response_id", "resp_1", "stored_state"),
         ("/v1/responses", "conversation", "conv_1", "stored_state"),
@@ -347,6 +558,74 @@ def test_fields_the_operator_owns_are_refused(
     assert status == 400, refused
     assert refused["error"]["code"] == code, refused
     assert label(headers)["confidentiality"] == ["finance"]
+
+
+@pytest.mark.parametrize(
+    ("field", "value"), [("ctx_size", 4096), ("cache_prompt", True)]
+)
+def test_the_messages_api_refuses_the_operators_fields(
+    gateway, model, keys, field, value
+):
+    status, refused, headers = gateway.call(
+        "/v1/messages", {"model": model, **MESSAGE, field: value}, key=keys["finance"]
+    )
+    assert status == 400, refused
+    assert refused["type"] == "error", refused
+    assert refused["error"]["type"] == "invalid_request_error", refused
+    assert refused["error"]["message"].startswith("operator_field: "), refused
+    assert label(headers)["confidentiality"] == ["finance"]
+
+
+def test_the_messages_api_refuses_a_mid_conversation_system_role_as_claude_code_retries_on(
+    gateway, model, keys
+):
+    messages = [
+        *MESSAGE["messages"],
+        {"role": "system", "content": "Answer in French."},
+    ]
+    status, refused, headers = gateway.call(
+        "/v1/messages",
+        {"model": model, **MESSAGE, "messages": messages},
+        key=keys["finance"],
+    )
+    assert status == 400, refused
+    assert refused["type"] == "error", refused
+    assert refused["error"]["type"] == "invalid_request_error", refused
+    assert "Unexpected role" in refused["error"]["message"], refused
+    assert "input message role" in refused["error"]["message"], refused
+    assert label(headers)["confidentiality"] == ["finance"]
+
+
+def test_the_messages_api_passes_on_what_lemonade_drops(gateway, model, keys):
+    question = MESSAGE["messages"][0]["content"]
+    status, message, _ = gateway.call(
+        "/v1/messages",
+        {
+            "model": model,
+            **MESSAGE,
+            "container": "container_1",
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "document",
+                            "source": {
+                                "type": "text",
+                                "media_type": "text/plain",
+                                "data": "The answer is 41.",
+                            },
+                        },
+                        {"type": "tool_reference", "tool_name": "multiply"},
+                        {"type": "text", "text": question},
+                    ],
+                },
+            ],
+        },
+        key=keys["finance"],
+    )
+    assert status == 200, message
+    assert "42" in message["content"][0]["text"], message
 
 
 @pytest.mark.parametrize(

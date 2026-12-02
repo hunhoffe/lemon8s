@@ -491,6 +491,64 @@ async fn an_engine_takes_work_only_with_a_ready_endpoint_on_its_own_node() {
 }
 
 #[tokio::test]
+async fn an_engine_whose_service_also_reaches_another_node_takes_no_work() {
+    let mut world = World::new();
+    remove(
+        &mut world.deployments,
+        deployment(OTHER_DEPLOYMENT, OTHER_NODE, &["finance"]),
+    );
+    let opened = world
+        .control
+        .open_request(&key_hash("key-a"), Some(&name(MODEL)))
+        .unwrap();
+    let mut elsewhere = endpoint_slice(DEPLOYMENT, OTHER_NODE, true);
+    elsewhere.metadata.name = Some(format!("{DEPLOYMENT}-fghij"));
+    put(&mut world.endpoint_slices, elsewhere.clone());
+
+    assert_eq!(
+        denial(
+            world
+                .control
+                .dispatch(&key_hash("key-a"), opened.request, &name(DEPLOYMENT))
+        ),
+        Denial::DeploymentNotReady {
+            deployment: DEPLOYMENT.to_owned()
+        }
+    );
+    let refused = world
+        .control
+        .open_request(&key_hash("key-a"), Some(&name(MODEL)))
+        .unwrap_err();
+    assert_eq!(refused.code, ErrorCode::NotReady);
+    assert_eq!(refused.unready, [DEPLOYMENT]);
+
+    remove(&mut world.endpoint_slices, elsewhere);
+    let candidates = world
+        .control
+        .open_request(&key_hash("key-a"), Some(&name(MODEL)))
+        .unwrap()
+        .candidates;
+    assert_eq!(candidates.len(), 1);
+}
+
+#[tokio::test]
+async fn an_endpoint_whose_readiness_is_unset_counts_as_ready() {
+    let mut world = World::new();
+    let mut unset = endpoint_slice(DEPLOYMENT, OTHER_NODE, true);
+    unset.metadata.name = Some(format!("{DEPLOYMENT}-fghij"));
+    for endpoint in unset.endpoints.iter_mut().flatten() {
+        endpoint.conditions = None;
+    }
+    put(&mut world.endpoint_slices, unset);
+
+    let opened = world
+        .control
+        .open_request(&key_hash("key-a"), None)
+        .unwrap();
+    assert_eq!(opened.unready, [DEPLOYMENT]);
+}
+
+#[tokio::test]
 async fn dispatch_returns_the_engine_service_it_authorized_not_the_one_seen_at_opening() {
     let mut world = World::new();
     let opened = world

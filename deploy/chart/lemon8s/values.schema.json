@@ -18,13 +18,16 @@
         "type": "object",
         "additionalProperties": false,
         "required": ["name", "recipe", "checkpoints"],
+        "if": {"properties": {"recipe": {"enum": ["llamacpp", "llamacpp-hrx"]}}},
+        "then": {"properties": {"checkpoints": {"additionalProperties": {"required": ["files"]}}}},
+        "else": {"properties": {"checkpoints": {"additionalProperties": {"not": {"required": ["files"]}}}}},
         "properties": {
           "name": {
             "type": "string",
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
           },
           "recipe": {
-            "enum": ["llamacpp"]
+            "enum": ["llamacpp", "llamacpp-hrx", "vllm", "flm"]
           },
           "recipeOptions": {
             "type": "object"
@@ -53,7 +56,7 @@
             "additionalProperties": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["checkpoint", "files"],
+              "required": ["checkpoint"],
               "properties": {
                 "checkpoint": {
                   "type": "string"

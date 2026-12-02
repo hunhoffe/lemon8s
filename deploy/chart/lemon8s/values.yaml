@@ -8,8 +8,9 @@ backend: auto
 # They're stored in a ConfigMap, so keep credentials out of them.
 settings: {}
 
-# llama.cpp GGUF models to download before Lemonade starts, with every file each role loads
-# pinned by its SHA-256. The playbook's "Declare models" section shows how. A model's
+# Models to download before Lemonade starts, by Lemonade's recipe: llamacpp, llamacpp-hrx, vllm,
+# or flm. A llama.cpp model pins every file each role loads by its SHA-256; vLLM and FastFlowLM
+# models can't be pinned. The playbook's "Declare models" section shows how. A model's
 # approvedFor lists the tags it may receive data of; by default, the tags of its engines.
 models: []
 
@@ -23,9 +24,9 @@ models: []
 #     ctxSize: 8192
 engines: []
 
-# Requests each engine works on at once: the gateway sends each engine this many, and its
-# llama-server gets as many slots, each with the engine's ctxSize of context, so the KV cache of
-# every engine is this many times its ctxSize.
+# Requests each engine works on at once: the gateway sends each engine this many, and a llamacpp
+# or llamacpp-hrx engine's llama-server gets as many slots, each with the engine's ctxSize of
+# context, so the KV cache of every such engine is this many times its ctxSize.
 engineParallel: 4
 
 # Memory each engine's process takes on the host, beyond what the GPU holds, in MiB. With the
@@ -54,8 +55,10 @@ gateway:
     limits:
       cpu: "1"
       memory: 1Gi
-  # How long a streamed answer may be silent before it ends as cut off. Lemonade sends a comment
-  # every second while it works, prefill included.
+  # How long a streamed answer may be silent before it ends as cut off. On /v1/chat/completions
+  # and /v1/responses, Lemonade sends a comment every second while it works, prefill included. On
+  # /v1/messages it sends nothing until prefill ends, so the gateway sends pings itself, and ends
+  # a stream as cut off after 10 minutes of silence, or this long if it's longer.
   idleTimeoutSeconds: 60
   # Connections one address may hold at once, of the gateway's 512, before any key is checked.
   # With a LoadBalancer that rewrites clients' addresses, every client shares one; set the Service's

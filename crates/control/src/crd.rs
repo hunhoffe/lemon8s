@@ -93,10 +93,10 @@ pub struct ModelDeploymentSpec {
     /// never goes to a `[finance, legal]` engine. Empty: public sessions only.
     #[schemars(with = "Tags")]
     pub trusted_for: Vec<String>,
-    /// The Service in front of the engine pod, in this namespace and labeled
-    /// `app.kubernetes.io/name=engine`: the engine is ready when the `EndpointSlices` the
-    /// `EndpointSlice` controller keeps for it list a ready endpoint on `node`. Without one,
-    /// control has no readiness signal and never places work on the engine.
+    /// The Service in front of the engine pod, in this namespace: the engine is ready when its
+    /// `EndpointSlices`, whoever keeps them, list ready endpoints on `node` and on no other Node,
+    /// since the gateway reaches the engine through the Service. Without one, control has no
+    /// readiness signal and never places work on the engine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine_service: Option<ServiceRef>,
 }
@@ -166,7 +166,9 @@ pub struct Checkpoint {
     /// Lemonade's checkpoint, such as `unsloth/Qwen3-0.6B-GGUF:Q4_0`.
     #[schemars(length(min = 1, max = 512))]
     pub checkpoint: String,
-    /// Each file's path in the repository, to its SHA-256 in lowercase hex.
+    /// Each file's path in the repository, to its SHA-256 in lowercase hex. Only recipes whose
+    /// files Lemonade lists, such as `llamacpp`, can be pinned.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[schemars(with = "Files")]
     pub files: BTreeMap<String, String>,
 }

@@ -364,10 +364,139 @@ tests:
           pattern: '"ctx_size": 16384'
       - matchRegex:
           path: data["engine-1.json"]
-          pattern: '"llamacpp_args": "--parallel 4"'
+          pattern: '"llamacpp_args": "--cache-ram 0 --no-cache-idle-slots --parallel 4"'
       - matchRegex:
           path: data["defaults.json"]
           pattern: '"max_loaded_models": 2'
+
+  - it: keeps a model's own arguments for its engines, before the chart's cache and slot settings, which win
+    template: configmap.yaml
+    set:
+      models:
+        - name: Qwen3-0.6B
+          recipe: llamacpp
+          recipeOptions: {llamacpp_args: "-fa on"}
+          checkpoints:
+            main:
+              checkpoint: unsloth/Qwen3-0.6B-GGUF:Q4_0
+              files:
+                Qwen3-0.6B-Q4_0.gguf: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    asserts:
+      - matchRegex:
+          path: data["engine-0.json"]
+          pattern: '"llamacpp_args": "-fa on --cache-ram 0 --no-cache-idle-slots --parallel 4"'
+      - matchRegex:
+          path: data["model-0.json"]
+          pattern: '"llamacpp_args": "-fa on"'
+
+  - it: refuses a model whose own arguments turn the host-memory prompt cache back on
+    template: configmap.yaml
+    set:
+      models:
+        - name: Qwen3-0.6B
+          recipe: llamacpp-hrx
+          recipeOptions: {hrx_args: "-fa on -cram=1024"}
+          checkpoints:
+            main:
+              checkpoint: unsloth/Qwen3-0.6B-GGUF:Q4_0
+              files:
+                Qwen3-0.6B-Q4_0.gguf: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    asserts:
+      - failedTemplate:
+          errorPattern: "model Qwen3-0.6B sets llama-server's host-memory prompt cache, which engines run without"
+
+  - it: refuses a model whose own arguments turn the host-memory prompt cache back on with a quoted flag
+    template: configmap.yaml
+    set:
+      models:
+        - name: Qwen3-0.6B
+          recipe: llamacpp
+          recipeOptions: {llamacpp_args: "\"--cache-ram\" 1024"}
+          checkpoints:
+            main:
+              checkpoint: unsloth/Qwen3-0.6B-GGUF:Q4_0
+              files:
+                Qwen3-0.6B-Q4_0.gguf: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    asserts:
+      - failedTemplate:
+          errorPattern: "model Qwen3-0.6B sets llama-server's host-memory prompt cache, which engines run without"
+
+  - it: refuses a model whose own arguments set llama-server's slots with a quoted flag
+    template: configmap.yaml
+    set:
+      models:
+        - name: Qwen3-0.6B
+          recipe: llamacpp
+          recipeOptions: {llamacpp_args: "'--parallel' 8"}
+          checkpoints:
+            main:
+              checkpoint: unsloth/Qwen3-0.6B-GGUF:Q4_0
+              files:
+                Qwen3-0.6B-Q4_0.gguf: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    asserts:
+      - failedTemplate:
+          errorPattern: "model Qwen3-0.6B sets llama-server's slots; set engineParallel instead"
+
+  - it: gives an HRX engine the slots, context, and cache settings of a llama.cpp one, in its own arguments
+    template: configmap.yaml
+    set:
+      models:
+        - name: Qwen3-0.6B
+          recipe: llamacpp-hrx
+          recipeOptions: {hrx_args: "-fa on"}
+          checkpoints:
+            main:
+              checkpoint: unsloth/Qwen3-0.6B-GGUF:Q4_0
+              files:
+                Qwen3-0.6B-Q4_0.gguf: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      engines:
+        - name: finance
+          model: Qwen3-0.6B
+          tags: [finance]
+          ctxSize: 8192
+    asserts:
+      - matchRegex:
+          path: data["engine-0.json"]
+          pattern: '"hrx_args": "-fa on --cache-ram 0 --no-cache-idle-slots --parallel 4"'
+      - matchRegex:
+          path: data["engine-0.json"]
+          pattern: '"ctx_size": 32768'
+      - notMatchRegex:
+          path: data["engine-0.json"]
+          pattern: llamacpp_args
+
+  - it: gives a vLLM engine its own context and no llama.cpp arguments, and its Model no pins
+    templates:
+      - configmap.yaml
+      - engines.yaml
+    set:
+      models:
+        - name: Qwen3-0.6B
+          recipe: vllm
+          checkpoints:
+            main:
+              checkpoint: Qwen/Qwen3-0.6B
+      engines:
+        - name: finance
+          model: Qwen3-0.6B
+          tags: [finance]
+          ctxSize: 8192
+    asserts:
+      - matchRegex:
+          path: data["engine-0.json"]
+          pattern: '"ctx_size": 8192\s'
+        template: configmap.yaml
+      - notMatchRegex:
+          path: data["engine-0.json"]
+          pattern: llamacpp_args
+        template: configmap.yaml
+      - equal:
+          path: spec.checkpoints
+          value:
+            main:
+              checkpoint: Qwen/Qwen3-0.6B
+        template: engines.yaml
+        documentIndex: 0
 
   - it: refuses a model whose own arguments set the engines' slots
     template: configmap.yaml
@@ -383,7 +512,7 @@ tests:
                 Qwen3-0.6B-Q4_0.gguf: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     asserts:
       - failedTemplate:
-          errorPattern: "model Qwen3-0.6B sets llamacpp's slots; set engineParallel instead"
+          errorPattern: "model Qwen3-0.6B sets llama-server's slots; set engineParallel instead"
 
   - it: refuses engines without the Node they run on
     template: engines.yaml

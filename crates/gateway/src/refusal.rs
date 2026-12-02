@@ -26,7 +26,7 @@ impl Refusal {
         Self::new(
             StatusCode::UNAUTHORIZED,
             "invalid_api_key",
-            "send a key that is open and unexpired, as Authorization: Bearer <key>",
+            "send a key that is open and unexpired, as Authorization: Bearer <key> or x-api-key: <key>",
         )
     }
 }

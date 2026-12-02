@@ -215,7 +215,7 @@
                 "description": "An engine serving one model on one node, to sessions of exactly one label, named by\n`metadata.name`.",
                 "properties": {
                   "engineService": {
-                    "description": "The Service in front of the engine pod, in this namespace and labeled\n`app.kubernetes.io/name=engine`: the engine is ready when the `EndpointSlices` the\n`EndpointSlice` controller keeps for it list a ready endpoint on `node`. Without one,\ncontrol has no readiness signal and never places work on the engine.",
+                    "description": "The Service in front of the engine pod, in this namespace: the engine is ready when its\n`EndpointSlices`, whoever keeps them, list ready endpoints on `node` and on no other Node,\nsince the gateway reaches the engine through the Service. Without one, control has no\nreadiness signal and never places work on the engine.",
                     "nullable": true,
                     "properties": {
                       "name": {
@@ -416,7 +416,7 @@
                             "pattern": "^[0-9a-f]{64}$",
                             "type": "string"
                           },
-                          "description": "Each file's path in the repository, to its SHA-256 in lowercase hex.",
+                          "description": "Each file's path in the repository, to its SHA-256 in lowercase hex. Only recipes whose\nfiles Lemonade lists, such as `llamacpp`, can be pinned.",
                           "maxProperties": 64,
                           "minProperties": 1,
                           "type": "object",
@@ -429,8 +429,7 @@
                         }
                       },
                       "required": [
-                        "checkpoint",
-                        "files"
+                        "checkpoint"
                       ],
                       "type": "object"
                     },

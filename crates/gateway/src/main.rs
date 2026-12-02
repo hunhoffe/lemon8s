@@ -57,8 +57,8 @@ const ENGINE_PARALLEL: usize = 4;
 /// Bytes of request bodies held at once, well under the gateway's memory limit: each counts
 /// twice, as read and as sent on, and is never parsed into more.
 const BODY_BUDGET: u32 = 128 << 20;
-/// Lemonade sends `: ping` every second while a stream is open, prefill included, so a minute of
-/// silence means it's gone.
+/// Lemonade sends `: ping` every second while a chat completions or Responses stream is open,
+/// prefill included, so a minute of silence means it's gone.
 const IDLE_TIMEOUT_SECONDS: u64 = 60;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// A client gets this long to send a request's headers, so an idle connection doesn't hold a slot.

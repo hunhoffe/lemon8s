@@ -198,6 +198,15 @@ tests:
               cpu: "8"
               amd.com/gpu: 1
 
+  - it: has Vulkan clear the GPU's local memory between engines
+    template: deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: radv_clear_lds
+            value: "true"
+
   - it: takes the keys from a Secret of your own
     template: deployment.yaml
     set:
