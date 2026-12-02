@@ -78,6 +78,7 @@ type Admission = (Arc<Semaphore>, Arc<Semaphore>);
 struct Received {
     path: String,
     accept: Option<HeaderValue>,
+    content_type: Option<HeaderValue>,
     budget: OwnedSemaphorePermit,
     body: Bytes,
 }
@@ -211,7 +212,23 @@ impl Gateway {
             (&Method::POST, "/v1/chat/completions") => Some(Route::ChatCompletions),
             (&Method::POST, "/v1/responses") => Some(Route::Responses),
             (&Method::POST, "/v1/messages") => Some(Route::Messages),
-            (_, "/v1/models" | "/v1/chat/completions" | "/v1/responses" | "/v1/messages") => {
+            (&Method::POST, "/v1/embeddings") => Some(Route::Embeddings),
+            (&Method::POST, "/v1/rerank") => Some(Route::Rerank),
+            (&Method::POST, "/v1/audio/transcriptions") => Some(Route::Transcriptions),
+            (&Method::POST, "/v1/audio/speech") => Some(Route::Speech),
+            (&Method::POST, "/v1/images/generations") => Some(Route::ImageGenerations),
+            (
+                _,
+                "/v1/models"
+                | "/v1/chat/completions"
+                | "/v1/responses"
+                | "/v1/messages"
+                | "/v1/embeddings"
+                | "/v1/rerank"
+                | "/v1/audio/transcriptions"
+                | "/v1/audio/speech"
+                | "/v1/images/generations",
+            ) => {
                 return Ok(refused(
                     &Refusal::new(
                         StatusCode::METHOD_NOT_ALLOWED,
@@ -226,7 +243,7 @@ impl Gateway {
                     &Refusal::new(
                         StatusCode::NOT_FOUND,
                         "route_not_served",
-                        "the gateway serves /v1/chat/completions, /v1/responses, /v1/messages, and /v1/models",
+                        "the gateway serves /v1/chat/completions, /v1/responses, /v1/messages, /v1/embeddings, /v1/rerank, /v1/audio/transcriptions, /v1/audio/speech, /v1/images/generations, and /v1/models",
                     ),
                     false,
                 ));
@@ -332,6 +349,7 @@ impl Gateway {
         })?;
         let path = request.uri().path().to_owned();
         let accept = request.headers().get(ACCEPT).cloned();
+        let content_type = request.headers().get(CONTENT_TYPE).cloned();
         let collected = tokio::time::timeout(
             BODY_TIMEOUT,
             Limited::new(request.into_body(), MAX_BODY).collect(),
@@ -348,6 +366,7 @@ impl Gateway {
         Ok(Received {
             path,
             accept,
+            content_type,
             budget,
             body: collected.to_bytes(),
         })
@@ -366,10 +385,16 @@ impl Gateway {
         let Received {
             path,
             accept,
+            content_type,
             budget,
             body,
         } = self.read(request).await?;
-        let checked = fields::check(route, &body)?;
+        let checked = if route == Route::Transcriptions {
+            let content_type = content_type.as_ref().and_then(|v| v.to_str().ok());
+            fields::check_form(route, content_type, body.clone()).await?
+        } else {
+            fields::check(route, &body)?
+        };
         let requested = checked.model.clone();
         let model = Name::new(requested.as_str()).map_err(|_| {
             Refusal::new(
@@ -428,6 +453,7 @@ impl Gateway {
         // The engine as dispatch authorized it, which may have changed since the request opened.
         let engine = self.control.dispatch(&key, guard.request, &deployment)?;
         let sent = Bytes::from(checked.body_for(&format!("user.{}", engine.deployment)));
+        let sent_type = checked.content_type();
         drop(checked);
         drop(body);
         let upstream = Request::post(format!(
@@ -435,7 +461,7 @@ impl Gateway {
             (self.engine_url)(&engine.engine_service)
         ))
         .header(AUTHORIZATION, format!("Bearer {}", self.lemonade_key))
-        .header(CONTENT_TYPE, "application/json")
+        .header(CONTENT_TYPE, sent_type)
         .header(ACCEPT, accept.unwrap_or(HeaderValue::from_static("*/*")))
         .body(
             Full::new(sent)
@@ -1204,6 +1230,82 @@ mod tests {
         let answer: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(answer["model"], "Qwen3-0.6B");
         assert_eq!(answer["content"][0]["text"], "42");
+    }
+
+    #[tokio::test]
+    async fn the_other_engines_routes_reach_the_engine_and_answer_as_it_does() {
+        let (control, _sessions) = control();
+        let (gateway, engine) = gateway_and_engine(control).await;
+        let form = "--b0\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nQwen3-0.6B\r\n--b0\r\nContent-Disposition: form-data; name=\"file\"; filename=\"speech.wav\"\r\n\r\nRIFF\r\n--b0--\r\n";
+        let audio: &[u8] = b"\x00\x01\xff{\"model\"";
+        for (path, content_type, body, sent, answer_type, answer, given) in [
+            (
+                "/v1/embeddings",
+                "application/json",
+                r#"{"model": "Qwen3-0.6B", "input": ["a"]}"#.as_bytes(),
+                r#"{"model":"user.engine-finance","input":["a"]}"#.as_bytes(),
+                "application/json",
+                r#"{"object":"list","model":"user.engine-finance","data":[]}"#.as_bytes(),
+                r#"{"object":"list","model":"Qwen3-0.6B","data":[]}"#.as_bytes(),
+            ),
+            (
+                "/v1/audio/transcriptions",
+                "multipart/form-data; boundary=b0",
+                form.as_bytes(),
+                b"--b0\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nuser.engine-finance\r\n--b0\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\nContent-Type: application/octet-stream\r\n\r\nRIFF\r\n--b0--\r\n",
+                "application/json",
+                br#"{"text":"hi"}"#,
+                br#"{"text":"hi"}"#,
+            ),
+            (
+                "/v1/audio/speech",
+                "application/json",
+                br#"{"model": "Qwen3-0.6B", "input": "hi", "response_format": "pcm"}"#,
+                br#"{"model":"user.engine-finance","input":"hi","response_format":"pcm"}"#,
+                "audio/l16;rate=24000",
+                audio,
+                audio,
+            ),
+        ] {
+            let call = tokio::spawn(
+                gateway.clone().handle(
+                    Request::post(path)
+                        .header(AUTHORIZATION, format!("Bearer {KEY}"))
+                        .header(CONTENT_TYPE, content_type)
+                        .body(Full::new(Bytes::copy_from_slice(body)))
+                        .unwrap(),
+                ),
+            );
+            let (mut socket, _) = engine.accept().await.unwrap();
+            let text = received(&mut socket).await;
+            assert!(text.starts_with(&format!("POST {path} HTTP/1.1")), "{text}");
+            assert!(
+                text.to_lowercase()
+                    .contains(&format!("content-type: {content_type}\r\n")),
+                "{text}"
+            );
+            let (_, chunked) = text.split_once("\r\n\r\n").unwrap();
+            let (size, rest) = chunked.split_once("\r\n").unwrap();
+            let size = usize::from_str_radix(size, 16).unwrap();
+            assert_eq!(&rest.as_bytes()[..size], sent, "{path}");
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: {answer_type}\r\ncontent-length: {}\r\n\r\n",
+                        answer.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            socket.write_all(answer).await.unwrap();
+            let response = call.await.unwrap().unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert_eq!(response.headers()[CONTENT_TYPE], answer_type, "{path}");
+            assert!(response.headers().contains_key(label::HEADER), "{path}");
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            assert_eq!(body, given, "{path}");
+        }
     }
 
     #[tokio::test]
