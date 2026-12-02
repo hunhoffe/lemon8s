@@ -15,6 +15,7 @@ set:
   gateway.apiServer.ports: [6443]
   tools.enabled: true
   tools.codeRunner.approvedFor: [legal, finance, finance]
+  tools.codeRunner.sandbox.dnsServiceIP: 10.96.0.10
 tests:
   - it: makes nothing of tools unless they're enabled
     set:
@@ -221,7 +222,7 @@ tests:
             capabilities: {drop: [ALL]}
       - matchRegex:
           path: spec.podTemplate.spec.containers[0].readinessProbe.exec.command[2]
-          pattern: resolv\.conf[\s\S]*1\.1\.1\.1
+          pattern: \("10\.96\.0\.10", 53\), \("1\.1\.1\.1", 443\)
       - matchRegex:
           path: spec.podTemplate.spec.containers[0].image
           pattern: "@sha256:[0-9a-f]{64}$"
@@ -322,3 +323,11 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "runSeconds"
+
+  - it: refuses to guess cluster DNS's address when Helm can't read it
+    template: cluster.yaml
+    set:
+      tools.codeRunner.sandbox.dnsServiceIP: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: "set tools.codeRunner.sandbox.dnsServiceIP"

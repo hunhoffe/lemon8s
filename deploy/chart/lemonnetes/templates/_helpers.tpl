@@ -510,3 +510,17 @@ app.kubernetes.io/name: l8s
 app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/component: sandbox
 {{- end }}
+
+{{- /* Cluster DNS's Service address, which a sandbox must not reach before it's ready: from values,
+or else read at install from kube-system's Service labeled k8s-app: kube-dns. */}}
+{{- define "l8s.clusterDNSAddress" -}}
+{{- $address := .Values.tools.codeRunner.sandbox.dnsServiceIP }}
+{{- if not $address }}
+{{- range (lookup "v1" "Service" "kube-system" "").items | default list }}
+{{- if eq (get (.metadata.labels | default dict) "k8s-app") "kube-dns" }}
+{{- $address = .spec.clusterIP }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- required "set tools.codeRunner.sandbox.dnsServiceIP: Helm can't read cluster DNS's Service here, as with helm template; kubectl -n kube-system get service -l k8s-app=kube-dns shows its address" $address }}
+{{- end }}
