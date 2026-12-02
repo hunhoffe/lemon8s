@@ -235,7 +235,7 @@ On main, each label gets its own engines, and the prompt cache is shared only wi
 - **Limits:**
   - Only whole-prompt guesses were tested. llama-server reuses the longest matching run of tokens, which published attacks use to rebuild a prompt piece by piece; that wasn't tested.
   - A timing difference smaller than 2.1% wasn't tested.
-  - No answer carried another request's content: 0 of 192. That check, and the two flags, ran on b12109 on Vulkan only. [llama.cpp issue 25992](https://github.com/ggml-org/llama.cpp/issues/25992) reports a llama-server with `-np 4 --kv-unified` returning other requests' answers verbatim on gfx1151 with HIP.
+  - No answer carried another request's content: 0 of 192. That check, and the two flags, ran on b12109 on Vulkan only. [llama.cpp issue 25992](https://github.com/ggml-org/llama.cpp/issues/25992) reports a llama-server with `-np 4 --kv-unified` returning other requests' answers verbatim on gfx1151 with HIP; [a later test](#on-a-strix-halos-gpu-on-vulkan-and-rocm-no-answer-carried-another-requests-secret-in-150-runs-of-36-concurrent-requests-including-under-llamacpp-issue-25992s-conditions) found no such answer on Vulkan or ROCm under its conditions.
   - The cache is llama.cpp's, so the leak is a property of the engine, not of the device; only the Strix Halo was tested.
 - **What it means in the first release:** labels never share an engine. Within a label, anyone with a key at that label, or an agent running there, can make this check against anyone else at the label.
 - **Grade:** one session.
@@ -343,6 +343,32 @@ On main, each label gets its own engines, and the prompt cache is shared only wi
   - A process per registered name wasn't checked for vLLM.
   - The kernel's isolation mode, which clears the GPU between processes, isn't tested.
   - Lemonade's two ROCm builds on gfx1151 only.
+- **Grade:** one session.
+
+### On a Strix Halo's GPU, on Vulkan and ROCm, no answer carried another request's secret in 150 runs of 36 concurrent requests, including under llama.cpp issue 25992's conditions
+
+- **Device:** the Strix Halo's GPU, on Vulkan and on ROCm.
+- **Evidence:** each run sent 36 requests at once through the gateway: 8 people at the label `{finance}` and 1 at `{finance, legal}`, each with their own key, each asking four ways (`/v1/chat/completions` and `/v1/messages`, streamed and not) for a random six-digit secret in that request's own system prompt. A run failed if any answer held another request's secret, if fewer than 9 in 10 answers held their own, or if the `{finance, legal}` person's engine was the `{finance}` engine.
+
+| Engine | Runs passed | Answers with another request's secret |
+| --- | --- | --- |
+| Vulkan, the chart's defaults | 50 of 50 | 0 |
+| ROCm, the chart's defaults | 50 of 50 | 0 |
+| ROCm with `--kv-unified`, beside a long prompt | 50 of 50 | 0 |
+
+- **The third engine** matched the conditions of [llama.cpp issue 25992](https://github.com/ggml-org/llama.cpp/issues/25992), which reports a llama-server with `-np 4 --kv-unified` on gfx1151 with HIP returning other requests' answers verbatim: 4 slots sharing one KV cache, and short requests beside a long one. Another key, also at `{finance}`, sent a prompt of about 9,800 tokens, one request after another, through the same engine for the whole 50 runs.
+- **The upstream fix is in Lemonade's ROCm build:** the issue was bisected to one llama.cpp commit, which [llama.cpp PR 28604](https://github.com/ggml-org/llama.cpp/pull/28604) reverted, merged on 2026-09-08 in place of the first proposed fix, [PR 25863](https://github.com/ggml-org/llama.cpp/pull/25863). Lemonade's ROCm llama-server b12223 was built from a commit of 2026-11-09 that descends from that merge.
+- **Conditions:**
+  - 2026-12-02, one session; the common conditions above.
+  - Lemonade 2026.48.3, with its llama-server b12233 on Vulkan, with `radv_clear_lds=true`, and b12223 on ROCm, each read from the running engine.
+  - The chart with the end-to-end tests' models and engines, [models.yaml](../tests/e2e/models.yaml) and [gateway.yaml](../tests/e2e/gateway.yaml): Qwen3-0.6B at Q4_0 for both labels, `ctxSize` 8,192 for `{finance}` and 4,096 for `{finance, legal}`, and the chart's default `engineParallel` of 4.
+  - The third engine: `engineParallel` 4 for every engine and `--kv-unified` in the model's recipe options, so `{finance}`'s llama-server ran with `--ctx-size 32768 --parallel 4 --kv-unified`.
+- **Limits:**
+  - One session, and 50 runs per engine of one shape of prompt, with a 0.6B model.
+  - A leak shows only in an answer that completes within the test's timeouts and repeats a secret.
+  - No request was cut or dropped mid-answer, which [Live cuts](proposals/live-cuts.md) plans to test.
+  - Only llama.cpp, and only the Strix Halo.
+  - The test isn't in the repository's end-to-end tests yet, so CI doesn't run it.
 - **Grade:** one session.
 
 ### Within a label, conversations that outnumber an engine's slots evict each other's cache unless the host-memory cache can hold them
@@ -582,6 +608,36 @@ On main, each label gets its own engines, and the prompt cache is shared only wi
   - gpt-oss-120b ran after the other models, not interleaved with them, so its first calls' times don't compare with theirs.
 - **Grade:** one session, with the runs in randomized order.
 
+### Through the gateway on a Strix Halo's GPU, with Claude Code's answers capped, Qwen3.6-35B-A3B passed 15 of 15 tasks at each of four settings and never compacted in 60 runs
+
+- **Device:** the Strix Halo's GPU.
+- **Evidence:** the previous finding's five tasks, 3 times each, so 15 runs per setting, run by Claude Code in a Coder workspace, with every call through the gateway with a person's key. Claude Code's context, `CLAUDE_CODE_MAX_CONTEXT_TOKENS`, was the engine's `ctxSize`, as the agents template sets it, and its output cap, `CLAUDE_CODE_MAX_OUTPUT_TOKENS`, an eighth of that. The first setting is the template's and `demo.yaml`'s:
+
+| Engine setting | Claude Code's context and output cap | GTT in use | Tasks passed, of 15 | Runs that compacted | Wall time per run, median (min–max) | TTFT of a session's later calls, median (p90) | Share of a later call's prompt read from the cache, median |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `ctxSize` 32,768, 1 slot | 32,768 and 4,096 | 23,150 MiB | 15 | 0 | 28.4 s (22.1–104.4) | 0.40 s (10.8) | 0.983 |
+| `ctxSize` 65,536, 1 slot | 65,536 and 8,192 | 23,815 MiB | 15 | 0 | 30.6 s (21.3–41.2) | 0.41 s (11.2) | 0.982 |
+| `ctxSize` 65,536, 2 slots with `--kv-unified` | 65,536 and 8,192 | 25,224 MiB | 15 | 0 | 32.3 s (22.1–99.2) | 0.44 s (11.2) | 0.979 |
+| The same, with `preserve_thinking` false | 65,536 and 8,192 | 25,364 MiB | 15 | 0 | 36.5 s (21.8–47.1) | 0.44 s (11.3) | 0.976 |
+
+- **Without the output cap,** on the first engine setting, with Claude Code's context at 32,768, a day earlier: 13 of 15 tasks passed; every run compacted, 12 of the 15 three times, where Claude Code stops with "Autocompact is thrashing: the context refilled to the limit within 3 turns of the previous compact, 3 times in a row"; the median run took 118 s; a session's later calls' TTFT was 1.99 s at the median (p90 10.48 s, n = 132); and 0.878 of a later call's prompt came from the cache. Claude Code's first request was about 12,000 tokens. Claude Code reserves its default output budget inside the context it's given, so at 32,768 tokens without the cap it had little room beyond that first request.
+- **A larger context, a second slot, and `preserve_thinking` false added nothing** to the tasks passed or the compactions. The median wall time rose from 28.4 s to 36.5 s across the four settings, in the order they ran.
+- **Compaction,** one session per engine setting, without the output cap: 8 turns, each reading one file of about 4,250 words, the first of which held a planted code, then a turn asking for it from memory. The first setting compacted on turn 2 and the fourth on turn 6, and both answered with the code from memory. The second never compacted, but on turn 1 it didn't call its Read tool, asked where the file was, and later said it never read it. The third compacted on turn 6, and its last summary kept the code, but it named another file as the first it read. Each is one session, so these show what can happen, not a rate.
+- **Conditions:**
+  - 2026-12-02, one session; the uncapped run, 2026-12-01; the common conditions above.
+  - Lemonade 2026.48.3 on Vulkan, with its llama-server b12233 and `radv_clear_lds=true`, installed by the chart with the agents playbook's Qwen3.6-35B-A3B entry (unsloth's UD-Q4_K_XL, with its F16 `mmproj` file) and `engineParallel` 1 or 2, so llama-server's `--ctx-size` was `ctxSize` times the slots: 32,768, 65,536, or 131,072.
+  - No engine flags in the model's entry, so Lemonade applied its defaults for Qwen3.6's architecture: `--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.00 --repeat-penalty 1.0` and the chat template's `preserve_thinking` true, which the fourth setting turned off. The chart's `--cache-ram 0 --no-cache-idle-slots`.
+  - Claude Code 2.1.334 in the agents workspace image, with Python 3.13 and, added for this run, pytest, so the tasks' tests ran where Claude Code did. The uncapped run's image had no pytest, and its tests ran outside the workspace.
+  - Claude Code's other settings as the agents template sets them: `ANTHROPIC_MODEL` and the other model variables all Qwen3.6-35B-A3B, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, `CLAUDE_CODE_ATTRIBUTION_HEADER=0`, and the gateway's CA.
+  - Each run: `claude -p "<task>" --output-format stream-json --verbose --max-turns 30 --allowedTools Read Write Edit Bash` in a new Git repository in the workspace. The 15 runs in a random order, the same order for every setting.
+  - GTT read from the host; GTT capped at 62.5 GiB. TTFT and cache reads from Lemonade's log.
+- **Limits:**
+  - One host, one session, and n = 3 per task and setting; one compaction session per setting.
+  - The settings ran in sequence, not interleaved, so the rise in wall time isn't separated from drift.
+  - The uncapped run also lacked pytest in the workspace, so its 2 failures aren't the cap's alone: one of them couldn't run its tests. Its compactions are the cap's.
+  - The same five small synthetic tasks as the previous finding; no long sessions, and no one else using the engine.
+- **Grade:** one session, with the runs in randomized order.
+
 ### Published agent sandboxes are small and mostly idle at the median, with a large tail
 
 - **Device:** datacenter servers.
@@ -720,7 +776,27 @@ On main, each label gets its own engines, and the prompt cache is shared only wi
   - Coder's footprint, which the first release adds for hosted agents, isn't measured.
 - **Grade:** prototype.
 
-### On the GPU path, the gateway's added latency isn't measured yet; on the CPU, a standard proxy carrying Lemonnetes's checks added 3.1 to 3.5 ms to the first token
+### On a Strix Halo's GPU, the gateway added 0.7 ms at the median to a streamed request's first event, TLS handshake included
+
+- **Device:** the Strix Halo's GPU.
+- **Evidence:** 10 pairs of streamed `/v1/messages` requests from the host, each pair sending one request straight to Lemonade's pod and one through the gateway, after one pair to warm up:
+  - **Time to `message_start`,** which Lemonade sends when it has read the prompt: 1.664 s straight to Lemonade at the median, and the gateway added 0.7 ms at the median (p10 −6.9 ms, p90 +6.5 ms).
+  - **Time to `message_stop`,** the end of the answer: the gateway added 0.5 ms at the median (p10 −8.3 ms, p90 +7.4 ms).
+  - **Lemonade's own TTFT,** from its log, differed by −2.5 ms at the median between the two paths, so the engine's work was the same on both.
+  - **In Claude Code's task runs,** from the gateway's `request_opened` event to the engine's slot launch took 32.4 ms at the median (p90 36.4 ms, n = 133). That span also covers Lemonade's routing and its reading of a prompt of about 12,000 tokens into tokens, so it bounds the gateway's share from above.
+- **Conditions:**
+  - 2026-12-01, one session; the common conditions above.
+  - Lemonade 2026.48.3 on Vulkan, with its llama-server b12233 and `radv_clear_lds=true`, serving Qwen3.6-35B-A3B at UD-Q4_K_XL with one slot and a context of 32,768 tokens, as the agents playbook installs it.
+  - The gateway as the chart ran it that day, one replica, on the same host.
+  - Each request was a new `curl` process with a new connection and a new prompt of about 2,000 tokens, and `max_tokens` 64. Straight to Lemonade: plain HTTP to the pod's port 13305, with Lemonade's API key. Through the gateway: HTTPS to its Service, with a person's key, so the gateway's time includes the TLS handshake and the key check.
+  - The paths alternated which went first, pair by pair.
+- **Limits:**
+  - One session and 10 pairs, one request at a time; the spread between pairs, about ±7 ms, is ten times the median difference, so the gateway's cost is below what this run resolves.
+  - No concurrent streams and no load on the gateway.
+  - The gateway's log records each request's events but no time to first token, so the task runs' 32.4 ms isn't split between the gateway and Lemonade.
+- **Grade:** one session.
+
+### On the CPU, a standard proxy carrying Lemonnetes's checks added 3.1 to 3.5 ms to the first token
 
 - **Device:** a Strix Halo's CPU.
 - **Evidence:**
@@ -730,7 +806,6 @@ On main, each label gets its own engines, and the prompt cache is shared only wi
 - **Limits:**
   - These are proxies with a plugin, not Lemonnetes's own gateway.
   - CPU only, with a 0.5B model.
-  - The gateway's added latency on a GPU engine, with the first release's gateway and real models, isn't measured yet.
 - **Grade:** prototype.
 
 ## What we haven't measured
@@ -740,8 +815,8 @@ On main, each label gets its own engines, and the prompt cache is shared only wi
   - NPUs: one functional test, with no speed measurement, and no test that an NPU engine per label keeps labels apart.
   - CPU-only hosts: the end-to-end tests run on the CPU, and one trial ran on a shared host's CPU, but nothing is benchmarked.
   - Windows hosts, where Rancher Desktop's K3s gives pods no GPU.
-- **The gateway's added latency on the GPU path,** and its capacity: concurrent streams and TLS handshakes.
-- **Agent workspaces on a Strix Halo:** a workspace's memory, CPU use, and start time, Coder's own footprint beside the engines, and Claude Code in a workspace, through the gateway, on the GPU.
+- **The gateway's capacity:** concurrent streams and TLS handshakes, and its added latency under load.
+- **Agent workspaces on a Strix Halo:** a workspace's memory, CPU use, and start time, and Coder's own footprint beside the engines.
 - **Real agents beside an engine:** every agent load here is synthetic.
 - **How many people one host serves:** no public trace gives a team's arrivals or how many requests one person has in flight, and we measured one request at a time per engine. Nor chat's time between tokens while agents re-read their prompts. Public traces with prefix hashes, such as FreeInference's, would allow a replay.
 - **Models larger than Qwen3-30B-A3B,** except Qwen3.6-35B-A3B and gpt-oss-120b in the Claude Code tasks, and a GTT cap raised above 62.5 GiB.
