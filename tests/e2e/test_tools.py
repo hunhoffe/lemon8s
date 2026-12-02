@@ -302,7 +302,17 @@ def test_a_program_that_exits_before_reading_all_its_code_reports_its_exit(
     assert (result["exitCode"], result["timedOut"]) == (4, False), result
 
 
-def test_a_program_out_of_time_returns_what_it_wrote_until_then(gateway, keys):
+@pytest.mark.parametrize(
+    ("language", "code"),
+    [
+        ("shell", "echo started; sleep {seconds}"),
+        # Python buffers what it prints to a pipe unless told not to.
+        ("python", "import time\nprint('started')\ntime.sleep({seconds})"),
+    ],
+)
+def test_a_program_out_of_time_returns_what_it_wrote_until_then(
+    gateway, keys, language, code
+):
     runs_for = int(
         kubectl(
             "get",
@@ -314,7 +324,7 @@ def test_a_program_out_of_time_returns_what_it_wrote_until_then(gateway, keys):
     response = (
         Mcp(gateway, keys["finance"])
         .start()
-        .run("shell", f"echo started; sleep {runs_for + 20}")
+        .run(language, code.format(seconds=runs_for + 20))
     )
 
     result = response["result"]

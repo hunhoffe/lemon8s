@@ -50,11 +50,12 @@ impl Language {
         }
     }
 
-    /// The command that runs a program read from stdin.
-    fn command(self) -> [&'static str; 2] {
+    /// The command that runs a program read from stdin. Python writes as it goes, as a terminal
+    /// shows it, so a run out of time returns what it printed.
+    fn command(self) -> &'static [&'static str] {
         match self {
-            Self::Python => ["python3", "-"],
-            Self::Shell => ["sh", "-s"],
+            Self::Python => &["python3", "-u", "-"],
+            Self::Shell => &["sh", "-s"],
         }
     }
 }
@@ -262,7 +263,7 @@ impl Sandboxes {
             .pods
             .exec(
                 &pod,
-                language.command(),
+                language.command().iter().copied(),
                 &AttachParams::default()
                     .stdin(true)
                     .stdout(true)
@@ -489,11 +490,11 @@ mod tests {
     fn languages_are_python_and_shell_read_from_stdin() {
         assert_eq!(
             Language::parse("python").map(Language::command),
-            Some(["python3", "-"])
+            Some(&["python3", "-u", "-"][..])
         );
         assert_eq!(
             Language::parse("shell").map(Language::command),
-            Some(["sh", "-s"])
+            Some(&["sh", "-s"][..])
         );
         assert_eq!(Language::parse("node"), None);
     }
