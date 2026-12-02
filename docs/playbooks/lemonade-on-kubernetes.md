@@ -313,7 +313,7 @@ Without the Prometheus Operator, admit your scraper with a NetworkPolicy like th
 
 **Lemonade says it's in offline mode.** It serves only declared models, and refuses `lemonade pull`. Declare the model, as [Declare models](#declare-models) shows.
 
-**`helm install --wait` fails with "PVC is not Bound".** Install without `--wait`, `--rollback-on-failure`, or `--atomic`: on storage that binds a volume once a pod first uses it, as K3s's and kind's default storage does, that pod is the download Job, which Helm starts only after it stops waiting, so finish with `helm -n lemonade upgrade lemonade deploy/chart/lemonnetes --reset-then-reuse-values`.
+**`helm install --wait` fails with "PVC is not Bound".** Install without `--wait`, `--rollback-on-failure`, or `--atomic`: on storage that binds a volume once a pod first uses it, as K3s's and kind's default storage does, that pod is the download Job, which Helm starts only after it stops waiting, so finish with `helm -n lemonade upgrade lemonade oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version 0.1.0-alpha --reset-then-reuse-values`.
 
 **`helm install` stops with "Set deviceGroups".** The pod needs the host groups that may open the GPU's device files. Pass `--set "deviceGroups={$(getent group render | cut -d: -f3)}"`.
 
