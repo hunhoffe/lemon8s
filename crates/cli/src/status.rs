@@ -91,7 +91,7 @@ pub fn is_serving(deployment: &Deployment) -> bool {
 pub async fn status(client: Client, settings: &Settings) -> Result<(String, bool), String> {
     let (hosts, hosts_ready) = hosts(client.clone()).await?;
     let (parts, parts_ready) = parts(client.clone(), settings).await?;
-    let (engines, engines_ready) = engines(client, settings).await;
+    let (engines, engines_ready) = engines(client, settings).await?;
     Ok((
         [hosts, parts, engines]
             .into_iter()
@@ -224,25 +224,36 @@ async fn parts(client: Client, settings: &Settings) -> Result<(String, bool), St
     Ok((table(&rows), ready))
 }
 
-async fn engines(client: Client, settings: &Settings) -> (String, bool) {
+/// The objects `api` lists, none when the cluster has no such kind, as without Lemonnetes's
+/// custom resource definitions; any other failure, such as a refusal, is an error.
+pub async fn list_kind<K>(api: &Api<K>, kinds: &str) -> Result<Vec<K>, String>
+where
+    K: Clone + serde::de::DeserializeOwned + std::fmt::Debug,
+{
+    match api.list(&ListParams::default()).await {
+        Ok(listed) => Ok(listed.items),
+        Err(kube::Error::Api(status)) if status.is_not_found() => Ok(Vec::new()),
+        Err(e) => Err(format!("listing {kinds}: {e}")),
+    }
+}
+
+async fn engines(client: Client, settings: &Settings) -> Result<(String, bool), String> {
     let mut ready = true;
-    let served: BTreeMap<String, String> =
-        Api::<Model>::namespaced(client.clone(), &settings.namespace)
-            .list(&ListParams::default())
-            .await
-            .into_iter()
-            .flatten()
-            .filter_map(|m| Some((m.metadata.name?, m.spec.name)))
-            .collect();
-    let engines: Vec<ModelDeployment> =
-        Api::<ModelDeployment>::namespaced(client, &settings.namespace)
-            .list(&ListParams::default())
-            .await
-            .into_iter()
-            .flatten()
-            .collect();
+    let served: BTreeMap<String, String> = list_kind(
+        &Api::<Model>::namespaced(client.clone(), &settings.namespace),
+        "Models",
+    )
+    .await?
+    .into_iter()
+    .filter_map(|m| Some((m.metadata.name?, m.spec.name)))
+    .collect();
+    let engines = list_kind(
+        &Api::<ModelDeployment>::namespaced(client, &settings.namespace),
+        "ModelDeployments",
+    )
+    .await?;
     if engines.is_empty() {
-        return (String::new(), ready);
+        return Ok((String::new(), ready));
     }
     let mut rows = vec![["ENGINE", "MODEL", "TAGS", "READY", "WHY NOT"].map(str::to_owned)];
     for engine in engines {
@@ -263,7 +274,7 @@ async fn engines(client: Client, settings: &Settings) -> (String, bool) {
             why.err().unwrap_or_default(),
         ]);
     }
-    (table(&rows), ready)
+    Ok((table(&rows), ready))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]

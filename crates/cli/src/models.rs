@@ -17,6 +17,7 @@ use crate::config::Settings;
 use crate::install::{helm, is_local};
 use crate::people::table;
 use crate::plan::{Kube, Plan, Step};
+use crate::status::list_kind;
 
 #[derive(Deserialize)]
 struct Catalog {
@@ -107,20 +108,20 @@ pub async fn list(settings: &Settings) -> Result<String, String> {
         }
     }
     let client = settings.client(false).await?;
-    let served: BTreeMap<String, String> =
-        Api::<Model>::namespaced(client.clone(), &settings.namespace)
-            .list(&ListParams::default())
-            .await
-            .into_iter()
-            .flatten()
-            .filter_map(|m| Some((m.metadata.name?, m.spec.name)))
-            .collect();
+    let served: BTreeMap<String, String> = list_kind(
+        &Api::<Model>::namespaced(client.clone(), &settings.namespace),
+        "Models",
+    )
+    .await?
+    .into_iter()
+    .filter_map(|m| Some((m.metadata.name?, m.spec.name)))
+    .collect();
     let mut engines: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-    for engine in Api::<ModelDeployment>::namespaced(client, &settings.namespace)
-        .list(&ListParams::default())
-        .await
-        .into_iter()
-        .flatten()
+    for engine in list_kind(
+        &Api::<ModelDeployment>::namespaced(client, &settings.namespace),
+        "ModelDeployments",
+    )
+    .await?
     {
         let Some(name) = served.get(&engine.spec.model) else {
             continue;

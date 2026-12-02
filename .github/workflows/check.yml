@@ -228,7 +228,7 @@ jobs:
         timeout-minutes: 10
         run: bash ../.github/scripts/cluster.sh kind
 
-      - name: Control against the API server
+      - name: Control and the CLI against the API server
         run: L8S_KUBECONFIG=$KUBECONFIG cargo test --workspace --locked --test kube -- --ignored
 
       - name: Licenses, advisories, and sources
