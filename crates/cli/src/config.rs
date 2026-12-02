@@ -1,0 +1,275 @@
+//! Where l8s finds the cluster and the install: flags, then `L8S_*` variables, then its
+//! `config.json`, then the defaults.
+
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+use etcetera::BaseStrategy;
+use kube::config::{KubeConfigOptions, Kubeconfig};
+use kube::{Client, Config};
+use serde::{Deserialize, Serialize};
+
+pub const NAMESPACE: &str = "lemonade";
+pub const RELEASE: &str = "lemonade";
+pub const OPERATORS: &str = "l8s:operators";
+
+/// `config.json` in l8s's directory, which `l8s install` writes.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct File {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kubeconfig: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chart: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chart_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gateway_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ca: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub helm: Option<PathBuf>,
+    #[serde(rename = "as", skip_serializing_if = "Option::is_none")]
+    pub as_user: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub as_groups: Vec<String>,
+}
+
+impl File {
+    pub fn read(path: &Path) -> Result<Self, String> {
+        match fs::read(path) {
+            Ok(bytes) => {
+                serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        }
+    }
+
+    pub fn write(&self, path: &Path) -> Result<(), String> {
+        let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
+        fs::write(path, json + "\n").map_err(|e| format!("{}: {e}", path.display()))
+    }
+}
+
+/// l8s's own directories: XDG's on Linux and macOS, `%APPDATA%` and `%LOCALAPPDATA%` on Windows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dirs {
+    pub config: PathBuf,
+    pub cache: PathBuf,
+}
+
+impl Dirs {
+    pub fn of_user() -> Result<Self, String> {
+        let base = etcetera::choose_base_strategy().map_err(|e| e.to_string())?;
+        Ok(Self {
+            config: base.config_dir().join("l8s"),
+            cache: base.cache_dir().join("l8s"),
+        })
+    }
+
+    pub fn file(&self) -> PathBuf {
+        self.config.join("config.json")
+    }
+}
+
+/// What the command line or its `L8S_*` variables give.
+#[derive(Debug, Default, Clone)]
+pub struct Flags {
+    pub kubeconfig: Option<PathBuf>,
+    pub context: Option<String>,
+    pub namespace: Option<String>,
+    pub release: Option<String>,
+    pub chart: Option<String>,
+    pub chart_version: Option<String>,
+    pub gateway_url: Option<String>,
+    pub ca: Option<PathBuf>,
+    pub helm: Option<PathBuf>,
+    pub as_user: Option<String>,
+    pub as_groups: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Settings {
+    pub kubeconfig: Option<PathBuf>,
+    pub context: Option<String>,
+    pub namespace: String,
+    pub release: String,
+    pub chart: Option<String>,
+    pub chart_version: Option<String>,
+    pub gateway_url: Option<String>,
+    pub ca: Option<PathBuf>,
+    pub helm: PathBuf,
+    pub as_user: Option<String>,
+    pub as_groups: Vec<String>,
+    pub file: File,
+    pub dirs: Dirs,
+}
+
+impl Settings {
+    /// Each setting from `flags`, which clap takes from the command line, then from `L8S_*`
+    /// variables, else from `file`, else the default; an empty one counts as unset.
+    pub fn resolve(flags: Flags, file: File, dirs: Dirs) -> Self {
+        let text = |given: Option<String>, saved: &Option<String>| {
+            given.filter(|v| !v.is_empty()).or_else(|| saved.clone())
+        };
+        let path = |given: Option<PathBuf>, saved: &Option<PathBuf>| {
+            given
+                .filter(|v| !v.as_os_str().is_empty())
+                .or_else(|| saved.clone())
+        };
+        let as_groups: Vec<String> = flags
+            .as_groups
+            .into_iter()
+            .filter(|g| !g.is_empty())
+            .collect();
+        Self {
+            kubeconfig: path(flags.kubeconfig, &file.kubeconfig),
+            context: text(flags.context, &file.context),
+            namespace: text(flags.namespace, &file.namespace)
+                .unwrap_or_else(|| NAMESPACE.to_owned()),
+            release: text(flags.release, &file.release).unwrap_or_else(|| RELEASE.to_owned()),
+            chart: text(flags.chart, &file.chart),
+            chart_version: text(flags.chart_version, &file.chart_version),
+            gateway_url: text(flags.gateway_url, &file.gateway_url),
+            ca: path(flags.ca, &file.ca),
+            helm: path(flags.helm, &file.helm).unwrap_or_else(|| PathBuf::from("helm")),
+            as_user: text(flags.as_user, &file.as_user),
+            as_groups: if as_groups.is_empty() {
+                file.as_groups.clone()
+            } else {
+                as_groups
+            },
+            file,
+            dirs,
+        }
+    }
+
+    /// The process's own: its flags and variables, and the user's `config.json`.
+    pub fn of_process(flags: Flags) -> Result<Self, String> {
+        let dirs = Dirs::of_user()?;
+        let file = File::read(&dirs.file())?;
+        Ok(Self::resolve(flags, file, dirs))
+    }
+
+    /// A client of the cluster; `impersonate` acts as `as_user` in `as_groups`, as kubectl's
+    /// `--as` and `--as-group` do.
+    pub async fn client(&self, impersonate: bool) -> Result<Client, String> {
+        let options = KubeConfigOptions {
+            context: self.context.clone(),
+            ..KubeConfigOptions::default()
+        };
+        let mut config = match &self.kubeconfig {
+            Some(path) => {
+                let kubeconfig =
+                    Kubeconfig::read_from(path).map_err(|e| format!("{}: {e}", path.display()))?;
+                Config::from_custom_kubeconfig(kubeconfig, &options)
+                    .await
+                    .map_err(|e| format!("{}: {e}", path.display()))?
+            }
+            None if self.context.is_some() => Config::from_kubeconfig(&options)
+                .await
+                .map_err(|e| e.to_string())?,
+            None => Config::infer().await.map_err(|e| e.to_string())?,
+        };
+        if impersonate {
+            if self.as_user.is_none() && !self.as_groups.is_empty() {
+                return Err(format!(
+                    "--as-group needs --as, the user to act as in {}",
+                    self.as_groups.join(", ")
+                ));
+            }
+            config.auth_info.impersonate.clone_from(&self.as_user);
+            config.auth_info.impersonate_groups =
+                (!self.as_groups.is_empty()).then(|| self.as_groups.clone());
+        }
+        Client::try_from(config).map_err(|e| e.to_string())
+    }
+
+    /// Helm's flags for the same cluster and namespace.
+    pub fn helm_flags(&self) -> Vec<String> {
+        let mut flags = vec!["--namespace".to_owned(), self.namespace.clone()];
+        if let Some(path) = &self.kubeconfig {
+            flags.extend(["--kubeconfig".to_owned(), path.display().to_string()]);
+        }
+        if let Some(context) = &self.context {
+            flags.extend(["--kube-context".to_owned(), context.clone()]);
+        }
+        flags
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dirs() -> Dirs {
+        Dirs {
+            config: PathBuf::from("/home/ana/.config/l8s"),
+            cache: PathBuf::from("/home/ana/.cache/l8s"),
+        }
+    }
+
+    #[test]
+    fn flags_and_variables_override_config_json_which_overrides_the_defaults() {
+        let file = File {
+            namespace: Some("ai".to_owned()),
+            release: Some("team".to_owned()),
+            as_user: Some("ana".to_owned()),
+            as_groups: vec![OPERATORS.to_owned()],
+            ..File::default()
+        };
+        let saved = Settings::resolve(Flags::default(), file.clone(), dirs());
+        assert_eq!(
+            (saved.namespace.as_str(), saved.release.as_str()),
+            ("ai", "team")
+        );
+        assert_eq!(saved.as_groups, [OPERATORS]);
+        let given = Flags {
+            namespace: Some("lab".to_owned()),
+            as_groups: vec!["ops".to_owned()],
+            ..Flags::default()
+        };
+        let overridden = Settings::resolve(given, file, dirs());
+        assert_eq!(overridden.namespace, "lab");
+        assert_eq!(overridden.release, "team");
+        assert_eq!(overridden.as_groups, ["ops"]);
+        let defaults = Settings::resolve(Flags::default(), File::default(), dirs());
+        assert_eq!(
+            (defaults.namespace.as_str(), defaults.release.as_str()),
+            (NAMESPACE, RELEASE)
+        );
+        assert_eq!(defaults.helm, PathBuf::from("helm"));
+    }
+
+    #[test]
+    fn an_empty_variable_counts_as_unset() {
+        let file = File {
+            namespace: Some("ai".to_owned()),
+            as_user: Some("ana".to_owned()),
+            ..File::default()
+        };
+        let empty = Flags {
+            namespace: Some(String::new()),
+            kubeconfig: Some(PathBuf::new()),
+            as_user: Some(String::new()),
+            as_groups: vec![String::new()],
+            ..Flags::default()
+        };
+        let settings = Settings::resolve(empty, file, dirs());
+        assert_eq!(settings.namespace, "ai");
+        assert_eq!(settings.kubeconfig, None);
+        assert_eq!(settings.as_user.as_deref(), Some("ana"));
+        assert_eq!(settings.as_groups, Vec::<String>::new());
+    }
+}

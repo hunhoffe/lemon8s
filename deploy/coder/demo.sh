@@ -134,12 +134,7 @@ echo "== The gateway's certificate for workspaces, and a Lemonnetes User for ana
 tls=$(kubectl -n "$namespace" get deploy "$release-gateway" -o jsonpath='{.spec.template.spec.volumes[?(@.name=="tls")].secret.secretName}')
 kubectl -n "$namespace" get secret "$tls" -o jsonpath='{.data.ca\.crt}' | base64 -d > .demo/l8s-ca.pem
 kubectl -n agents create configmap l8s-ca --from-file=ca.crt=.demo/l8s-ca.pem --dry-run=client -o yaml | kubectl apply -f -
-kubectl -n "$namespace" get users.l8s.io ana >/dev/null 2>&1 || kubectl -n "$namespace" apply -f - <<'EOF'
-apiVersion: l8s.io/v1alpha1
-kind: User
-metadata: {name: ana}
-spec: {clearance: []}
-EOF
+kubectl -n "$namespace" get users.l8s.io ana >/dev/null 2>&1 || "$l8s" -n "$namespace" user add ana
 
 echo "== Coder's first user, ana, ana's key, and the template"
 # A new port-forward on every run, on a port kubectl picks and holds, so no other program answers there in Coder's place.
@@ -181,19 +176,17 @@ ana_id=$("$coder" users show ana -o json | jq -b -e -r .id)
 # A key works only at the gateway in the namespace that issued it, so a run for another namespace issues another.
 issuer=$(kubectl -n agents get secret "l8s-key-$ana_id" -o jsonpath='{.metadata.annotations.l8s\.io/namespace}' 2>/dev/null || true)
 if [ "$issuer" != "$namespace" ]; then
-  (umask 077 && kubectl config view --raw -o json |
-    jq -b '.users[].user += {"as": "l8s-demo", "as-groups": ["l8s:operators"]}' > .demo/operator.json)
   if [ -n "$issuer" ] && kubectl get namespace "$issuer" >/dev/null 2>&1; then
     # Its Session may be gone already: expired, closed by hand, or closed by a run that stopped before the new key.
     old=$(kubectl -n agents get secret "l8s-key-$ana_id" -o jsonpath='{.data.key}' | base64 -d | sha256sum | cut -d' ' -f1)
     session=$(kubectl -n "$issuer" get session "$old" --ignore-not-found -o name)
     if [ -n "$session" ]; then
-      KUBECONFIG=.demo/operator.json "$l8s" -n "$issuer" session close "$old"
+      "$l8s" -n "$issuer" key close --as l8s-demo --as-group l8s:operators "$old"
     else
       echo "The old key's Session in $issuer was already gone"
     fi
   fi
-  key=$(KUBECONFIG=.demo/operator.json "$l8s" -n "$namespace" session create --user ana --expires 30d)
+  key=$("$l8s" -n "$namespace" key create --as l8s-demo --as-group l8s:operators --user ana --expires 30d)
   kubectl -n agents delete secret "l8s-key-$ana_id" --ignore-not-found
   printf '%s' "$key" | jq -R -b --arg name "l8s-key-$ana_id" --arg namespace "$namespace" '{apiVersion: "v1", kind: "Secret",
     metadata: {name: $name, annotations: {"l8s.io/namespace": $namespace}}, stringData: {key: .}}' | kubectl -n agents create -f -
