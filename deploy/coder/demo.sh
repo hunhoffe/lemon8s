@@ -197,9 +197,9 @@ fi
 
 echo "== ana's workspace, demo"
 if "$coder" show demo >/dev/null 2>&1; then
-  "$coder" update demo --yes
+  "$coder" update demo --yes --use-parameter-defaults
 else
-  "$coder" create --template claude-code demo --yes
+  "$coder" create --template claude-code demo --yes --use-parameter-defaults
 fi
 
 echo "== Waiting up to 5 minutes for demo's agent to connect to Coder"
