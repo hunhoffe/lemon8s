@@ -164,6 +164,12 @@ impl Settings {
     /// A client of the cluster; `impersonate` acts as `as_user` in `as_groups`, as kubectl's
     /// `--as` and `--as-group` do.
     pub async fn client(&self, impersonate: bool) -> Result<Client, String> {
+        Client::try_from(self.config(impersonate).await?).map_err(|e| e.to_string())
+    }
+
+    /// The kubeconfig's settings; `impersonate` sets the user and groups l8s has, and keeps those
+    /// the kubeconfig's user sets where l8s has none.
+    async fn config(&self, impersonate: bool) -> Result<Config, String> {
         let options = KubeConfigOptions {
             context: self.context.clone(),
             ..KubeConfigOptions::default()
@@ -182,17 +188,22 @@ impl Settings {
             None => Config::infer().await.map_err(|e| e.to_string())?,
         };
         if impersonate {
-            if self.as_user.is_none() && !self.as_groups.is_empty() {
+            if let Some(user) = &self.as_user {
+                config.auth_info.impersonate = Some(user.clone());
+            }
+            if !self.as_groups.is_empty() {
+                config.auth_info.impersonate_groups = Some(self.as_groups.clone());
+            }
+            if config.auth_info.impersonate.is_none()
+                && let Some(groups) = &config.auth_info.impersonate_groups
+            {
                 return Err(format!(
                     "--as-group needs --as, the user to act as in {}",
-                    self.as_groups.join(", ")
+                    groups.join(", ")
                 ));
             }
-            config.auth_info.impersonate.clone_from(&self.as_user);
-            config.auth_info.impersonate_groups =
-                (!self.as_groups.is_empty()).then(|| self.as_groups.clone());
         }
-        Client::try_from(config).map_err(|e| e.to_string())
+        Ok(config)
     }
 
     /// Helm's flags for the same cluster and namespace.
@@ -249,6 +260,41 @@ mod tests {
             (NAMESPACE, RELEASE)
         );
         assert_eq!(defaults.helm, PathBuf::from("helm"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_kubeconfig_s_own_impersonation_stays_unless_l8s_sets_one() {
+        let dir = std::env::temp_dir().join(format!("l8s-config-as-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let kubeconfig = dir.join("kubeconfig");
+        fs::write(
+            &kubeconfig,
+            "apiVersion: v1\nkind: Config\nclusters: [{name: c, cluster: {server: \"https://127.0.0.1:1\"}}]\nusers: [{name: u, user: {token: t, as: lee, as-groups: [l8s:operators]}}]\ncontexts: [{name: x, context: {cluster: c, user: u}}]\ncurrent-context: x\n",
+        )
+        .unwrap();
+        let with = |as_user: Option<&str>, as_groups: &[&str]| {
+            Settings::resolve(
+                Flags {
+                    kubeconfig: Some(kubeconfig.clone()),
+                    as_user: as_user.map(str::to_owned),
+                    as_groups: as_groups.iter().map(|g| (*g).to_owned()).collect(),
+                    ..Flags::default()
+                },
+                File::default(),
+                dirs(),
+            )
+        };
+        let kept = with(None, &[]).config(true).await.unwrap().auth_info;
+        assert_eq!(kept.impersonate.as_deref(), Some("lee"));
+        assert_eq!(kept.impersonate_groups, Some(vec![OPERATORS.to_owned()]));
+        let set = with(Some("ana"), &["ops"])
+            .config(true)
+            .await
+            .unwrap()
+            .auth_info;
+        assert_eq!(set.impersonate.as_deref(), Some("ana"));
+        assert_eq!(set.impersonate_groups, Some(vec!["ops".to_owned()]));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
