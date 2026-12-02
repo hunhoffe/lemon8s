@@ -120,6 +120,20 @@ impl Run {
     }
 }
 
+/// Writes `bytes` to `path` in a new file only you may read, which takes its place only once
+/// it's whole.
+pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let (mut file, partial) = partial(path)?;
+    let written = file
+        .write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| fs::rename(&partial, path));
+    written.map_err(|e| {
+        let _ = fs::remove_file(&partial);
+        format!("{}: {e}", path.display())
+    })
+}
+
 /// A new file beside `path`, only you may read, to take its place once it's whole.
 fn partial(path: &Path) -> Result<(fs::File, PathBuf), String> {
     let dir = path.parent().unwrap_or(Path::new("."));
@@ -457,6 +471,26 @@ mod tests {
             fs::metadata(&out).unwrap().permissions().mode() & 0o777,
             0o600
         );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_write_replaces_a_looser_file_whole() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = scratch("private");
+        let path = dir.join("l8s/config.json");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "old").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        write_private(&path, b"{}\n").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{}\n");
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
         fs::remove_dir_all(&dir).unwrap();
     }
 

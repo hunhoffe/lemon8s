@@ -10,6 +10,8 @@ use kube::config::{KubeConfigOptions, Kubeconfig};
 use kube::{Client, Config};
 use serde::{Deserialize, Serialize};
 
+use crate::plan::write_private;
+
 pub const NAMESPACE: &str = "lemonade";
 pub const RELEASE: &str = "lemonade";
 pub const OPERATORS: &str = "l8s:operators";
@@ -55,10 +57,7 @@ impl File {
 
     pub fn write(&self, path: &Path) -> Result<(), String> {
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        }
-        fs::write(path, json + "\n").map_err(|e| format!("{}: {e}", path.display()))
+        write_private(path, (json + "\n").as_bytes())
     }
 }
 

@@ -18,7 +18,7 @@ use tokio::net::TcpListener;
 use crate::config::Settings;
 use crate::install::Os;
 use crate::people::table;
-use crate::plan::is_ready;
+use crate::plan::{is_ready, write_private};
 
 /// The `Ready` condition's message when it isn't `True`.
 pub fn condition(status: Option<&ResourceStatus>, kind: &str) -> Result<(), String> {
@@ -353,10 +353,7 @@ async fn save_ca(client: Client, settings: &Settings, dry_run: bool) -> Result<P
         eprintln!("l8s: would save the certificate in {}", path.display());
         return Ok(path);
     }
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    }
-    fs::write(&path, &ca.0).map_err(|e| format!("{}: {e}", path.display()))?;
+    write_private(&path, &ca.0)?;
     Ok(path)
 }
 
