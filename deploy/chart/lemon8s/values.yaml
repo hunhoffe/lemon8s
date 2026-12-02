@@ -48,6 +48,17 @@ storage:
   size: 100Gi
   className: ""
 
+# The pod's NetworkPolicy always keeps out other pods and hosts. With egress.restrict, it also
+# limits what the pod can reach to the cluster's DNS and HTTPS on public addresses, such as Hugging
+# Face and GitHub, so it can't reach the Kubernetes API, other pods, or your local network. It
+# needs a network plugin that enforces egress policy, DNS pods labeled k8s-app=kube-dns, and no
+# proxy or mirror on a private address unless extraRules admits it, as the playbook shows.
+networkPolicy:
+  egress:
+    restrict: false
+    # More NetworkPolicy egress rules, used only with restrict.
+    extraRules: []
+
 # A Prometheus Operator PodMonitor for Lemonade's /metrics. It sends the api-key, which the
 # operator copies into Prometheus's generated config Secret, so Prometheus, and anyone who can
 # read Secrets in its namespace, can also call the API. The operator's CRDs must be installed,

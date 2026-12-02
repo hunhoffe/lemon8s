@@ -1,0 +1,120 @@
+name: Isolation, drills, and benchmarks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "41 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  HELM_VERSION: v4.3.2
+  K3S_VERSION: v1.37.2+k3s1
+  K3S_INSTALL_SHA256: ed01f89fd977bf20ac1516bbebf8370bf3ddbaa55dac8aba610956a4c78cc00b
+  MODEL: Qwen3-0.6B
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  bench-harness:
+    name: Benchmark harness against GuideLLM's mock server
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: bench.py measures the latencies the mock serves
+        run: |
+          python -m pip install --require-hashes -r tests/requirements.txt
+          # Without --no-deps, pip resolves GuideLLM's full set, PyTorch included; the mock server needs none of it.
+          python -m pip install --no-deps --require-hashes -r tests/bench/requirements.txt
+          python -m pytest tests/bench
+
+  k3s:
+    name: Isolation, benchmarks, and drills on K3s
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - name: K3s
+        timeout-minutes: 15
+        run: bash .github/scripts/cluster.sh k3s
+
+      - name: Install lemon8s on the CPU with the test model declared
+        timeout-minutes: 20
+        run: |
+          kubectl create namespace lemonade
+          kubectl label namespace lemonade pod-security.kubernetes.io/enforce=restricted
+          helm install lemonade deploy/chart/lemon8s --namespace lemonade --set devices=null --set backend=cpu \
+            --set settings.ctx_size=8192 -f tests/e2e/models.yaml
+          kubectl -n lemonade rollout status deploy/lemonade --timeout=15m
+          python -m pip install --require-hashes -r tests/requirements.txt
+
+      - name: Users sharing the install hear only their own secrets, with one llama.cpp slot and with four
+        timeout-minutes: 20
+        run: |
+          kubectl -n lemonade port-forward svc/lemonade 13308 >"$RUNNER_TEMP/port-forward.log" 2>&1 &
+          curl -sf --retry 60 --retry-delay 1 --retry-all-errors -o /dev/null http://localhost:13308/live
+          export OPENAI_BASE_URL=http://localhost:13308/v1
+          OPENAI_API_KEY=$(kubectl -n lemonade get secret lemonade-api-key -o jsonpath='{.data.api-key}' | base64 -d)
+          LEMON8S_ADMIN_API_KEY=$(kubectl -n lemonade get secret lemonade-api-key -o jsonpath='{.data.admin-api-key}' | base64 -d)
+          export OPENAI_API_KEY LEMON8S_ADMIN_API_KEY LEMON8S_ISOLATION=1
+          python -m pytest tests/isolation --backend cpu --model "$MODEL" -rs
+
+      - name: Benchmark tokens per second, time to first token, and latency at 1, 2, and 4 requests at once
+        timeout-minutes: 15
+        run: |
+          export OPENAI_BASE_URL=http://localhost:13308/v1
+          OPENAI_API_KEY=$(kubectl -n lemonade get secret lemonade-api-key -o jsonpath='{.data.api-key}' | base64 -d)
+          export OPENAI_API_KEY
+          python tests/bench/bench.py --model "$MODEL" --concurrency 1,2,4 --prompt-words 200 --max-tokens 64 \
+            --lemonade-bench --output "$RUNNER_TEMP/bench.json" | tee "$RUNNER_TEMP/bench.txt"
+          {
+            echo "### Benchmark of $MODEL on the CPU of a GitHub runner"
+            echo '```'
+            cat "$RUNNER_TEMP/bench.txt"
+            echo '```'
+            echo '<details><summary>JSON</summary>'
+            echo
+            echo '```json'
+            cat "$RUNNER_TEMP/bench.json"
+            echo '```'
+            echo '</details>'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Drills, which delete the pod, kill its backend, and restart it under load
+        timeout-minutes: 25
+        env:
+          LEMON8S_DRILLS: "1"
+        run: python -m pytest tests/drills --backend cpu --model "$MODEL" -rA
+
+      - name: Cluster state
+        if: ${{ !success() }}
+        run: bash .github/scripts/cluster-state.sh k3s

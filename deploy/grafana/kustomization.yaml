@@ -1,0 +1,12 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+generatorOptions:
+  disableNameSuffixHash: true
+  labels:
+    grafana_dashboard: "1"
+    app.kubernetes.io/name: lemon8s
+    app.kubernetes.io/component: dashboard
+configMapGenerator:
+  - name: lemon8s-dashboard
+    files:
+      - lemon8s.json

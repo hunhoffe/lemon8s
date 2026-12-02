@@ -38,3 +38,13 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
+
+  - package-ecosystem: docker
+    directory: /deploy/image
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      image:
+        patterns: ["*"]
