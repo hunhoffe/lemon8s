@@ -172,19 +172,22 @@ spec:
             - name: HOME
               value: /tmp
           # A network plugin may apply NetworkPolicy to a new pod only after its network is up, so a
-          # sandbox is ready, and takes a program, once it can't reach the API server.
+          # sandbox is ready, and takes a program, once it reaches neither cluster DNS, a pod and never
+          # the node, which some plugins always admit, nor the internet.
           readinessProbe:
             exec:
               command:
                 - python3
                 - -c
                 - |
-                  import os, socket, sys
-                  try:
-                      socket.create_connection((os.environ["KUBERNETES_SERVICE_HOST"], int(os.environ["KUBERNETES_SERVICE_PORT"])), timeout=0.3).close()
-                  except OSError:
-                      sys.exit(0)
-                  sys.exit(1)
+                  import socket, sys
+                  dns = next(line.split()[1] for line in open("/etc/resolv.conf") if line.startswith("nameserver"))
+                  for target in [(dns, 53), ("1.1.1.1", 443)]:
+                      try:
+                          socket.create_connection(target, timeout=0.3).close()
+                      except OSError:
+                          continue
+                      sys.exit(1)
             periodSeconds: 1
             timeoutSeconds: 3
           securityContext:

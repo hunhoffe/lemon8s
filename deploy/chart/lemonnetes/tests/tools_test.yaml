@@ -198,7 +198,7 @@ tests:
           value: "8"
         documentSelector: {path: kind, value: ResourceQuota}
 
-  - it: makes each sandbox a pod with no network, token, or grace, ready only once it can't reach the API server
+  - it: makes each sandbox a pod with no network, token, or grace, ready only once it reaches neither cluster DNS nor the internet
     template: cluster.yaml
     documentSelector: {path: kind, value: SandboxTemplate}
     asserts:
@@ -221,7 +221,7 @@ tests:
             capabilities: {drop: [ALL]}
       - matchRegex:
           path: spec.podTemplate.spec.containers[0].readinessProbe.exec.command[2]
-          pattern: KUBERNETES_SERVICE_HOST
+          pattern: resolv\.conf[\s\S]*1\.1\.1\.1
       - matchRegex:
           path: spec.podTemplate.spec.containers[0].image
           pattern: "@sha256:[0-9a-f]{64}$"
