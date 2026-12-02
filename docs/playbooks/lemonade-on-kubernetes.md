@@ -317,6 +317,7 @@ Without the Prometheus Operator, admit your scraper with a NetworkPolicy like th
 | 403 | `unknown_deployment`, `deployment_serves_other_label`, `deployment_serves_other_model`, `request_cut` | The engine was deleted, replaced, or given other tags before or while the request ran, as an upgrade that changes `engines` does; an answer that isn't streamed is then withheld. Send the request again |
 | 400 | `operator_field`, `stored_state`, `unsupported_input`, `missing_model`, `invalid_model`, `invalid_json`, `invalid_body`, `duplicate_field`, `too_many_fields` | Fix the field the message names; a body has each field once, and at most 128 |
 | 400 | `field_not_served`, `invalid_form` | On `/v1/embeddings`, `/v1/rerank`, `/v1/audio/transcriptions`, `/v1/audio/speech`, and `/v1/images/generations`, send only the fields the message lists for the route. Send speech to text as a `multipart/form-data` form with the audio uploaded as its `file` |
+| 400 | `field_out_of_range` | Ask for one image a request, of a size the message lists, in at most 50 steps, or send at most 4,096 characters to speak at once |
 | 400 | `system_role` | On `/v1/messages`, put system text in the top-level `system` field, not in a `messages` entry; Claude Code does this itself when it retries |
 | 404 | `route_not_served` | The gateway doesn't serve that path; the message lists the paths it does |
 | 405 | `method_not_allowed` | Send `/v1/models` as GET and the other paths as POST |

@@ -847,6 +847,7 @@ def test_speech_to_text_writes_down_what_was_said(gateway, keys, spoken):
             "field_not_served",
         ),
         ("audio/speech", {"input": SPOKEN, "stream": True}, "field_not_served"),
+        ("audio/speech", {"input": "a" * 4097}, "field_out_of_range"),
     ],
 )
 def test_the_other_engines_routes_take_only_the_fields_lemonade_lists_for_them(
@@ -873,6 +874,19 @@ def test_a_transcription_takes_only_an_uploaded_file(gateway, keys):
     status, _, answer = gateway.send(request)
     assert status == 400, answer
     assert json.loads(answer)["error"]["code"] == "field_not_served", answer
+
+
+@pytest.mark.parametrize(
+    ("field", "value"), [("n", 2), ("size", "4096x4096"), ("steps", 1000)]
+)
+def test_an_image_request_beyond_its_bounds_is_refused(gateway, keys, field, value):
+    status, refused, _ = gateway.call(
+        "/v1/images/generations",
+        {"model": "SD-Turbo-GGUF", "prompt": "an apple", field: value},
+        key=keys["finance"],
+    )
+    assert status == 400, refused
+    assert refused["error"]["code"] == "field_out_of_range", refused
 
 
 def test_no_engine_of_another_engines_model_for_the_label_is_forbidden(gateway, keys):

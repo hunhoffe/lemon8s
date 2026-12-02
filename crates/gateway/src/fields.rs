@@ -89,6 +89,17 @@ const INPUT_ITEM_TYPES: [&str; 4] = [
 /// Top-level fields a body may have: no client sends more, and each is held while it waits.
 const MAX_FIELDS: usize = 128;
 
+/// Image sizes a request may ask for: the defaults of Lemonade's stable-diffusion.cpp models
+/// (256, 512, and 1024 a side) and the step between them.
+const IMAGE_SIZES: [&str; 4] = ["256x256", "512x512", "768x768", "1024x1024"];
+
+/// Sampling steps an image may take: diffusers' default, beyond the 20 that Lemonade's slowest
+/// stable-diffusion.cpp models default to.
+const MAX_IMAGE_STEPS: f64 = 50.0;
+
+/// Characters of text one speech request may read: `OpenAI`'s limit, which its clients keep to.
+const MAX_SPEECH_CHARS: usize = 4096;
+
 /// A checked body, and the model it names.
 pub struct Checked<'a> {
     route: Route,
@@ -287,6 +298,43 @@ pub fn check(route: Route, body: &[u8]) -> Result<Checked<'_>, Refusal> {
         && let Some((field, _)) = fields.iter().find(|(k, _)| !served.contains(&k.as_str()))
     {
         return Err(field_not_served(field, served));
+    }
+    // One Lemonade pod holds every label's engines, so no request may start more work than it takes.
+    let parsed = |name: &str| raw(name).and_then(|value| serde_json::from_str::<Value>(value).ok());
+    let beyond = match route {
+        Route::ImageGenerations => {
+            if parsed("n")
+                .and_then(|n| n.as_f64())
+                .is_some_and(|n| n > 1.0)
+            {
+                Some("n is at most 1".to_owned())
+            } else if parsed("size").is_some_and(|size| {
+                !IMAGE_SIZES
+                    .iter()
+                    .any(|allowed| size.as_str() == Some(allowed))
+            }) {
+                Some(format!("size is one of {}", IMAGE_SIZES.join(", ")))
+            } else if parsed("steps")
+                .and_then(|steps| steps.as_f64())
+                .is_some_and(|steps| steps > MAX_IMAGE_STEPS)
+            {
+                Some(format!("steps is at most {MAX_IMAGE_STEPS}"))
+            } else {
+                None
+            }
+        }
+        Route::Speech => parsed("input")
+            .and_then(|input| input.as_str().map(|text| text.chars().count()))
+            .filter(|chars| *chars > MAX_SPEECH_CHARS)
+            .map(|_| format!("input is at most {MAX_SPEECH_CHARS} characters")),
+        _ => None,
+    };
+    if let Some(bound) = beyond {
+        return Err(Refusal::new(
+            StatusCode::BAD_REQUEST,
+            "field_out_of_range",
+            bound,
+        ));
     }
     if route == Route::Responses {
         if let Some(field) = STATEFUL_FIELDS.iter().find(|f| raw(f).is_some()) {
@@ -665,6 +713,38 @@ mod tests {
         assert_eq!(
             refused(Route::Embeddings, r#"{"model": "m", "ctx_size": 1}"#),
             "operator_field"
+        );
+    }
+
+    #[test]
+    fn an_image_or_speech_request_beyond_one_pods_share_of_work_is_refused() {
+        for (route, body) in [
+            (
+                Route::ImageGenerations,
+                r#"{"model": "m", "prompt": "p", "n": 2}"#,
+            ),
+            (
+                Route::ImageGenerations,
+                r#"{"model": "m", "prompt": "p", "size": "4096x4096"}"#,
+            ),
+            (
+                Route::ImageGenerations,
+                r#"{"model": "m", "prompt": "p", "size": 512}"#,
+            ),
+            (
+                Route::ImageGenerations,
+                r#"{"model": "m", "prompt": "p", "steps": 51}"#,
+            ),
+        ] {
+            assert_eq!(refused(route, body), "field_out_of_range", "{body}");
+        }
+        let within = r#"{"model": "m", "prompt": "p", "n": 1, "size": "1024x1024", "steps": 50}"#;
+        assert_eq!(refused(Route::ImageGenerations, within), "");
+        let speech = |chars: usize| json!({"model": "m", "input": "é".repeat(chars)}).to_string();
+        assert_eq!(refused(Route::Speech, &speech(MAX_SPEECH_CHARS)), "");
+        assert_eq!(
+            refused(Route::Speech, &speech(MAX_SPEECH_CHARS + 1)),
+            "field_out_of_range"
         );
     }
 
