@@ -95,7 +95,7 @@ const IMAGE_SIZES: [&str; 4] = ["256x256", "512x512", "768x768", "1024x1024"];
 
 /// Sampling steps an image may take: diffusers' default, beyond the 20 that Lemonade's slowest
 /// stable-diffusion.cpp models default to.
-const MAX_IMAGE_STEPS: f64 = 50.0;
+const MAX_IMAGE_STEPS: i64 = 50;
 
 /// Characters of text one speech request may read: `OpenAI`'s limit, which its clients keep to.
 const MAX_SPEECH_CHARS: usize = 4096;
@@ -303,22 +303,20 @@ pub fn check(route: Route, body: &[u8]) -> Result<Checked<'_>, Refusal> {
     let parsed = |name: &str| raw(name).and_then(|value| serde_json::from_str::<Value>(value).ok());
     let beyond = match route {
         Route::ImageGenerations => {
-            if parsed("n")
-                .and_then(|n| n.as_f64())
-                .is_some_and(|n| n > 1.0)
-            {
-                Some("n is at most 1".to_owned())
+            // Lemonade narrows both to an int, so only integers in range go on.
+            if raw("n").is_some_and(|n| serde_json::from_str::<i64>(n).ok() != Some(1)) {
+                Some("n is 1".to_owned())
             } else if parsed("size").is_some_and(|size| {
                 !IMAGE_SIZES
                     .iter()
                     .any(|allowed| size.as_str() == Some(allowed))
             }) {
                 Some(format!("size is one of {}", IMAGE_SIZES.join(", ")))
-            } else if parsed("steps")
-                .and_then(|steps| steps.as_f64())
-                .is_some_and(|steps| steps > MAX_IMAGE_STEPS)
-            {
-                Some(format!("steps is at most {MAX_IMAGE_STEPS}"))
+            } else if raw("steps").is_some_and(|steps| {
+                !serde_json::from_str::<i64>(steps)
+                    .is_ok_and(|steps| (1..=MAX_IMAGE_STEPS).contains(&steps))
+            }) {
+                Some(format!("steps is an integer from 1 to {MAX_IMAGE_STEPS}"))
             } else {
                 None
             }
@@ -734,6 +732,35 @@ mod tests {
             (
                 Route::ImageGenerations,
                 r#"{"model": "m", "prompt": "p", "steps": 51}"#,
+            ),
+            (
+                Route::ImageGenerations,
+                r#"{"model": "m", "prompt": "p", "n": 0}"#,
+            ),
+            (
+                Route::ImageGenerations,
+                r#"{"model": "m", "prompt": "p", "n": 1.5}"#,
+            ),
+            (
+                Route::ImageGenerations,
+                r#"{"model": "m", "prompt": "p", "n": "8"}"#,
+            ),
+            (
+                Route::ImageGenerations,
+                r#"{"model": "m", "prompt": "p", "steps": 0}"#,
+            ),
+            (
+                Route::ImageGenerations,
+                r#"{"model": "m", "prompt": "p", "steps": 4.5}"#,
+            ),
+            // As an int, Lemonade reads this as 1,000 steps.
+            (
+                Route::ImageGenerations,
+                r#"{"model": "m", "prompt": "p", "steps": -4294966296}"#,
+            ),
+            (
+                Route::ImageGenerations,
+                r#"{"model": "m", "prompt": "p", "steps": 4294967297}"#,
             ),
         ] {
             assert_eq!(refused(route, body), "field_out_of_range", "{body}");
