@@ -1,0 +1,74 @@
+name: Bug report
+description: Something in lemon8s doesn't work as its docs say.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        lemon8s is an experimental prototype, and only `main` is supported: fixes land there, and earlier commits aren't patched. Report a vulnerability privately, as [SECURITY.md](https://github.com/lemonade-sdk/lemon8s/blob/main/.github/SECURITY.md) describes, never here. Ask questions on [Lemonade's Discord](https://discord.gg/5xXzkMu8Zk).
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps
+      description: The commands you ran, with the values you set.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The chart's version, from `helm -n lemonade list`, or the commit you installed from.
+    validations:
+      required: true
+  - type: input
+    id: kubernetes
+    attributes:
+      label: Kubernetes distribution and version
+      placeholder: K3s v1.37.2+k3s1
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Host OS
+      placeholder: Ubuntu 24.04
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device
+      placeholder: Ryzen AI Max+ 395
+    validations:
+      required: true
+  - type: dropdown
+    id: backend
+    attributes:
+      label: Backend
+      multiple: true
+      options:
+        - CPU
+        - Vulkan
+        - ROCm
+        - CUDA
+        - NPU
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: With your namespace and release name in place of `lemonade`, Lemonade's, including the containers that download and check its models, from `kubectl -n lemonade logs deploy/lemonade --all-containers --prefix`; a download Job's, if `kubectl -n lemonade get jobs` lists one, from `kubectl -n lemonade logs job/lemonade-download`; and, with the gateway on, the gateway's, from `kubectl -n lemonade logs deploy/lemonade-gateway`. Remove API keys and conversation content first, here and in the steps above.
+      render: text
