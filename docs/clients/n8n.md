@@ -19,7 +19,7 @@ Open `http://localhost:5678`. n8n in another place works the same way, with the 
 Go to **Credentials > Create credential**, pick **OpenAI**, and fill in:
 
 | Field | Value |
-|-------|-------|
+| --- | --- |
 | API Key | the `api-key` |
 | Organization ID | leave empty |
 | Base URL | `http://localhost:13308/v1` |

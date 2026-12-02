@@ -11,7 +11,7 @@ The model and backend supply chain, and licenses, are in [model-supply-chain.md]
 ## Assets
 
 | Asset | Where it lives | Why it matters |
-|---|---|---|
+| --- | --- | --- |
 | Conversation content: prompts, outputs, images, audio | In flight through the Service, `lemond`, and the backend subprocess; in llama.cpp's KV and prompt cache; in slot save files if enabled; in logs at debug level | The thing lemon8s exists to keep private |
 | API keys: `api-key`, `admin-api-key`, and planned per-session keys | Kubernetes Secret, the pod's environment, every subprocess's environment, Prometheus's config Secret when the PodMonitor is on, planned `Session` objects (by SHA-256) | A key is the only identity today |
 | Model weights and their integrity | PVC `lemonade-models`, under `/var/lib/lemonade` | A swapped or backdoored model changes every answer, and its parser runs on the GPU host |
@@ -24,7 +24,7 @@ The model and backend supply chain, and licenses, are in [model-supply-chain.md]
 ## Actors
 
 | Actor | Trust | Can do today |
-|---|---|---|
+| --- | --- | --- |
 | Operator | Full: cluster-admin, holds the admin key | Everything |
 | Key holder (person) | Partial: one shared `api-key` | Chat; with the pinned release also pull, load, unload, delete models, install backends, pass llama.cpp arguments, set cloud provider keys |
 | Agent acting for a key holder | Less than its person: it reads untrusted text and can be prompt-injected | Whatever its key allows, including Lemonade's MCP management tools |
@@ -87,8 +87,8 @@ Status: **Held** means a control in lemon8s or the pinned image handles it; **Pa
 ### Spoofing
 
 | Threat | Status | Notes | Finding |
-|---|---|---|---|
-| Someone without a key calls the API | Held | 401 on API paths; e2e test `test_a_request_without_the_api_key_is_refused` |  |
+| --- | --- | --- | --- |
+| Someone without a key calls the API | Held | 401 on API paths; e2e test `test_a_request_without_the_api_key_is_refused` | |
 | A key holder acts as another person | Open | One shared key; nothing tells people apart | F4 |
 | A stolen key is used after the person leaves | Partial | Rotating the Secret revokes everyone at once; planned `User` deletion revokes one person within `STALE_AFTER` (60 s), or 80 s while the API server doesn't answer | F4 |
 | A key is guessed through timing | Open, low | `lemond` compares keys with `!=`, not in constant time; 48 random characters make it impractical over a network | F12 |
@@ -97,25 +97,25 @@ Status: **Held** means a control in lemon8s or the pinned image handles it; **Pa
 ### Tampering
 
 | Threat | Status | Notes | Finding |
-|---|---|---|---|
-| A model file changes on Hugging Face after it's pinned | Held at pod start | The init container refuses a role whose files or hashes differ |  |
+| --- | --- | --- | --- |
+| A model file changes on Hugging Face after it's pinned | Held at pod start | The init container refuses a role whose files or hashes differ | |
 | A model file changes on the volume while the pod runs | Open | Checked only at pod start; the serving container can write the volume, and a key holder can pull again | F6 |
 | A backend binary is replaced upstream or on the volume | Open | No pin; installed by any key holder; never rechecked | F1 |
 | A key holder changes how a model runs | Open in the pinned release | The regular key can pass llama.cpp arguments; Lemonade `main` requires the admin key since #4211 | F2 |
-| The chart or image is tampered with between release and install | Held for the chart | Releases are attested (`gh attestation verify`), and the image is pinned by digest |  |
-| Someone edits a `Session` to widen its label | Held (planned) | CEL rule `self == oldSelf` on `Session` |  |
+| The chart or image is tampered with between release and install | Held for the chart | Releases are attested (`gh attestation verify`), and the image is pinned by digest | |
+| Someone edits a `Session` to widen its label | Held (planned) | CEL rule `self == oldSelf` on `Session` | |
 
 ### Repudiation
 
 | Threat | Status | Notes | Finding |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | A person denies a request, or a deletion of a model | Open | No per-person identity, and Lemonade's log doesn't record who | F4, F14 |
 | An operator change to policy isn't attributable | Partial | Kubernetes audit logging, if the cluster turns it on; K3s doesn't by default | F14 |
 
 ### Information disclosure
 
 | Threat | Status | Notes | Finding |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | One conversation's content reaches another through llama.cpp's cache | Open, documented | llama.cpp issue 27148; planned labels separate engines by label, not by person within a label | F5 |
 | A key holder sends every prompt a model serves to a host they control | Open in the pinned release | llama.cpp arguments such as `--rpc`, with no egress policy | F2, F3 |
 | A key holder saves another conversation's KV state and restores it | Open in the pinned release | `--slot-save-path` through llama.cpp arguments, then the slots action | F2 |
@@ -128,21 +128,21 @@ Status: **Held** means a control in lemon8s or the pinned image handles it; **Pa
 ### Denial of service
 
 | Threat | Status | Notes | Finding |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | A key holder unloads, deletes, or replaces models others use | Open | The regular key can do all three | F4 |
 | A key holder loads a model or context that exhausts memory | Partial | A pod memory limit OOM-kills only this pod, which takes everyone down; no per-person quota | F16 |
 | Downloads fill the host's disk | Open on K3s local-path | Size isn't enforced | F16 |
-| The API server is down | Held (planned) | `control` stops deciding after `STALE_AFTER` rather than deciding from stale data |  |
+| The API server is down | Held (planned) | `control` stops deciding after `STALE_AFTER` rather than deciding from stale data | |
 
 ### Elevation of privilege
 
 | Threat | Status | Notes | Finding |
-|---|---|---|---|
-| The pod escapes to the node | Held | Non-root, no capabilities, read-only root, seccomp RuntimeDefault, no service account token, Pod Security `restricted` |  |
-| The regular key reaches admin-only settings | Held | `/internal/` requires the admin key; e2e test `test_the_api_key_cannot_reach_lemonade_settings` |  |
+| --- | --- | --- | --- |
+| The pod escapes to the node | Held | Non-root, no capabilities, read-only root, seccomp RuntimeDefault, no service account token, Pod Security `restricted` | |
+| The regular key reaches admin-only settings | Held | `/internal/` requires the admin key; e2e test `test_the_api_key_cannot_reach_lemonade_settings` | |
 | A malicious model file runs code in the backend | Partial | Declared models are GGUF only, which holds no code; the parser is C++ and has had memory-safety bugs; the planned `Model` CRD accepts any recipe | F8 |
 | A prompt-injected agent manages the server | Open | Lemonade's MCP gateway offers pull, delete, load, and install tools to the regular key | F9 |
-| A person widens their own clearance | Held (planned) | Only those with RBAC on `User` can; `control`'s Role can't write `User` |  |
+| A person widens their own clearance | Held (planned) | Only those with RBAC on `User` can; `control`'s Role can't write `User` | |
 
 ## Findings
 
@@ -189,7 +189,7 @@ Ranked by what an attacker gains and how easily. F7 (model provenance) and F10 (
 Where a check exists in Lemonade's tests or as a standard tool, reuse it rather than writing a new one. In order of value:
 
 | Check | What it covers | Where it comes from |
-|---|---|---|
+| --- | --- | --- |
 | `test/server_backend_args_auth.py` cases, ported to `tests/e2e/` | F2 | Lemonade |
 | `test/server_cli_apikey.py`, `test/server_websocket_auth.py`, `test/server_endpoints.py` auth cases | B1 on every route, including WebSocket and `/mcp` | Lemonade |
 | A write test against the model and backend directories | F1, F6 | New, small |

@@ -18,7 +18,7 @@ Home Assistant usually runs on another device, so pick one of the addresses in [
 3. Fill in:
 
    | Field | Value |
-   |-------|-------|
+   | --- | --- |
    | Name | `lemon8s` |
    | API Key | the `api-key` |
    | Base Url | the URL from above, ending in `/v1` |

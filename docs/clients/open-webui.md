@@ -49,7 +49,7 @@ The chart's value names change between releases, so check them with `helm show v
 In an Open WebUI that's already running, go to **Admin Panel > Settings > Connections**, and under **OpenAI API** add a connection:
 
 | Field | Value |
-|-------|-------|
+| --- | --- |
 | URL | `http://localhost:13308/v1` |
 | Key | the `api-key` |
 
@@ -60,7 +60,7 @@ Save, and **Verify Connection** should succeed.
 Open WebUI can use lemon8s for the embeddings behind its document search as well. In **Admin Panel > Settings > Documents**, set:
 
 | Field | Value |
-|-------|-------|
+| --- | --- |
 | Embedding Model Engine | OpenAI |
 | API Base URL | `http://localhost:13308/v1` |
 | API Key | the `api-key` |

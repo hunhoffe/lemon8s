@@ -3,7 +3,7 @@
 Every suite runs against a live install, through the same API key apps use, and with Python's standard library and pytest only.
 
 | Suite | What it checks | Runs in CI |
-|---|---|---|
+| --- | --- | --- |
 | [e2e](e2e) | Keys, the backend, the GPU, and an answer | Every Kubernetes flavor, in the Check workflow |
 | [isolation](isolation) | One user's conversation never reaches another user | K3s, in the Isolation workflow, with one llama.cpp slot and with four |
 | [bench](bench) | Tokens per second, time to first token, and latency, at several requests at once | K3s, in the Isolation workflow, reported in the run's summary |
@@ -28,7 +28,7 @@ The drills break the install on purpose: they delete its pod, kill its llama-ser
 lemon8s gives every app one shared API key, so Lemonade can't tell users apart, and nothing but Lemonade and llama.cpp keeps their conversations apart. The tests give each simulated user a random six-digit secret in their system prompt, then fail if any other user's answer, or any endpoint the shared key can read, repeats it. They reproduce these known leak classes:
 
 | Leak | Test |
-|---|---|
+| --- | --- |
 | An app's system prompt reaching another app's requests, as in lemonade-sdk/lemonade#3228 | `test_a_secret_does_not_reach_the_next_user`, through chat completions, responses, Anthropic messages, and Ollama chat, and with a prompt that differs only in its secret, which reuses the previous prompt's cache |
 | Users decoded together getting each other's answers, as in ggml-org/llama.cpp#25992 on gfx1151 | `test_concurrent_users_hear_only_their_own_secret` and its streaming twin, with four slots |
 | Concurrent requests getting wrong output, as in ggml-org/llama.cpp#33302 | `test_an_answer_is_the_same_alone_and_among_other_users` |
@@ -69,7 +69,7 @@ curl "$OPENAI_BASE_URL/load" -H "Authorization: Bearer $LEMON8S_ADMIN_API_KEY" -
 ## Drills
 
 | Drill | Passes when |
-|---|---|
+| --- | --- |
 | Delete the pod mid-answer | The stream ends within two minutes instead of hanging, and the new pod serves the same keys and the model from the volume, without downloading it again |
 | Kill llama-server in the pod | Lemonade answers again without the pod restarting |
 | `kubectl rollout restart` with three users sending requests | No answer reaches the wrong user, and service resumes within `LEMON8S_DRILL_MAX_OUTAGE_S`, 600 seconds by default |

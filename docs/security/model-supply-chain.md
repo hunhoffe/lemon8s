@@ -5,7 +5,7 @@ How lemon8s gets the code and weights it runs, what it checks, what it can't che
 ## What runs, and where it comes from
 
 | Component | Comes from | Fetched | Integrity today |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | Chart | This repository | At install | Release attested with `actions/attest`; `gh attestation verify` in the release notes |
 | Lemonade image | `ghcr.io/lemonade-sdk/lemonade-server` | At pod start | Pinned by digest in `values.yaml`; Trivy weekly in `scan.yml`; no signature or provenance checked |
 | llama.cpp and other backends | GitHub releases (`ggml-org/llama.cpp`, `lemonade-sdk/llama.cpp`, and others) | At runtime, by `lemond`, on first load or on `/v1/install` | Some repositories pinned in Lemonade's `backend_versions.json`; llama.cpp, whisper.cpp, and stable-diffusion.cpp not (F1) |
@@ -34,7 +34,7 @@ What's missing, in order of cost:
 ### Formats
 
 | Format | Code execution on load | Where Lemonade uses it | Stance |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | GGUF | None: tensors and metadata. The chat template is Jinja, run by llama.cpp's own small engine, not Python | llama.cpp, whisper.cpp (ggml `.bin`), stable-diffusion.cpp | Allowed; the only format the chart accepts today |
 | safetensors | None: a JSON header and raw tensors | stable-diffusion.cpp, vLLM, TheNoise | Allowed |
 | ONNX | None by itself; custom operators are native code shipped by the runtime, not the model | ryzenai, onnxruntime, kokoro, moonshine | Allowed |
@@ -82,7 +82,7 @@ Lemonade's model registry (`server_models.json`) has no license field, and neith
 Models in Lemonade's catalog fall into license families with very different terms. The families below are from each model family's usual license; this review couldn't reach Hugging Face to read each repository's `license` field, so confirm per model before relying on it:
 
 | Family | Typical license | What to watch |
-|---|---|---|
+| --- | --- | --- |
 | Qwen, Phi, Granite, most Mistral and Ministral, GLM, gpt-oss, Kokoro, Whisper | Apache-2.0 or MIT | Nothing beyond notices |
 | Llama | Llama Community License | Attribution, an acceptable use policy, a 700-million-user threshold |
 | Gemma | Gemma Terms of Use (newer releases may differ) | Use restrictions that flow down to users and derivatives |
@@ -103,7 +103,7 @@ Models in Lemonade's catalog fall into license families with very different term
 Lemonade's backend descriptors carry a license each, which `lemonade backends info` shows. Most are MIT or Apache-2.0. Three aren't open source, and are free to use, including commercially, per their descriptors:
 
 | Backend | License per Lemonade's descriptor |
-|---|---|
+| --- | --- |
 | FastFlowLM (NPU) | MIT for the CLI, FastFlowLM NPU Binary License for the kernels |
 | Ryzen AI (NPU) | MIT for the server, AMD EULA for the Ryzen AI libraries |
 | halogen | halogen EULA, proprietary |
