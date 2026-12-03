@@ -33,6 +33,17 @@ pub enum Route {
 }
 
 impl Route {
+    pub const ALL: [Route; 8] = [
+        Route::ChatCompletions,
+        Route::Responses,
+        Route::Messages,
+        Route::Embeddings,
+        Route::Rerank,
+        Route::Transcriptions,
+        Route::Speech,
+        Route::ImageGenerations,
+    ];
+
     /// The only fields a route takes, if it takes only some: those Lemonade's API reference lists
     /// for it, less those that load or steer an engine.
     fn served(self) -> Option<&'static [&'static str]> {
@@ -564,7 +575,7 @@ pub async fn check_form(
         })
         .ok_or_else(invalid)?;
     let mut form = multer::Multipart::new(
-        futures_util::stream::once(async move { Ok::<_, std::convert::Infallible>(body) }),
+        futures::stream::once(async move { Ok::<_, std::convert::Infallible>(body) }),
         boundary.clone(),
     );
     let mut parts: Vec<(String, Option<String>, Bytes)> = Vec::new();
@@ -1096,9 +1107,9 @@ mod tests {
         assert_eq!(checked.content_type(), content_type);
         let sent = checked.body_for("user.engine");
         let mut read = multer::Multipart::new(
-            futures_util::stream::once(async move {
-                Ok::<_, std::convert::Infallible>(Bytes::from(sent))
-            }),
+            futures::stream::once(
+                async move { Ok::<_, std::convert::Infallible>(Bytes::from(sent)) },
+            ),
             "b0",
         );
         let mut parts = Vec::new();

@@ -63,7 +63,7 @@ Lemonnetes aims to run on any host Lemonade serves from, with a GPU, an NPU, or 
 
 ### GPU regression tests and alerts
 
-- **What it is:** a nightly GPU regression job on a dedicated Strix Halo, compared with main's last good build, with leak and spill checks, alarming at the larger of 3% and twice the noise floor's coefficient of variation; a GPU check on each pull request from the repository's own branches, never from forks, since GitHub advises against self-hosted runners on public repositories; and alerts for GPU memory, from node_exporter's `drm` collector, certificates, and version skew.
+- **What it is:** a nightly GPU regression job on a dedicated Strix Halo, compared with main's last good build, with leak and spill checks, alarming at the larger of 3% and twice the noise floor's coefficient of variation; a GPU check on each pull request from the repository's own branches, never from forks, since GitHub advises against self-hosted runners on public repositories; and alerts for GPU memory, from node_exporter's `drm` collector, and version skew.
 - **Why:** CI runs on the CPU, so it can't catch a regression on the GPU.
 - **Evidence:** on a Strix Halo, the engine alone varied between fresh starts by a coefficient of variation of 0.05–0.54% in decode ([findings](docs/findings.md#on-a-strix-halos-gpu-with-the-engine-alone-qwen3-4b-decodes-at-7019-toks-and-qwen3-30b-a3b-at-8000-toks-after-a-2k-token-prompt-after-a-16k-token-prompt-the-first-token-takes-16157-s-and-19974-s)).
 - **Brought in by:** a GPU regression that CI missed, or a team adopting a monitoring stack.
@@ -242,12 +242,19 @@ Lemonnetes aims to run on any host Lemonade serves from, with a GPU, an NPU, or 
 - **Evidence:** design analysis.
 - **Brought in by:** a client that needs HTTP/2, refusals flooding the log, or an answer seen running on after its client slept.
 
-### More gateway metrics
+### GPU memory per pod on the dashboard
 
-- **What it is:** the gateway's metrics, which count requests by tags and outcome, tokens and requests per engine, time to first token, and the Users and Sessions control knows, add how long requests wait for an engine, whether control's watch is current, and the certificate's expiry. Each request's audit line adds its duration, queue wait, and tokens.
-- **Why:** time to first token doesn't say how much of it a request spent waiting for a slot, and a stale watch or an expiring certificate shows only once requests fail.
+- **What it is:** each pod's GPU memory in the dashboard's View, beside its CPU and memory, read from each GPU process's DRM fdinfo and charged to its pod.
+- **Why:** the View splits CPU and memory between serving, people's work, agents' work, and Lemonnetes's system, but GPU memory, which bounds how many engines fit, only for the whole host.
+- **Evidence:** design analysis; neither node-exporter's drm collector nor cAdvisor reports GPU memory per process.
+- **Brought in by:** an exporter that reads DRM fdinfo per process and maps it to pods, or [GPU memory that Kubernetes counts](#gpu-memory-that-kubernetes-counts).
+
+### Timings in the audit line
+
+- **What it is:** each request's audit line adds its duration, its wait for an engine, and its tokens, which the gateway's metrics count only in totals.
+- **Why:** the metrics say how long requests wait and take, but not which request did, so a slow one can't be traced to its key or engine from the log.
 - **Evidence:** design analysis.
-- **Brought in by:** a first-token time over the chat target with no clear cause, or a stale watch or an expired certificate found through failed requests.
+- **Brought in by:** a slow request reported by a person that the totals can't place.
 
 ### An outside security review
 
@@ -310,7 +317,7 @@ Lemonnetes aims to run on any host Lemonade serves from, with a GPU, an NPU, or 
 ### A metrics-only key for Lemonade
 
 - **What it is:** a Lemonade key that reads only `/metrics`, or `/metrics` on a port of its own.
-- **Why:** with the opt-in PodMonitor on, Prometheus holds Lemonade's `api-key`, which can call Lemonade's API, and a NetworkPolicy opens Lemonade's whole port to it.
+- **Why:** without the gateway, which relays Lemonade's metrics to Prometheus with no key, collecting them takes the opt-in PodMonitor, and with it on, Prometheus holds Lemonade's `api-key`, which can call Lemonade's API, and a NetworkPolicy opens Lemonade's whole port to it.
 - **Evidence:** `/metrics` takes the `api-key` in Lemonade 2026.48.3 and on its main branch, checked 2026-12-01.
 - **Brought in by:** the feature in Lemonade.
 

@@ -831,6 +831,18 @@ impl Control {
         )
     }
 
+    /// The engine Services of the engines the caches accept, ready or not, for the gateway to
+    /// relay Lemonade's own metrics from, or `None` while the caches can't be decided from.
+    pub fn engine_services(&self) -> Option<BTreeSet<String>> {
+        self.current().ok()?;
+        Some(
+            self.engines(|_| true)
+                .into_iter()
+                .filter_map(|(engine, _)| engine.service)
+                .collect(),
+        )
+    }
+
     /// How many sessions the cache holds, as `users` counts `User`s: `l8s_sessions`.
     pub fn sessions(&self) -> Option<usize> {
         self.current()
