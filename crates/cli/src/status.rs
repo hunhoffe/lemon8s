@@ -562,9 +562,29 @@ pub async fn forward(
     let listener = TcpListener::bind(("127.0.0.1", port))
         .await
         .map_err(|e| format!("listening on localhost:{port}: {e}"))?;
+    let pods: Api<Pod> = Api::namespaced(client.clone(), &settings.namespace);
+    let serving = tokio::spawn(serve(listener, pods, selector(settings, "gateway")));
+    match gateway_certificates(client, settings).await {
+        Ok((ca, _)) => match probe(port, &ca).await {
+            Ok(()) => {}
+            Err(Answer::Elsewhere) => {
+                serving.abort();
+                return Err(format!(
+                    "another service answers on 127.0.0.1:{port}; pass --port"
+                ));
+            }
+            Err(Answer::Nothing(e)) => {
+                eprintln!("l8s: the gateway didn't answer through the forward yet: {e}");
+            }
+        },
+        Err(e) => eprintln!("l8s: can't check who answers on 127.0.0.1:{port}: {e}"),
+    }
     eprintln!("l8s: forwarding https://localhost:{port} to the gateway; Ctrl-C stops");
-    let pods: Api<Pod> = Api::namespaced(client, &settings.namespace);
-    let selector = selector(settings, "gateway");
+    serving.await.map_err(|e| e.to_string())?
+}
+
+/// Sends each connection to `listener` to a running gateway pod, through the API server.
+async fn serve(listener: TcpListener, pods: Api<Pod>, selector: String) -> Result<(), String> {
     loop {
         let (mut connection, _) = listener.accept().await.map_err(|e| e.to_string())?;
         let pods = pods.clone();
@@ -599,6 +619,57 @@ pub async fn forward(
                 eprintln!("l8s: forwarding a connection: {e}");
             }
         });
+    }
+}
+
+/// Who answers TLS on a port, when it isn't the gateway `ca` vouches for.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// A server whose certificate `ca` doesn't vouch for.
+    Elsewhere,
+    /// No TLS server, or none yet.
+    Nothing(String),
+}
+
+/// Whether the server on 127.0.0.1:`port` presents a certificate that `ca`, in PEM, vouches for,
+/// whatever names it holds.
+pub async fn probe(port: u16, ca: &[u8]) -> Result<(), Answer> {
+    let mut roots = rustls::RootCertStore::empty();
+    for certificate in CertificateDer::pem_slice_iter(ca) {
+        let certificate = certificate.map_err(|e| Answer::Nothing(format!("{e:?}")))?;
+        roots
+            .add(certificate)
+            .map_err(|e| Answer::Nothing(e.to_string()))?;
+    }
+    let config = rustls::ClientConfig::builder_with_provider(
+        rustls::crypto::aws_lc_rs::default_provider().into(),
+    )
+    .with_safe_default_protocol_versions()
+    .map_err(|e| Answer::Nothing(e.to_string()))?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    let connected = async {
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
+        tokio_rustls::TlsConnector::from(std::sync::Arc::new(config))
+            .connect(
+                ServerName::try_from("localhost").map_err(std::io::Error::other)?,
+                tcp,
+            )
+            .await
+    };
+    let handshake = tokio::time::timeout(std::time::Duration::from_secs(15), connected)
+        .await
+        .map_err(|_| Answer::Nothing("no answer in 15 s".to_owned()))?;
+    let Err(e) = handshake else {
+        return Ok(());
+    };
+    match e.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>()) {
+        Some(rustls::Error::InvalidCertificate(
+            rustls::CertificateError::NotValidForName
+            | rustls::CertificateError::NotValidForNameContext { .. },
+        )) => Ok(()),
+        Some(rustls::Error::InvalidCertificate(_)) => Err(Answer::Elsewhere),
+        _ => Err(Answer::Nothing(e.to_string())),
     }
 }
 
@@ -642,6 +713,55 @@ mod tests {
             gateway_url("ai.example.com", 13308),
             "https://ai.example.com:13308/v1"
         );
+    }
+
+    /// A TLS server on a free port of 127.0.0.1, with the gateway's test certificate.
+    async fn gateway_on_a_free_port() -> u16 {
+        use rustls_pki_types::PrivateKeyDer;
+
+        let certificate =
+            CertificateDer::from_pem_slice(include_bytes!("../tests/fixtures/gateway.pem"))
+                .unwrap();
+        let key =
+            PrivateKeyDer::from_pem_slice(include_bytes!("../tests/fixtures/gateway.key")).unwrap();
+        let config = rustls::ServerConfig::builder_with_provider(
+            rustls::crypto::aws_lc_rs::default_provider().into(),
+        )
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![certificate], key)
+        .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let _ = acceptor.accept(tcp).await;
+            }
+        });
+        port
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_probe_tells_the_gateway_from_another_server() {
+        let port = gateway_on_a_free_port().await;
+        assert_eq!(
+            probe(port, include_bytes!("../tests/fixtures/gateway.pem")).await,
+            Ok(())
+        );
+        assert_eq!(
+            probe(port, include_bytes!("../tests/fixtures/other.pem")).await,
+            Err(Answer::Elsewhere)
+        );
+        let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let free = closed.local_addr().unwrap().port();
+        drop(closed);
+        assert!(matches!(
+            probe(free, include_bytes!("../tests/fixtures/gateway.pem")).await,
+            Err(Answer::Nothing(_))
+        ));
     }
 
     #[test]
