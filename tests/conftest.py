@@ -166,6 +166,10 @@ def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line(
         "markers", "slow: downloads more than 1 GB, so CI runs it in one job only"
     )
+    config.addinivalue_line(
+        "markers",
+        "kokoro: needs the Kokoro engine, which the Windows job doesn't install",
+    )
 
 
 @pytest.fixture(scope="session")
