@@ -4,7 +4,7 @@ What's planned after the first release, which [docs/design.md](docs/design.md) d
 
 Lemonnetes aims to run on any host Lemonade serves from, with a GPU, an NPU, or only a CPU. Most of its measurements so far come from one Strix Halo (a Ryzen AI Max+ 395 with 128 GB of unified memory and a Radeon 8060S GPU, gfx1151), and the prototype's numbers across hosts from two; each entry names its device. [docs/findings.md](docs/findings.md) has the measurements' full conditions and limits, and [docs/security.md](docs/security.md) the threats.
 
-**Words,** as [docs/design.md](docs/design.md) defines them: a **host** is a computer running Lemonnetes; a **workstation** is a host someone also uses day to day, its **owner**; a **label** is the set of data tags a conversation carries; an **engine** is one model loaded for one label; a **Session** is the record of one key; an **operator** issues keys; and **control** is the policy library inside the gateway. The **chat target**, which several triggers read, is a p99 time to first token of 2.0 s or less for a request a person is waiting on, with an uncached prompt of up to 2K tokens. Nothing in Lemonnetes measures it yet; [gateway metrics](#gateway-metrics) would.
+**Words,** as [docs/design.md](docs/design.md) defines them: a **host** is a computer running Lemonnetes; a **workstation** is a host someone also uses day to day, its **owner**; a **label** is the set of data tags a conversation carries; an **engine** is one model loaded for one label; a **Session** is the record of one key; an **operator** issues keys; and **control** is the policy library inside the gateway. The **chat target**, which several triggers read, is a p99 time to first token of 2.0 s or less for a request a person is waiting on, with an uncached prompt of up to 2K tokens. The gateway's `l8s_gateway_first_token_seconds` for chat, requests without tools, measures its time to first token with 2 s as a bucket's bound, for prompts cached or not, of any length; the [dashboard](docs/playbooks/dashboards.md) shows its p95.
 
 ## Measured on a Strix Halo
 
@@ -56,14 +56,14 @@ Lemonnetes aims to run on any host Lemonade serves from, with a GPU, an NPU, or 
 
 ### Several kinds of hosts in one cluster
 
-- **What it is:** a cluster that mixes kinds of hosts: discrete GPUs with VRAM budgets and a conformance check of their own; routing weighted by each kind's measured speed, since Lemonade reports no engine's prefill or decode rate, queue depth, or KV-cache use; smaller APUs; CPU-only nodes; NPU nodes, once a Kubernetes DRA driver supports them ([ROCm/k8s-gpu-dra-driver issue 141](https://github.com/ROCm/k8s-gpu-dra-driver/issues/141)); and Windows hosts, once WSL2 gives pods a GPU.
+- **What it is:** a cluster that mixes kinds of hosts: discrete GPUs with VRAM budgets and a conformance check of their own; a host's GPUs told apart, by a resource name per product (AMD's device plugin's `product` naming, from v1.31.0.12) or by DRA device attributes such as the GPU's family, so a ROCm host with GPUs of two families gets the one its build is for; routing weighted by each kind's measured speed, since Lemonade reports no engine's prefill or decode rate, queue depth, or KV-cache use; smaller APUs; CPU-only nodes; NPU nodes, once a Kubernetes DRA driver supports them ([ROCm/k8s-gpu-dra-driver issue 141](https://github.com/ROCm/k8s-gpu-dra-driver/issues/141)); and Windows hosts, once WSL2 gives pods a GPU.
 - **Why:** a team brings the hosts it has. The first release runs on one host of any kind Lemonade serves from, but only the Strix Halo is measured.
-- **Evidence:** on a Strix Halo, an NPU engine ran in a restricted pod once three host problems were fixed, through a generic device plugin ([findings](docs/findings.md#on-a-strix-halo-an-npu-engine-ran-in-a-restricted-pod-once-three-host-problems-were-fixed-but-only-through-a-generic-device-plugin)). A measurement on a host with a discrete GPU is queued.
+- **Evidence:** on a Strix Halo, an NPU engine ran in a restricted pod once three host problems were fixed, through a generic device plugin ([findings](docs/findings.md#on-a-strix-halo-an-npu-engine-ran-in-a-restricted-pod-once-three-host-problems-were-fixed-but-only-through-a-generic-device-plugin)). On a host with a W7900 and a 780M, the device plugin gave a pod the 780M once in five times ([findings](docs/findings.md#on-a-host-with-a-w7900-and-a-780m-the-device-plugin-gave-a-pod-the-780m-once-in-five-times)).
 - **Brought in by:** a second host of another kind joining.
 
 ### GPU regression tests and alerts
 
-- **What it is:** a nightly GPU regression job on a dedicated Strix Halo, compared with main's last good build, with leak and spill checks, alarming at the larger of 3% and twice the noise floor's coefficient of variation; a GPU check on each pull request from the repository's own branches, never from forks, since GitHub advises against self-hosted runners on public repositories; and alerts for GPU memory, from node_exporter's `drm` collector, certificates, and version skew.
+- **What it is:** a nightly GPU regression job on a dedicated Strix Halo, compared with main's last good build, with leak and spill checks, alarming at the larger of 3% and twice the noise floor's coefficient of variation; a GPU check on each pull request from the repository's own branches, never from forks, since GitHub advises against self-hosted runners on public repositories; and alerts for GPU memory, from node_exporter's `drm` collector, and version skew.
 - **Why:** CI runs on the CPU, so it can't catch a regression on the GPU.
 - **Evidence:** on a Strix Halo, the engine alone varied between fresh starts by a coefficient of variation of 0.05–0.54% in decode ([findings](docs/findings.md#on-a-strix-halos-gpu-with-the-engine-alone-qwen3-4b-decodes-at-7019-toks-and-qwen3-30b-a3b-at-8000-toks-after-a-2k-token-prompt-after-a-16k-token-prompt-the-first-token-takes-16157-s-and-19974-s)).
 - **Brought in by:** a GPU regression that CI missed, or a team adopting a monitoring stack.
@@ -72,19 +72,11 @@ Lemonnetes aims to run on any host Lemonade serves from, with a GPU, an NPU, or 
 
 ### Several hosts
 
-- **What it is:** several hosts in one cluster behind one gateway. Hosts join and leave with one command; admins set each host's trust and owner labels, checked against the owner's clearance; a workstation's owner consents at join; and a conformance check keeps engines off a host until it passes.
+- **What it is:** the rest of several hosts, beyond the chart's `hosts`, which already serves from several hosts behind one gateway with models shared over the LAN. Hosts join and leave with one command; admins set each host's trust and owner labels, checked against the owner's clearance; a workstation's owner consents at join; a conformance check keeps engines off a host until it passes; and every recipe the chart serves on one host served across hosts too, where `hosts` takes `llamacpp` models only.
 - **Why:** one host is a single point of failure, and one host's GPU memory caps a team's engines: a Strix Halo's 62.5 GiB of GTT fits three Qwen3-30B-A3B engines, each taking 4 requests of 8,192 tokens. On the prototype, one such engine took 19.4 GiB of GTT (in Docker, one run), so three take 58.2 GiB (derived).
 - **Evidence:** on the prototype, with two Strix Halos over 1 GbE, a new host answered its first request 180 s after its join, 158.5 s of it pulling a 17.4 GB model from a peer ([more in the proposal](docs/proposals/several-hosts.md#the-evidence)).
 - **Brought in by:** a second host joining.
 - **Design:** [Several hosts](docs/proposals/several-hosts.md), discussed in [issue 34](https://github.com/lemonade-sdk/lemonnetes/issues/34).
-
-### Models distributed as images
-
-- **What it is:** the download Job packs each model, and the engine builds, as an OCI image and pushes it to a registry in the cluster; hosts mount them as read-only image volumes and pull them from peers.
-- **Why:** in the first release, the download Job writes models into one host's volume; with several hosts, each would download every model from the internet itself.
-- **Evidence:** on the prototype, with two Strix Halos, a 17.4 GB model pulled from a peer in 158 s at 1 GbE, and three packs on two hosts gave the same digest ([more in the proposal](docs/proposals/several-hosts.md#models-as-images)).
-- **Brought in by:** a second host joining.
-- **Design:** [Several hosts](docs/proposals/several-hosts.md#models-as-images).
 
 ### The queue by band
 
@@ -125,9 +117,9 @@ Lemonnetes aims to run on any host Lemonade serves from, with a GPU, an NPU, or 
 
 ### More routes
 
-- **What it is:** `/v1/completions` and embeddings, for Continue's autocomplete and indexing; reranking, speech, and images, as label-checked routes with an engine per label; and CORS for Open WebUI's direct connections.
+- **What it is:** `/v1/completions`, for Continue's autocomplete; Lemonade's routes that take an image, such as image edits; streamed speech; and CORS for Open WebUI's direct connections.
 - **Why:** clients a team uses need them.
-- **Evidence:** on the prototype, embedding, reranking, speech, and image engines answered from a pod.
+- **Evidence:** Lemonade 2026.48.3 serves each of them: `/v1/completions`, image edits, variations, and upscaling, and speech streamed as it's made.
 - **Brought in by:** a client a team uses needing the route.
 
 ### Models larger than one host
@@ -145,13 +137,6 @@ Lemonnetes aims to run on any host Lemonade serves from, with a GPU, an NPU, or 
 - **Why:** in the first release, the key sits in the agent's container, so a steered agent can read it, and use it until it expires.
 - **Evidence:** design analysis.
 - **Brought in by:** the audit showing a workspace's key used from outside its pod, or a team's review requiring the key out of the agent's container.
-
-### Connect to the verified engine endpoint
-
-- **What it is:** the gateway connects to the address of the engine endpoint that control verified, instead of to the engine's Service name.
-- **Why:** the gateway sends each request to the engine's Service name, so with several hosts, a pod that becomes ready on another node in the moment before control's watch sees it could receive one request. On one host, every ready endpoint is that host's Lemonade.
-- **Evidence:** design analysis.
-- **Brought in by:** a second host joining, with [several hosts](docs/proposals/several-hosts.md).
 
 ### A front door per label
 
@@ -189,19 +174,20 @@ Lemonnetes aims to run on any host Lemonade serves from, with a GPU, an NPU, or 
 - **Evidence:** in its bring-your-own-key mode, PrimusClaw gives each sandbox the key the person brings, as its design intends, so a key made for it should reach one label only. It caches a valid key for 10 minutes, so after a revocation its own login passes for that long, though every model call fails at once (its source, read 2026-12-01).
 - **Brought in by:** the first agent host outside Lemonnetes that connects.
 
-### A code runner, through `/mcp`
+### The code runner's sandboxes in VMs
 
-- **What it is:** `/mcp` on the gateway passes tool calls to a code runner for the key's exact label, and each call runs in a cold-booted Firecracker VM with no network and no credentials, discarded after. `tools/list` shows only the label's tools; the gateway never retries a call, logs a keyed digest of its arguments, never their values, and cuts it on a revocation; a cancel kills the VM within 1 s.
-- **Why:** a chat client with no sandbox of its own can then run code without giving it the network or a key.
-- **Evidence:** none yet. Claude Code runs its tools in its own workspace, so the demo makes no `/mcp` call. Whether a bearer key on `/mcp` fits MCP's OAuth 2.1 authorization is open.
-- **Brought in by:** a chat client asking for code execution.
+- **What it is:** the code runner's sandboxes under a VM runtime class, through `tools.codeRunner.sandbox.runtimeClassName`, so a program from a tool call no longer shares the host's kernel; a call cut when its key is revoked, and its sandbox deleted within 1 s of a cancel; and an audit line with a keyed digest of a call's arguments, never their values.
+- **Why:** each call already runs in a new container with no network, deleted after it ([design.md](docs/design.md#a-sandbox-per-call-on-main)), but a kernel exploit from that container reaches the host, and a running call outlives a revocation or a cancel.
+- **Evidence:** the setting is in the chart; no VM runtime class is installed or measured on any distribution in CI.
+- **Brought in by:** [Agents in Firecracker microVMs](#agents-in-firecracker-microvms), or a team running code from untrusted sources.
 
 ### Tools beyond the code runner
 
-- **What it is:** web-fetch and data tools, each holding its own credential; a short-lived token from the gateway for each call, naming the person and the Session; pinned tool definitions, with a changed tool hidden until it's approved again, and idempotency keys with the first tool that has side effects; labels carried on tool results; and agentgateway or rmcp as the broker once a second tool server arrives.
-- **Why:** a tool with egress or a credential at a label other than the public one is a way out for that label's data.
-- **Evidence:** design analysis.
-- **Brought in by:** the code runner, plus a team asking for a tool with egress or a credential.
+- **What it is:** a tool server per label in use, with team documents search, each label's documents mounted read-only into its own instance; web search, through a self-hosted SearXNG or a search API, for public sessions only, with untrusted results; the gateway holding a call until the person approves it, through `l8s approvals` or MCP elicitation; agents' keys, which name the agent and the tools it may call; tools holding a credential of their own, with a short-lived token from the gateway for each call that names the person and the Session; pinned tool definitions, with a changed tool hidden until it's approved again, and idempotency keys with the first tool that has side effects; labels carried on tool results; and links kept in the docs fetcher's pages, through Readability.js under Node.js, which kept 35 of a kubernetes.io page's links where the image's Python extractor kept none ([findings](docs/findings.md#without-nodejs-the-docs-fetcher-kept-none-of-a-pages-links-on-kubernetesio-or-helmsh-with-nodejs-it-kept-them-for-165-mib-more-in-its-image)).
+- **Why:** the code runner keeps nothing between calls, and the docs fetcher reaches only listed sites for public sessions, but a tool with data, a credential, or side effects needs per-label instances and a person's approval.
+- **Evidence:** design analysis, agentgateway v1.8.1 and agent-sandbox v1.0.12, measured with the code runner, and Envoy 1.40.2, with the docs fetcher.
+- **Brought in by:** the code runner, plus a team asking for document search, web search, approvals, or a tool with a credential; for links, a model getting stuck navigating a listed site without them.
+- **Design:** [Shared tools](docs/proposals/tools.md), discussed in [issue 53](https://github.com/lemonade-sdk/lemonnetes/issues/53).
 
 ### Cloud models for public data
 
@@ -241,12 +227,19 @@ Lemonnetes aims to run on any host Lemonade serves from, with a GPU, an NPU, or 
 - **Evidence:** design analysis.
 - **Brought in by:** a client that needs HTTP/2, refusals flooding the log, or an answer seen running on after its client slept.
 
-### Gateway metrics
+### GPU memory per pod on the dashboard
 
-- **What it is:** `/metrics` on the gateway, on a plain-HTTP port of its own that a NetworkPolicy can open to Prometheus alone, so Prometheus needs no Lemonade key. It reports queue wait, time to first byte, requests in flight, refusals by reason, cuts, whether control's watch is current, counts of Users and Sessions, and the certificate's expiry, never broken down by person. Each request's audit line adds its duration, queue wait, and tokens.
-- **Why:** nothing measures the chat target that several triggers here read.
+- **What it is:** each pod's GPU memory in the dashboard's View, beside its CPU and memory, read from each GPU process's DRM fdinfo and charged to its pod.
+- **Why:** the View splits CPU and memory between serving, people's work, agents' work, and Lemonnetes's system, but GPU memory, which bounds how many engines fit, only for the whole host.
+- **Evidence:** design analysis; neither node-exporter's drm collector nor cAdvisor reports GPU memory per process.
+- **Brought in by:** an exporter that reads DRM fdinfo per process and maps it to pods, or [GPU memory that Kubernetes counts](#gpu-memory-that-kubernetes-counts).
+
+### Timings in the audit line
+
+- **What it is:** each request's audit line adds its duration, its wait for an engine, and its tokens, which the gateway's metrics count only in totals.
+- **Why:** the metrics say how long requests wait and take, but not which request did, so a slow one can't be traced to its key or engine from the log.
 - **Evidence:** design analysis.
-- **Brought in by:** the first trigger read from the chat target, or a team adopting a monitoring stack.
+- **Brought in by:** a slow request reported by a person that the totals can't place.
 
 ### An outside security review
 
@@ -297,7 +290,7 @@ Lemonnetes aims to run on any host Lemonade serves from, with a GPU, an NPU, or 
 - **What it is:** authenticated registry reads for private and gated models, and a revision pin in Lemonade's model definition.
 - **Why:** the first release serves public models, as its download Job holds no Hugging Face token, and Lemonade checks a download against Hugging Face's listing at download time ([its source](https://github.com/lemonade-sdk/lemonade/blob/v2026.48.3/src/cpp/server/model_registry.cpp#L379-L441)), with no revision an operator can fix in 2026.48.3.
 - **Evidence:** design analysis. Lemonade's main branch specifies a pinned revision in its model management; whether a model's registration can set it isn't checked.
-- **Brought in by:** models distributed as images, a team with private or gated models, and Lemonade accepting a revision pin.
+- **Brought in by:** a team with private or gated models, and Lemonade accepting a revision pin.
 
 ### Verified engine builds and a signed Lemonade image
 
@@ -309,7 +302,7 @@ Lemonnetes aims to run on any host Lemonade serves from, with a GPU, an NPU, or 
 ### A metrics-only key for Lemonade
 
 - **What it is:** a Lemonade key that reads only `/metrics`, or `/metrics` on a port of its own.
-- **Why:** with the opt-in PodMonitor on, Prometheus holds Lemonade's `api-key`, which can call Lemonade's API, and a NetworkPolicy opens Lemonade's whole port to it.
+- **Why:** without the gateway, which relays Lemonade's metrics to Prometheus with no key, collecting them takes the opt-in PodMonitor, and with it on, Prometheus holds Lemonade's `api-key`, which can call Lemonade's API, and a NetworkPolicy opens Lemonade's whole port to it.
 - **Evidence:** `/metrics` takes the `api-key` in Lemonade 2026.48.3 and on its main branch, checked 2026-12-01.
 - **Brought in by:** the feature in Lemonade.
 

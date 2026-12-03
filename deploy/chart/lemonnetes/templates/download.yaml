@@ -1,6 +1,7 @@
 {{- if .Values.models }}
-{{- $files := include "l8s.files" . | fromJson }}
-{{- $devices := include "l8s.devices" . | fromJson }}
+{{- $files := include "l8s.files" (dict "root" . "engines" (ternary (list) (include "l8s.engines" . | fromJsonArray) (not (empty .Values.hosts))) "only" nil "backend" .Values.backend) | fromJson }}
+{{- /* With hosts, the Job runs beside the registry, with no devices, and installs each host's build. */}}
+{{- $devices := ternary (dict) (include "l8s.devices" . | fromJson) (not (empty .Values.hosts)) }}
 {{- $limits := mergeOverwrite (deepCopy ((.Values.resources).limits | default dict)) $devices }}
 {{- $requests := (.Values.resources).requests | default dict }}
 {{- /* Each recipe and the backend a model sets in its recipeOptions, or none for the recipe's default. */}}
@@ -8,6 +9,14 @@
 {{- range include "l8s.models" . | fromJsonArray }}
 {{- $backend := get (.recipeOptions | default dict) (printf "%s_backend" .recipe) | toString }}
 {{- $builds = append $builds (printf "%s:%s" .recipe (ternary "" $backend (eq $backend "auto"))) }}
+{{- end }}
+{{- if .Values.hosts }}
+{{- $builds = list }}
+{{- range include "l8s.lemonades" . | fromJsonArray }}
+{{- if ne .backend "rocm" }}
+{{- $builds = append $builds (printf "llamacpp:%s" .backend) }}
+{{- end }}
+{{- end }}
 {{- end }}
 apiVersion: v1
 kind: ConfigMap
@@ -21,6 +30,39 @@ metadata:
     helm.sh/hook-weight: "-5"
     helm.sh/hook-delete-policy: before-hook-creation
 data:
+  {{- if .Values.hosts }}
+  {{- $images := include "l8s.images" . | fromJson }}
+  {{- $list := list }}
+  {{- range $k, $repo := keys $images.models | sortAlpha }}
+  {{- $image := get $images.models $repo }}
+  {{- $list = append $list (printf "model %s %s image-%d.sha256\n" $image.path $image.dir $k) }}
+  {{- $_ := set $files (printf "image-%d.sha256" $k) $image.pins }}
+  {{- end }}
+  {{- range $build, $image := $images.builds }}
+  {{- $line := printf "build %s %s\n" $image.path (join "," $image.dirs) }}
+  {{- if hasPrefix "rocm-" $build }}
+  {{- $_ := set $files (printf "build-%s.txt" $build) $line }}
+  {{- else }}
+  {{- $list = append $list $line }}
+  {{- end }}
+  {{- end }}
+  {{- $_ := set $files "images.txt" (join "" $list) }}
+  {{- $served := dict }}
+  {{- range include "l8s.engines" . | fromJsonArray }}
+  {{- $_ := set $served .model true }}
+  {{- end }}
+  {{- $available := list }}
+  {{- range include "l8s.models" . | fromJsonArray }}
+  {{- if hasKey $served .name }}
+  {{- $paths := list }}
+  {{- range .checkpoints }}
+  {{- $paths = append $paths (get $images.models (first (splitList ":" .checkpoint))).path }}
+  {{- end }}
+  {{- $available = append $available (printf "%s %s\n" (include "l8s.modelObject" (list $ .name)) ($paths | uniq | sortAlpha | join ",")) }}
+  {{- end }}
+  {{- end }}
+  {{- $_ := set $files "available.txt" (join "" $available) }}
+  {{- end }}
   {{- omit $files "defaults.json" | toYaml | nindent 2 }}
 ---
 apiVersion: networking.k8s.io/v1
@@ -41,9 +83,20 @@ spec:
   policyTypes:
     - Ingress
     - Egress
-  # Cluster DNS, and HTTPS anywhere, where Hugging Face and GitHub serve models and engine builds.
+  # Cluster DNS, and HTTPS anywhere, where Hugging Face and GitHub serve models and engine builds,
+  # and with zot, zot.
   egress:
     {{- include "l8s.clusterDNS" . | nindent 4 }}
+    {{- if .Values.zot.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: zot
+              app.kubernetes.io/instance: {{ .Release.Name }}
+      ports:
+        - port: 5000
+          protocol: TCP
+    {{- end }}
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0
@@ -83,13 +136,19 @@ spec:
       enableServiceLinks: false
       securityContext:
         {{- include "l8s.podSecurityContext" . | nindent 8 }}
+        {{- if not .Values.hosts }}
         {{- with include "l8s.deviceGroups" . }}
         {{- . | nindent 8 }}
         {{- end }}
-      {{- with include "l8s.placement" . }}
+        {{- end }}
+      {{- with include "l8s.placement" (list . (include "l8s.node" .)) }}
       {{- . | nindent 6 }}
       {{- end }}
+      {{- if .Values.hosts }}
+      initContainers:
+      {{- else }}
       containers:
+      {{- end }}
         - name: download
           image: {{ .Values.image }}
           command:
@@ -129,7 +188,7 @@ spec:
                 sort -u > /var/lib/lemonade/l8s/models.new
               mv /var/lib/lemonade/l8s/models.new /var/lib/lemonade/l8s/models
               {{- /* Lemonade keeps a file any other model it knows uses, so a file that differs from its pin goes here instead, and the import downloads it again. */}}
-              while read -r id role pins; do
+              while read -r id role scope pins; do
                 listed=$(curl -q -sf "http://127.0.0.1:13305/v1/models/$id/files?include_paths=true" |
                   grep -o "\"exists\":true,\"name\":\"[^\"]*\",\"path\":\"[^\"]*\",\"role\":\"$role\"" | sed 's/.*"path":"\([^"]*\)".*/\1/')
                 root=$(printf '%s\n' "$listed" | sed -n '1s|^\(.*/snapshots/[^/]*\)/.*|\1|p')
@@ -152,6 +211,9 @@ spec:
               printf '%s\n' "$declared" > /var/lib/lemonade/l8s/models.new
               mv /var/lib/lemonade/l8s/models.new /var/lib/lemonade/l8s/models
               echo {{ .Release.Revision }} > /var/lib/lemonade/l8s-download
+              {{- if .Values.hosts }}
+              {{- include "l8s.pack" (list . "images.txt") | nindent 14 }}
+              {{- end }}
           env:
             - name: HOME
               value: /var/lib/lemonade
@@ -172,10 +234,33 @@ spec:
           {{- end }}
           volumeMounts:
             {{- include "l8s.volumeMounts" . | nindent 12 }}
+            {{- if .Values.hosts }}
+            - name: registry-ca
+              mountPath: /etc/l8s-registry
+              readOnly: true
+            {{- end }}
+      {{- if .Values.hosts }}
+      containers:
+        {{- include "l8s.pushContainer" . | nindent 8 }}
+      {{- end }}
       volumes:
         - name: data
           persistentVolumeClaim:
             claimName: {{ .Release.Name }}-models
+        {{- if .Values.hosts }}
+        - name: registry-ca
+          secret:
+            secretName: l8s-registry-tls
+            items:
+              - key: ca.crt
+                path: ca.crt
+        - name: registry-push
+          secret:
+            secretName: {{ .Values.registry.existingSecret | default "l8s-registry-push" }}
+            items:
+              - key: password
+                path: password
+        {{- end }}
         - name: defaults
           configMap:
             name: {{ .Release.Name }}-download

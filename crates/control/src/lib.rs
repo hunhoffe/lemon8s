@@ -21,7 +21,9 @@ mod watch;
 mod wire;
 
 pub use call::{Candidate, Cut, ErrorCode, ErrorReply, ListedModel, ModelList, RequestOpened};
-pub use control::{Control, DEFAULT_MAX_SESSION_LIFETIME, STALE_AFTER, Stores};
+pub use control::{
+    AGENTGATEWAY_PORT, Control, DEFAULT_MAX_SESSION_LIFETIME, STALE_AFTER, Stores, TAGS_HEADER,
+};
 pub use wire::{KeyHash, Name, WireError};
 
 mod sync {

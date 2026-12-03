@@ -44,6 +44,28 @@ tests:
           pattern: ^lemonade-qwen3-4b-instruct-2507-2d39a8-[0-9a-f]{8}$
         documentIndex: 1
 
+  - it: with no engines set, serves no default engine for speech, text to speech, or images
+    template: engines.yaml
+    set:
+      node: node-a
+      engines: null
+      models:
+        - Qwen3-0.6B
+        - name: Whisper-Tiny
+          recipe: whispercpp
+          checkpoints:
+            main:
+              checkpoint: ggerganov/whisper.cpp:ggml-tiny.bin
+              files:
+                ggml-tiny.bin: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    asserts:
+      - hasDocuments:
+          count: 2
+      - equal:
+          path: spec.name
+          value: Qwen3-0.6B
+        documentIndex: 0
+
   - it: gives a default engine a context of 4096 for each of its slots
     template: configmap.yaml
     set:

@@ -8,24 +8,29 @@ backend: auto
 # They're stored in a ConfigMap, so keep credentials out of them.
 settings: {}
 
-# The models Lemonade serves, by Lemonade's recipe: llamacpp, llamacpp-hrx, vllm, or flm. Lemonade
-# runs offline and reaches nothing, so at each install, upgrade, and rollback, Jobs stop Lemonade,
-# download the models with the engine builds their recipes need, holding Lemonade's devices, and
-# start it again. A llama.cpp model pins every file each role loads by its SHA-256; vLLM and
-# FastFlowLM models can't be pinned. The playbook's "Declare models" section shows how. A model's
-# approvedFor lists the tags it may receive data of; by default, the tags of its engines.
+# The models Lemonade serves, by Lemonade's recipe: llamacpp (for chat, embeddings, and reranking),
+# llamacpp-hrx, vllm, flm, whispercpp (speech to text), kokoro (text to speech), or sd-cpp
+# (images). Lemonade runs offline and reaches nothing, so at each install, upgrade, and rollback,
+# Jobs stop Lemonade, download the models with the engine builds their recipes need, holding
+# Lemonade's devices, and start it again. A model pins every file each role loads by its SHA-256,
+# and a kokoro model its index.json and the files the index names; vLLM and FastFlowLM models can't
+# be pinned. The playbook's "Declare models" section shows how. A model's approvedFor lists the
+# tags it may receive data of; by default, the tags of its engines.
 models: []
 
 # The engines people reach through the gateway: each serves one of models, under its own name,
 # to keys of exactly one set of tags, so data of different tags never shares an engine. Each
-# is a full copy of its model in GPU memory, with a fixed context, so size them to fit; the
-# playbook has a budget table. Empty: with the gateway, one engine for each chat model, for keys
-# with no tags, with a ctxSize of 4096; an agent needs more, as the agents playbook says for the
-# GPU demo model, Qwen3.6-35B-A3B.
+# is a full copy of its model in GPU memory, so size them to fit; the playbook has a budget table.
+# ctxSize, the context, is required on the llamacpp, llamacpp-hrx, vllm, and flm recipes, and
+# refused on the others. Empty: with the gateway, one engine for each chat model, for keys with no
+# tags, with a ctxSize of 4096; an agent needs more, as the agents playbook says for the GPU demo
+# model, Qwen3.6-35B-A3B.
 #   - name: qwen-finance
 #     model: Qwen3-0.6B
 #     tags: [finance]
 #     ctxSize: 8192
+# With hosts, each engine also names its host, by node, and a label served on two hosts takes
+# two engines; the gateway sends each key's requests to the same one while it has room.
 engines: []
 
 # Requests each engine works on at once: the gateway sends each engine this many, and a llamacpp
@@ -44,8 +49,109 @@ engineMemoryMiB: 1024
 priority: 100000
 
 # The Node Lemonade runs on, from `kubectl get nodes`, where each engine is placed. Empty: with
-# the gateway, the cluster's only Node, read at install.
+# the gateway, the cluster's only Node, read at install. With hosts, the server's Node, where the
+# download Job and the registry run.
 node: ""
+
+# Several hosts in one cluster, each with a Lemonade of its own for the engines that name it. The
+# download Job packs each model and llama.cpp build as an image in the registry, and each host
+# mounts them read-only, pulling from other hosts first. A ROCm build holds a runtime for one GPU
+# family, so a Job builds it on the first host of that family, stopping only that host's
+# Lemonade, whenever no host of the family runs it yet. Needs Kubernetes 1.36 or later, the
+# gateway, and llamacpp models only. Empty: one host, on node, with models on its volume.
+#   - node: workstation-1
+#     backend: vulkan        # cpu, or rocm with the GPU's family, such as gfx1100; the
+#                            # top-level backend by default
+#     devices:
+#       amd.com/gpu: 1
+#     deviceGroups: [992]    # the host's render group
+hosts: []
+
+registry:
+  # With hosts, the registry's address, host:port, as every node's registries.yaml names it.
+  address: ""
+  # With zot, the addresses nodes pull from, such as the hosts' subnet: zot's NetworkPolicy
+  # admits them, the download and ROCm build Jobs, and the registry-status Job, and nothing else.
+  clients: []
+  # A Secret of your own with the push password, password, and its bcrypt line for zot,
+  # htpasswd, as `htpasswd -nbB l8s-push <password>` prints it, in place of the ones the chart
+  # makes and keeps, which a tool that renders without the cluster, such as a GitOps one, would
+  # make anew at every render. Name it in zot.externalSecrets too, in place of
+  # l8s-registry-htpasswd.
+  existingSecret: ""
+  # ORAS, with which the download and ROCm build Jobs push each image they pack.
+  orasImage: ghcr.io/oras-project/oras:v1.4.0@sha256:5fabb4e523de1781443c227fca62782a51aeacd044413c07f54dc64935d7f013
+
+# zot, the registry hosts pull images from, from its own chart: anyone it admits may pull, and
+# only the download and ROCm build Jobs may push, with a password the chart makes, or the one in
+# registry.existingSecret. Its certificate, for
+# registry.address and l8s-registry.<namespace>.svc, comes from the Secret l8s-registry-tls,
+# with tls.crt, tls.key, and ca.crt, which the playbook's "Several hosts" shows how to make. Set
+# nodeSelector to keep it on the server.
+zot:
+  enabled: false
+  fullnameOverride: l8s-registry
+  image:
+    repository: ghcr.io/project-zot/zot-minimal
+    tag: v2.1.23@sha256:59cb5740832970818903c5ce104425762664c7880835ee566506aad397cd3458
+  # The models and builds, kept across restarts.
+  persistence: true
+  pvc:
+    storage: 200Gi
+  # On the server's address only, where pulls keep the node's own address.
+  service:
+    type: NodePort
+    nodePort: 30500
+    externalTrafficPolicy: Local
+  httpGet:
+    scheme: HTTPS
+  mountConfig: true
+  # A layer is one model file or one build directory, up to tens of GB, so the timeouts give a
+  # push or a pull an hour, where zot ends one after a minute by default.
+  configFiles:
+    config.json: |-
+      {
+        "distSpecVersion": "1.1.1",
+        "storage": {"rootDirectory": "/var/lib/registry", "dedupe": false, "gc": true},
+        "http": {
+          "address": "0.0.0.0",
+          "port": "5000",
+          "readTimeout": "1h",
+          "writeTimeout": "1h",
+          "tls": {"cert": "/tls/tls.crt", "key": "/tls/tls.key"},
+          "auth": {"htpasswd": {"path": "/htpasswd/htpasswd"}},
+          "accessControl": {
+            "repositories": {
+              "**": {
+                "anonymousPolicy": ["read"],
+                "policies": [{"users": ["l8s-push"], "actions": ["read", "create", "update"]}]
+              }
+            }
+          }
+        },
+        "log": {"level": "info"}
+      }
+  externalSecrets:
+    - secretName: l8s-registry-tls
+      mountPath: /tls
+    - secretName: l8s-registry-htpasswd
+      mountPath: /htpasswd
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop:
+        - ALL
+  nodeSelector: {}
+  test:
+    enabled: false
 
 gateway:
   # Serve Lemonade through the gateway: HTTPS, a key per person, and engines by tags of data.
@@ -79,6 +185,96 @@ gateway:
   apiServer:
     cidrs: []
     ports: []
+
+tools:
+  # Shared tools, which keys reach through the gateway's /mcp: agentgateway in front of each tool's MCP
+  # server, and the code runner, the first tool. Needs the gateway, and agent-sandbox v1.0.12, which a
+  # cluster admin installs first, as the playbook shows.
+  enabled: false
+  agentgateway:
+    image: cr.agentgateway.dev/agentgateway:v1.8.1@sha256:d6298255637ec9712b02287d7eb097dc419dd2093b0946567714b51838b9b695
+    # A Secret of your own whose key, key, is 64 hex characters, which agentgateway seals its session
+    # IDs with, instead of a generated one, as GitOps tools need.
+    existingSecret: ""
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        memory: 256Mi
+  # The namespace of the code runner's sandboxes, which the chart makes with its cluster-scoped objects.
+  # Empty: this namespace's name followed by -sandboxes.
+  sandboxNamespace: ""
+  codeRunner:
+    # Tags whose data the code runner may receive; empty, public data only. A Tool's tags can't change:
+    # to change them, delete the code-runner Tool, then upgrade.
+    approvedFor: []
+    # How long one program may run, in seconds, at most 480, so a call ends before the gateway stops
+    # waiting for it at 600; and how many run at once.
+    runSeconds: 30
+    parallel: 4
+    # Sandboxes started ahead of calls, so a call doesn't wait about 2 s for a new sandbox's
+    # NetworkPolicy to apply. Each call still takes a sandbox no call has used, deleted after it.
+    # Each waiting sandbox holds its resources' requests. 0: none.
+    warmSandboxes: 1
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        memory: 256Mi
+    sandbox:
+      # An image with python3, sh, and cat: its readiness check runs python3.
+      image: docker.io/library/python:3.14-slim-trixie@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604
+      # Cluster DNS's Service address, which a new sandbox must fail to reach before it takes a
+      # program. Empty: read at install from kube-system's Service labeled k8s-app: kube-dns; set it
+      # where Helm can't read the cluster, as with helm template.
+      dnsServiceIP: ""
+      # A RuntimeClass for the sandboxes, such as a VM runtime's once one is installed. Empty: the
+      # cluster's default, a container that shares the host's kernel.
+      runtimeClassName: ""
+      resources:
+        requests:
+          cpu: 100m
+          memory: 128Mi
+        limits:
+          cpu: "1"
+          memory: 512Mi
+  docsFetch:
+    # Hosts the docs fetcher fetches pages from, over HTTPS: a name, such as kubernetes.io, or *. and a
+    # domain for every name under it, such as *.kubernetes.io. Empty, the default: no docs fetcher, and
+    # nothing reaches the internet for it. It serves public sessions only, through an egress proxy that
+    # connects only to these hosts, and its tool's description names them.
+    hosts: []
+    # The MCP project's fetch server, built from deploy/docs-fetch; the release pins it.
+    image: ""
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        memory: 512Mi
+    proxy:
+      image: docker.io/envoyproxy/envoy:distroless-v1.40.2@sha256:09ca6f2140a61ad8df11779a4a30d52b48433d444466328494f9188c9c35eded
+      # Addresses the proxy never connects to, whatever a listed host resolves to: private, shared,
+      # loopback, and link-local ranges. Add any of the cluster's own addresses outside them.
+      excludedCIDRs:
+        - 0.0.0.0/8
+        - 10.0.0.0/8
+        - 100.64.0.0/10
+        - 127.0.0.0/8
+        - 169.254.0.0/16
+        - 172.16.0.0/12
+        - 192.168.0.0/16
+        - ::1/128
+        - fc00::/7
+        - fe80::/10
+      resources:
+        requests:
+          cpu: 50m
+          memory: 64Mi
+        limits:
+          memory: 256Mi
 
 tls:
   # Where the gateway's certificate comes from: auto picks existing when existingSecret is set,
@@ -146,12 +342,32 @@ storage:
   size: 100Gi
   className: ""
 
-# A Prometheus Operator PodMonitor for Lemonade's /metrics. It sends the api-key, which the
-# operator copies into Prometheus's generated config Secret, so Prometheus, and anyone who can
-# read Secrets in its namespace, can also call the API. The operator's CRDs must be installed,
-# and a NetworkPolicy of your own must admit Prometheus, as the playbook shows.
 metrics:
+  # A Prometheus Operator PodMonitor for Lemonade's /metrics. It sends the api-key, which the
+  # operator copies into Prometheus's generated config Secret, so Prometheus, and anyone who can
+  # read Secrets in its namespace, can also call the API. The operator's CRDs must be installed,
+  # and a NetworkPolicy of your own must admit Prometheus, as the playbook shows. With the
+  # gateway, gatewayPodMonitor collects Lemonade's metrics with no key, so this isn't needed.
   podMonitor:
     enabled: false
     # Labels your Prometheus selects monitors by, such as release: kube-prometheus-stack.
     labels: {}
+  # The namespace your Prometheus runs in, and your Perses for the dashboard. With the gateway,
+  # only pods there with prometheusLabels reach its own metrics, on port 13310 with no key:
+  # requests by route, tags, and outcome, tokens, requests, and waits by engine, time to first
+  # token and to the answer's end, request bodies held, whether control is current, the
+  # certificate's expiry, and the Users and sessions control knows, never naming a person, key,
+  # or request. At
+  # /metrics/lemonade, it relays Lemonade's own, which it reads with the api-key, keeping only
+  # the labels that name a model or an engine's kind.
+  namespace: ""
+  # The labels of your Prometheus's pods, as kube-prometheus-stack sets them.
+  prometheusLabels:
+    app.kubernetes.io/name: prometheus
+  # With the gateway, a PodMonitor for its metrics and Lemonade's, and a PrometheusRule that alerts
+  # when more than half of the Users are deleted within an hour, both with podMonitor.labels.
+  gatewayPodMonitor: false
+  # With the gateway, a Perses dashboard of the hosts, engines, and requests, as the ConfigMap
+  # <release>-dashboard in namespace. docs/playbooks/dashboards.md shows how to install
+  # Prometheus and Perses for it.
+  dashboard: false

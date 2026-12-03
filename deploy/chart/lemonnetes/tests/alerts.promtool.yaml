@@ -1,0 +1,146 @@
+# promtool's tests of the alerts in files/alerts.yaml, which CI runs.
+rule_files:
+  - ../files/alerts.yaml
+evaluation_interval: 1m
+tests:
+  - name: more than half of the Users deleted at once
+    interval: 1m
+    input_series:
+      - series: l8s_users{namespace="lemonade", pod="lemonade-gateway-a"}
+        values: 10x30 4x30
+    alert_rule_test:
+      - eval_time: 29m
+        alertname: L8sUsersDropped
+        exp_alerts: []
+      - eval_time: 32m
+        alertname: L8sUsersDropped
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: lemonade
+            exp_annotations:
+              summary: "6 of the Users in lemonade were deleted within the last hour, more than remain."
+  - name: fewer than half deleted, a restart of the gateway, and a namespace's first Users stay quiet
+    interval: 1m
+    input_series:
+      - series: l8s_users{namespace="lemonade", pod="lemonade-gateway-a"}
+        values: 10x30 _x5
+      - series: l8s_users{namespace="lemonade", pod="lemonade-gateway-b"}
+        values: _x35 6x30
+      - series: l8s_users{namespace="team", pod="lemonade-gateway-c"}
+        values: 0x10 3x50
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: L8sUsersDropped
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: L8sUsersDropped
+        exp_alerts: []
+  - name: a certificate within 30 days of its end, for an hour
+    interval: 1m
+    input_series:
+      # Expires at 40 days.
+      - series: l8s_gateway_certificate_expiration_timestamp_seconds{namespace="lemonade", pod="lemonade-gateway-a"}
+        values: 3456000x17280
+    alert_rule_test:
+      - eval_time: 10d
+        alertname: L8sCertificateExpiring
+        exp_alerts: []
+      - eval_time: 241h
+        alertname: L8sCertificateExpiring
+        exp_alerts: []
+      - eval_time: 11d
+        alertname: L8sCertificateExpiring
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: lemonade
+            exp_annotations:
+              summary: "The gateway's certificate in lemonade expires in 29d 0h 0m 0s."
+  - name: a certificate renewed 30 days before its end stays quiet
+    interval: 1m
+    input_series:
+      # Expires at 40 days, until a renewal at 10 days moves its end to 100 days.
+      - series: l8s_gateway_certificate_expiration_timestamp_seconds{namespace="lemonade", pod="lemonade-gateway-a"}
+        values: 3456000x14400 8640000x1440
+    alert_rule_test:
+      - eval_time: 10d
+        alertname: L8sCertificateExpiring
+        exp_alerts: []
+      - eval_time: 11d
+        alertname: L8sCertificateExpiring
+        exp_alerts: []
+  - name: control stale for 2 minutes, after a start's first minute
+    interval: 1m
+    input_series:
+      - series: l8s_gateway_control_current{namespace="lemonade", pod="lemonade-gateway-a"}
+        values: 0 1x9 0x5 1x5
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: L8sControlStale
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: L8sControlStale
+        exp_alerts: []
+      - eval_time: 13m
+        alertname: L8sControlStale
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: lemonade
+            exp_annotations:
+              summary: "Control in lemonade hasn't been current for 2 minutes, so the gateway refuses every request; check its log and its access to the API server."
+      - eval_time: 17m
+        alertname: L8sControlStale
+        exp_alerts: []
+  - name: unknown keys at 2 a second for 5 minutes
+    interval: 1m
+    input_series:
+      - series: l8s_gateway_requests_total{namespace="lemonade", pod="lemonade-gateway-a", route="chat_completions", tags="", outcome="invalid_api_key"}
+        values: 0+120x20
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: L8sInvalidKeys
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: L8sInvalidKeys
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: lemonade
+            exp_annotations:
+              summary: "2 requests a second in lemonade came with an unknown key, for 5 minutes: a scan, or a script retrying a revoked key."
+  - name: a person's mistyped key, and one burst, stay quiet
+    interval: 1m
+    input_series:
+      # A few refusals a minute, as a person retrying by hand.
+      - series: l8s_gateway_requests_total{namespace="lemonade", pod="lemonade-gateway-a", route="messages", tags="", outcome="invalid_api_key"}
+        values: 0+5x30
+      # 200 in one minute, then none.
+      - series: l8s_gateway_requests_total{namespace="team", pod="lemonade-gateway-b", route="chat_completions", tags="", outcome="invalid_api_key"}
+        values: 0x5 200x25
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: L8sInvalidKeys
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: L8sInvalidKeys
+        exp_alerts: []
+  - name: Lemonade unreachable for 5 minutes, and a restart shorter than that
+    interval: 1m
+    input_series:
+      - series: l8s_gateway_lemonade_scrape_ok{namespace="lemonade", pod="lemonade-gateway-a", engine_service="lemonade-lemonade"}
+        values: 1x5 0x3 1x5 0x10
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: L8sLemonadeUnreachable
+        exp_alerts: []
+      - eval_time: 23m
+        alertname: L8sLemonadeUnreachable
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: lemonade
+              engine_service: lemonade-lemonade
+            exp_annotations:
+              summary: "The gateway in lemonade hasn't reached Lemonade behind lemonade-lemonade for 5 minutes."

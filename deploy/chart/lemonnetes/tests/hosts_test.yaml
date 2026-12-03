@@ -1,0 +1,290 @@
+suite: several hosts
+templates:
+  - deployment.yaml
+  - configmap.yaml
+  - service.yaml
+  - engines.yaml
+  - scale.yaml
+  - download.yaml
+  - gateway.yaml
+release:
+  name: lemonade
+  namespace: lemonade
+capabilities:
+  majorVersion: "1"
+  minorVersion: "37"
+values:
+  - hosts-values.yaml
+tests:
+  - it: runs a Lemonade on each host, pinned to its node, with its devices and groups
+    template: deployment.yaml
+    asserts:
+      - hasDocuments:
+          count: 2
+      - equal:
+          path: metadata.name
+          value: lemonade-host-a
+        documentIndex: 0
+      - equal:
+          path: spec.template.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchFields
+          value:
+            - {key: metadata.name, operator: In, values: [host-a]}
+        documentIndex: 0
+      - equal:
+          path: spec.template.spec.containers[0].resources.limits
+          value:
+            amd.com/gpu: 1
+        documentIndex: 0
+      - equal:
+          path: spec.template.spec.securityContext.supplementalGroups
+          value: [992]
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: lemonade-host-b
+        documentIndex: 1
+      - notExists:
+          path: spec.template.spec.containers[0].resources.limits
+        documentIndex: 1
+      - notExists:
+          path: spec.template.spec.securityContext.supplementalGroups
+        documentIndex: 1
+
+  - it: requests memory for the engines on each host only
+    template: deployment.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources.requests.memory
+          value: 2560Mi
+        documentIndex: 0
+      - equal:
+          path: spec.template.spec.containers[0].resources.requests.memory
+          value: 1536Mi
+        documentIndex: 1
+
+  - it: selects each host's pod alone, in its Deployment and its Service
+    asserts:
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/name: l8s
+            app.kubernetes.io/instance: lemonade
+            app.kubernetes.io/component: lemonade
+            l8s.io/host: host-b
+        template: deployment.yaml
+        documentIndex: 1
+      - equal:
+          path: spec.template.metadata.labels["l8s.io/host"]
+          value: host-b
+        template: deployment.yaml
+        documentIndex: 1
+      - equal:
+          path: metadata.name
+          value: lemonade-lemonade-host-b
+        template: service.yaml
+        documentIndex: 2
+      - equal:
+          path: spec.selector
+          value:
+            app.kubernetes.io/name: l8s
+            app.kubernetes.io/instance: lemonade
+            app.kubernetes.io/component: lemonade
+            l8s.io/host: host-b
+        template: service.yaml
+        documentIndex: 2
+
+  - it: places each engine on its host, behind that host's Service
+    template: engines.yaml
+    asserts:
+      - equal:
+          path: spec
+          value:
+            node: host-b
+            model: lemonade-qwen3-0.6b-884e502f
+            trustedFor: []
+            engineService:
+              name: lemonade-lemonade-host-b
+        documentSelector:
+          path: metadata.name
+          value: lemonade-qwen-b-47ecfe76
+
+  - it: gives each host's Lemonade only its engines, their models, and its backend
+    template: configmap.yaml
+    asserts:
+      - equal:
+          path: metadata.name
+          value: lemonade-host-b-defaults
+        documentIndex: 1
+      - equal:
+          path: data["defaults.json"]
+          value: |
+            {
+              "llamacpp": {
+                "backend": "cpu"
+              },
+              "max_loaded_models": 1,
+              "offline": true
+            }
+        documentIndex: 1
+      - exists:
+          path: data["engine-0.json"]
+        documentIndex: 1
+      - notExists:
+          path: data["engine-1.json"]
+        documentIndex: 1
+      - exists:
+          path: data["model-0.json"]
+        documentIndex: 1
+      - notExists:
+          path: data["model-1.json"]
+        documentIndex: 1
+      - equal:
+          path: data["models.txt"]
+          value: |
+            user.Qwen3-0.6B main listed model-0-main.sha256
+        documentIndex: 1
+
+  - it: mounts each of a host's repositories, and its build, read-only from the registry
+    template: deployment.yaml
+    documentIndex: 0
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: model-0
+            image:
+              reference: registry.example:30500/l8s/models/ggml-org/gemma-3-4b-it-gguf:6176ede393d7d06d2a32cc165763981377c151f3e0ea1ddc957c404ee2118597
+              pullPolicy: IfNotPresent
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: build
+            image:
+              reference: registry.example:30500/l8s/builds/llamacpp/vulkan:f5ea163387731cbed24b509a74d52d3bdd3e1859f0274c905f469655aff1b816
+              pullPolicy: IfNotPresent
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: model-0
+            mountPath: /var/lib/lemonade/.cache/huggingface/hub/models--ggml-org--gemma-3-4b-it-GGUF
+            subPath: models--ggml-org--gemma-3-4b-it-GGUF
+            readOnly: true
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: build
+            mountPath: /var/lib/lemonade/.cache/lemonade/bin/llamacpp
+            subPath: llamacpp
+            readOnly: true
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: data
+            emptyDir: {}
+
+  - it: starts a host that has no engines, with nothing to import
+    template: deployment.yaml
+    set:
+      engines:
+        - {name: qwen-a, model: Qwen3-0.6B, tags: [], ctxSize: 4096, host: host-a}
+    documentIndex: 1
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].command[2]
+          pattern: 'for model in /etc/lemonade/model-\*.json /etc/lemonade/engine-\*.json; do\n *\[ -e "\$model" \] \|\| continue'
+
+  - it: checks every pin before Lemonade starts, after registering the host's models offline
+    template: deployment.yaml
+    documentIndex: 1
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].name
+          value: import
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].command[2]
+          pattern: 'grep -qxF "Error pulling model: Lemond is in offline mode, models not downloaded" /tmp/import \|\| \{'
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].command[2]
+          pattern: sha256sum --strict --quiet -c
+
+  - it: lets the scale Job start every host's Lemonade, and stops none
+    template: scale.yaml
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: [apps]
+            resources: [deployments/scale]
+            resourceNames: [lemonade-host-a, lemonade-host-b]
+            verbs: [patch]
+        documentSelector:
+          path: kind
+          value: Role
+      - lengthEqual:
+          path: rules
+          count: 1
+        documentSelector:
+          path: kind
+          value: Role
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: for target in lemonade-host-a:host-a lemonade-host-b:host-b; do
+        documentSelector:
+          path: metadata.name
+          value: lemonade-start
+      - notFailedTemplate: {}
+      - hasDocuments:
+          count: 5
+
+  - it: downloads beside the registry, with no devices, every host's build
+    template: download.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - notExists:
+          path: spec.template.spec.initContainers[0].resources
+      - notExists:
+          path: spec.template.spec.securityContext.supplementalGroups
+      - equal:
+          path: spec.template.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchFields
+          value:
+            - {key: metadata.name, operator: In, values: [server-a]}
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].command[2]
+          pattern: for build in llamacpp:cpu llamacpp:vulkan; do
+
+  - it: keeps one host's names and selectors without hosts
+    template: deployment.yaml
+    set:
+      hosts: []
+      node: node-a
+      deviceGroups: [992]
+      engines: []
+    asserts:
+      - equal:
+          path: metadata.name
+          value: lemonade
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/name: l8s
+            app.kubernetes.io/instance: lemonade
+            app.kubernetes.io/component: lemonade
+      - equal:
+          path: spec.template.spec.volumes[0]
+          value:
+            name: data
+            persistentVolumeClaim:
+              claimName: lemonade-models
+
+  - it: runs the gateway on the server
+    template: gateway.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchFields
+          value:
+            - {key: metadata.name, operator: In, values: [server-a]}

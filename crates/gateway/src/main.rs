@@ -16,6 +16,7 @@
 
 mod fields;
 mod label;
+mod metrics;
 mod refusal;
 mod server;
 mod sources;
@@ -30,11 +31,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use control::Control;
+use http::{Request, Response};
+use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
-use hyper_util::server::graceful::GracefulShutdown;
-use tokio::net::TcpListener;
+use hyper_util::server::graceful::{GracefulShutdown, Watcher};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Runtime;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::Semaphore;
@@ -47,11 +50,12 @@ use crate::sources::Sources;
 const LISTEN: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::UNSPECIFIED), 13308);
 /// Kubelet's liveness probe, in plain HTTP, apart from the TLS port's connections.
 const HEALTH: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::UNSPECIFIED), 13309);
-const HEALTH_CONNECTIONS: usize = 4;
+/// Prometheus's scrapes, in plain HTTP, which the chart admits only from Prometheus's pods.
+const METRICS: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::UNSPECIFIED), 13310);
+/// Connections each plain HTTP port serves at once.
+const PLAIN_CONNECTIONS: usize = 4;
 const CERTIFICATE: &str = "/etc/l8s/tls/tls.crt";
 const KEY: &str = "/etc/l8s/tls/tls.key";
-/// Lemonade's port, which the chart's engine Service exposes.
-const LEMONADE_PORT: u16 = 13305;
 const MAX_CONNECTIONS: usize = 512;
 /// Connections one address may hold, before any key is checked, unless the chart sets another.
 const CONNECTIONS_PER_SOURCE: usize = 64;
@@ -138,25 +142,39 @@ async fn run() -> Result<(), String> {
         kube_config,
         &namespace,
         Duration::from_secs(max_days.saturating_mul(86_400)),
+        std::env::var("L8S_TOOLS_CONFIGMAP").ok(),
     )
     .map_err(|e| e.to_string())?;
-    let gateway = Arc::new(Gateway::new(
-        control,
-        lemonade_key,
-        Box::new(move |service| format!("http://{service}.{namespace}.svc:{LEMONADE_PORT}")),
-        BODY_BUDGET,
-        Duration::from_secs(idle_seconds),
-        engine_parallel,
-    ));
-    tokio::spawn(certificate.watch());
+    let gateway = Arc::new(
+        Gateway::new(
+            control,
+            lemonade_key,
+            BODY_BUDGET,
+            Duration::from_secs(idle_seconds),
+            engine_parallel,
+        )
+        .with_tools(std::env::var("L8S_AGENTGATEWAY_URL").ok()),
+    );
+    tokio::spawn(certificate.clone().watch());
     let listener = TcpListener::bind(LISTEN)
         .await
         .map_err(|e| format!("{LISTEN}: {e}"))?;
     let health = TcpListener::bind(HEALTH)
         .await
         .map_err(|e| format!("{HEALTH}: {e}"))?;
-    tokio::spawn(serve_health(health));
-    tracing::info!(listen = %LISTEN, health = %HEALTH, "serving");
+    let metrics = TcpListener::bind(METRICS)
+        .await
+        .map_err(|e| format!("{METRICS}: {e}"))?;
+    tokio::spawn(serve_plain(health, |request| {
+        std::future::ready(server::live(&request))
+    }));
+    let scraped = gateway.clone();
+    tokio::spawn(serve_plain(metrics, move |request| {
+        let scraped = scraped.clone();
+        let expires = certificate.expires();
+        async move { scraped.metrics(&request, expires).await }
+    }));
+    tracing::info!(listen = %LISTEN, health = %HEALTH, metrics = %METRICS, "serving");
     let mut terminate = signal(SignalKind::terminate()).map_err(|e| e.to_string())?;
     let graceful = GracefulShutdown::new();
     let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
@@ -184,17 +202,7 @@ async fn run() -> Result<(), String> {
                 let watcher = graceful.watcher();
                 tokio::spawn(async move {
                     let _held = (permit, admitted);
-                    let Ok(Ok(tls)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await else {
-                        return;
-                    };
-                    let service = service_fn(move |request| gateway.clone().handle(request));
-                    let connection = http1::Builder::new()
-                        .timer(TokioTimer::new())
-                        .header_read_timeout(HEADER_TIMEOUT)
-                        .serve_connection(TokioIo::new(tls), service);
-                    if let Err(error) = watcher.watch(connection).await {
-                        tracing::debug!(%error, "a connection ended with an error");
-                    }
+                    serve_tls(stream, &acceptor, gateway, watcher).await;
                 });
             }
             ended = control_tasks.join_next() => {
@@ -213,10 +221,34 @@ async fn run() -> Result<(), String> {
     Ok(())
 }
 
-/// Answers the liveness probe on `listener`, with connections of its own: a TLS port whose every
-/// connection is taken stays live, and a stuck runtime doesn't.
-async fn serve_health(listener: TcpListener) {
-    let connections = Arc::new(Semaphore::new(HEALTH_CONNECTIONS));
+/// Serves one front-door connection over TLS until it ends, or until `watcher` says to stop.
+async fn serve_tls(
+    stream: TcpStream,
+    acceptor: &TlsAcceptor,
+    gateway: Arc<Gateway>,
+    watcher: Watcher,
+) {
+    let Ok(Ok(tls)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await else {
+        return;
+    };
+    let service = service_fn(move |request| gateway.clone().handle(request));
+    let connection = http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(HEADER_TIMEOUT)
+        .serve_connection(TokioIo::new(tls), service);
+    if let Err(error) = watcher.watch(connection).await {
+        tracing::debug!(%error, "a connection ended with an error");
+    }
+}
+
+/// Answers plain HTTP on `listener` with `respond`, with connections of its own: a TLS port whose
+/// every connection is taken stays live and scraped, and a stuck runtime doesn't.
+async fn serve_plain<F, A>(listener: TcpListener, respond: F)
+where
+    F: Fn(Request<Incoming>) -> A + Clone + Send + Sync + 'static,
+    A: Future<Output = Response<server::Body>> + Send + 'static,
+{
+    let connections = Arc::new(Semaphore::new(PLAIN_CONNECTIONS));
     loop {
         let Ok(permit) = connections.clone().acquire_owned().await else {
             return;
@@ -225,17 +257,20 @@ async fn serve_health(listener: TcpListener) {
             tokio::time::sleep(ACCEPT_RETRY).await;
             continue;
         };
+        let respond = respond.clone();
         tokio::spawn(async move {
             let _held = permit;
-            let service =
-                service_fn(|request| async move { Ok::<_, Infallible>(server::live(&request)) });
+            let service = service_fn(move |request| {
+                let response = respond(request);
+                async move { Ok::<_, Infallible>(response.await) }
+            });
             let connection = http1::Builder::new()
                 .timer(TokioTimer::new())
                 .header_read_timeout(HEADER_TIMEOUT)
                 .keep_alive(false)
                 .serve_connection(TokioIo::new(stream), service);
             if let Err(error) = connection.await {
-                tracing::debug!(%error, "a probe's connection ended with an error");
+                tracing::debug!(%error, "a plain HTTP connection ended with an error");
             }
         });
     }
@@ -252,8 +287,10 @@ mod tests {
     async fn the_health_port_answers_the_liveness_probe_however_many_probes_came_before() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        tokio::spawn(serve_health(listener));
-        for _ in 0..HEALTH_CONNECTIONS * 2 {
+        tokio::spawn(serve_plain(listener, |request| {
+            std::future::ready(server::live(&request))
+        }));
+        for _ in 0..PLAIN_CONNECTIONS * 2 {
             let mut probe = TcpStream::connect(address).await.unwrap();
             probe
                 .write_all(b"GET /livez HTTP/1.1\r\nhost: gateway\r\n\r\n")

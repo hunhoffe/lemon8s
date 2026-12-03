@@ -1,7 +1,7 @@
-//! The two tag rules: a session within its person's clearance, and on an engine of exactly its
-//! label.
+//! The tag rules: a session within its person's clearance, on an engine of exactly its label,
+//! and with tools approved for each of its tags.
 
-use policy::{Denial, Label};
+use policy::{CallerKind, Denial, Label};
 
 #[test]
 fn a_session_is_usable_only_within_its_persons_clearance() {
@@ -43,4 +43,52 @@ fn an_engine_serves_only_sessions_of_exactly_its_label() {
         Label::new(["legal", "finance"]).to_string(),
         "finance,legal"
     );
+}
+
+#[test]
+fn a_tool_receives_sessions_whose_every_tag_it_is_approved_for() {
+    let approved = Label::new(["finance", "legal"]);
+
+    for label in [
+        Label::public(),
+        Label::new(["finance"]),
+        Label::new(["legal", "finance"]),
+    ] {
+        assert_eq!(policy::tool_receives(&label, &approved, false), Ok(()));
+    }
+    for label in [Label::new(["hr"]), Label::new(["finance", "hr"])] {
+        assert_eq!(
+            policy::tool_receives(&label, &approved, false),
+            Err(Denial::ToolServesOtherLabel)
+        );
+    }
+}
+
+#[test]
+fn a_tool_that_reaches_the_internet_receives_public_sessions_only_whatever_it_is_approved_for() {
+    let approved = Label::new(["finance"]);
+
+    assert_eq!(
+        policy::tool_receives(&Label::public(), &approved, true),
+        Ok(())
+    );
+    assert_eq!(
+        policy::tool_receives(&Label::new(["finance"]), &approved, true),
+        Err(Denial::InternetToolPublicOnly)
+    );
+}
+
+#[test]
+fn a_caller_kind_is_one_of_four_and_anything_else_is_unknown() {
+    for kind in [
+        CallerKind::Person,
+        CallerKind::AgentSupervised,
+        CallerKind::AgentUnattended,
+        CallerKind::Unknown,
+    ] {
+        assert_eq!(CallerKind::parse(kind.as_str()), kind);
+    }
+    for other in ["", "Person", "agent", "alice"] {
+        assert_eq!(CallerKind::parse(other), CallerKind::Unknown);
+    }
 }

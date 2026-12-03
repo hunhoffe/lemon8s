@@ -1,5 +1,5 @@
 [workspace]
-members = ["cli", "control", "gateway", "policy"]
+members = ["cli", "control", "gateway", "policy", "runner"]
 resolver = "3"
 
 [workspace.package]

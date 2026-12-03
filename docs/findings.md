@@ -17,6 +17,7 @@ Lemonnetes targets Strix Halo hosts, hosts with discrete GPUs, hosts with NPUs, 
 6. [Does a workstation's owner notice?](#6-does-a-workstations-owner-notice)
 7. [What do real chat and agent workloads look like?](#7-what-do-real-chat-and-agent-workloads-look-like)
 8. [What does Lemonnetes add, or cost, compared with running Lemonade alone?](#8-what-does-lemonnetes-add-or-cost-compared-with-running-lemonade-alone)
+9. [What does serving from several hosts take?](#9-what-does-serving-from-several-hosts-take)
 
 Then [What we haven't measured](#what-we-havent-measured).
 
@@ -36,7 +37,9 @@ Then [What we haven't measured](#what-we-havent-measured).
 - **The Strix Halo's GPU:** a Ryzen AI Max+ 395 with a Radeon 8060S integrated GPU (gfx1151) and 128 GB of unified memory, 125 GiB of it visible to Linux. Most findings come from it.
 - **The Strix Halo's CPU:** the same chip's 16 cores and 32 threads, with no GPU in use.
 - **The Strix Halo's NPU:** the same chip's XDNA 2 NPU, in one functional test.
-- **The W7900 host:** a Ryzen 7 8700G with 60 GB of memory and a Radeon Pro W7900 (gfx1100, 48 GB of VRAM), in one prototype install.
+- **The W7900 host:** a Ryzen 7 8700G with 60 GB of memory and a Radeon Pro W7900 (gfx1100, 48 GB of VRAM), in one prototype install, and as a ROCm host of a several-hosts install. Its CPU's Radeon 780M (gfx1103) is a second GPU that the device plugin also offers.
+- **The 860M host:** a Ryzen AI 7 350 with a Radeon 860M integrated GPU (gfx1152) and 93 GB of memory, as a Vulkan host of a several-hosts install.
+- **The 890M host:** a Ryzen AI 9 HX 370 with a Radeon 890M integrated GPU (gfx1150) and 27 GB of memory, as a Vulkan host of a several-hosts install.
 
 **Common conditions.** Unless a finding says otherwise:
 
@@ -368,7 +371,7 @@ On main, each label gets its own engines, and the prompt cache is shared only wi
   - A leak shows only in an answer that completes within the test's timeouts and repeats a secret.
   - No request was cut or dropped mid-answer, which [Live cuts](proposals/live-cuts.md) plans to test.
   - Only llama.cpp, and only the Strix Halo.
-  - The test isn't in the repository's end-to-end tests yet, so CI doesn't run it.
+  - CI runs the test, `test_people_sharing_an_engine_at_once_each_hear_only_their_own_secret` in [test_gateway.py](../tests/e2e/test_gateway.py), on the CPU only and with 4 people at `{finance}`, so 20 requests a run. These runs gave it 8 people's keys in `KEYS_TELLERS`, for 36.
 - **Grade:** one session.
 
 ### Within a label, conversations that outnumber an engine's slots evict each other's cache unless the host-memory cache can hold them
@@ -663,6 +666,33 @@ On main, each label gets its own engines, and the prompt cache is shared only wi
 - **What it means for a workspace (derived):** a workspace that reaches its memory limit loses every process in it, the agent and its tools together.
 - **Grade:** one session, and published (Kubernetes documentation).
 
+### A new sandbox reached the internet and the API server before its NetworkPolicy applied; waiting until it reaches neither cluster DNS nor the internet made a sandbox's start 2.90 s
+
+- **Device:** the Strix Halo's CPU, shared with other users; no GPU involved.
+- **Evidence:**
+  - Through the code runner, a sandbox's program connected to 1.1.1.1 on port 443 and to the API server, and then failed to connect to the gateway, while the sandbox's namespace denied all traffic, and agent-sandbox's own policy for it denied all traffic too. A pod started earlier in the same namespace was refused all three.
+  - With the sandbox ready only once it reaches neither cluster DNS, on TCP port 53, nor 1.1.1.1, the program's connections all failed, and a sandbox was ready a median of 2.90 s after its claim (1.90–2.92 s, n = 20). Without the check, it was ready in 0.90 s (0.90–1.39 s, n = 10). With a check of the API server alone, it was ready in 1.90 s (0.91–2.92 s, n = 10), so the API server was refused about a second before cluster DNS or the internet. The check runs once a second.
+  - With one sandbox started ahead in agent-sandbox's warm pool, a call 5 s after the one before took a waiting sandbox and ran a median of 63 ms after its claim (57–64 ms, n = 15). Calls back to back outran the pool's refill: the first ran after 65 ms, and the next 19 after a median of 0.97 s (0.84–2.09 s). Each call's sandbox had a pod name no other call's had, and none of them stayed waiting.
+- **Conditions:** kind v0.33.0 with Kubernetes v1.35.8 and kindnetd v20260820, agent-sandbox v1.0.12, Python 3.14 in the sandbox, host kernel 7.0.0-42, 2026-12-02. Times are the code runner's, from creating the claim until it was Ready, for sequential calls with one sandbox at a time.
+- **Limits:** one network plugin; others may apply policy before a pod's network is up, or later. One session.
+- **Grade:** one session.
+
+### Without Node.js, the docs fetcher kept none of a page's links on kubernetes.io or helm.sh; with Node.js, it kept them, for 165 MiB more in its image
+
+- **Device:** none involved; a host's CPU, fetching over the internet.
+- **Evidence:** mcp-server-fetch 2026.11.27 converted three pages to Markdown, once with readabilipy's Python extractor, as the docs fetcher runs, and once with Mozilla's Readability.js under Node.js. "Links" counts the Markdown links in its output, against the links in the page's `<main>` that aren't anchors on the same page.
+
+  | Page | Links in `<main>` | Python extractor: links, characters | Readability.js: links, characters |
+  | --- | --- | --- | --- |
+  | kubernetes.io, the NetworkPolicy API reference | 51 | 0, 69,251 | 35, 71,775 |
+  | helm.sh, Using Helm | 18 | 0, 19,156 | 23, 20,321 |
+  | docs.github.com, workflow syntax | 232 | 235, 237,191 | 235, 237,191 |
+
+  docs.github.com answered the server's request for Markdown with Markdown, so neither extractor ran on it. On helm.sh, Readability.js's output held more links than the page's `<main>`, 23 against 18. Node.js 26.14.0's binary is 152,852,192 bytes, and Readability.js's dependencies, jsdom 31.0.1 and @mozilla/readability 0.6.0 among 30 packages, 19,948,564 bytes; the docs fetcher's image without them unpacks to 112,183,808 bytes.
+- **Conditions:** Python 3.12 for the extraction, on 2026-12-02; the image as built for amd64.
+- **Limits:** three pages, one each; whether a model navigates worse without links isn't measured.
+- **Grade:** one session.
+
 ## 6. Does a workstation's owner notice?
 
 ### Under busy agents and an engine, 66.4% of the owner's frames ran more than 1 ms late, until the owner's session got a higher CPU weight
@@ -807,6 +837,60 @@ On main, each label gets its own engines, and the prompt cache is shared only wi
   - These are proxies with a plugin, not Lemonnetes's own gateway.
   - CPU only, with a 0.5B model.
 - **Grade:** prototype.
+
+## 9. What does serving from several hosts take?
+
+These come from one several-hosts install, on 2026-12-02: a K3s v1.37.2+k3s1 server and three agents, the W7900, 860M, and 890M hosts, joined over 1 GbE, with Lemonade v2026.49.0, zot v2.1.23 on the server, and Qwen3-4B-Instruct-2507 Q4_K_M. The server ran zot, the gateway, and the download Job, and its own GPU served nothing.
+
+### Over 1 GbE, a 2.5 GB model reached three hosts in 66 s at once from the registry, and a host in 24 s from another host
+
+- **Device:** the three hosts' container runtimes and the server's registry; no GPU involved.
+- **Evidence:**
+  - The model's image, 2,497,301,447 bytes, pulled to the three hosts at once from zot in 66.1, 66.2, and 66.3 s, by the kubelet's count, about 113 MB/s in all (derived).
+  - After its copy was removed, one host pulled the same image again in 23.8 s, about 105 MB/s (derived). zot logged no request from that host, so the image came from another host, through K3s's embedded registry.
+  - The Vulkan build's image, 104 MB, pulled in 3.8 s.
+  - The download Job on the server downloaded, checked, packed, and pushed the model and the Vulkan build in about 45 s.
+- **Conditions:** each image layer one uncompressed file; every host's `registries.yaml` naming the registry under `mirrors`, so the embedded registry is tried first.
+- **Limits:**
+  - One run each, on one LAN.
+  - The concurrent pulls shared the server's one link, so each took about three times a single pull.
+- **Grade:** one session.
+
+### A ROCm build for gfx1100 is a 13.1 GB image, 11 GB of it ROCm's runtime, and took 125 s to install, 115 s to push, and 129 s to pull
+
+- **Device:** the W7900 host's Radeon Pro W7900 (gfx1100).
+- **Evidence:**
+  - With the W7900, `lemonade backends install llamacpp:rocm` downloaded 3.0 GB in 125 s, and wrote llama.cpp b12644 (1.7 GB) and TheRock's ROCm 10.2.0 for gfx1100 (11 GB).
+  - The build Job packed both as a 13,130,578,893-byte image in 2 layers and pushed it to zot in 115 s. Its first push failed after exactly 60 s, at zot's default timeout, before the chart gave zot an hour.
+  - The host's Lemonade pod pulled the image from zot in 129.4 s, about 101 MB/s (derived).
+  - On a host with no GPU in the pod, Lemonade refused the same install: "Cannot install llamacpp:rocm on this system: Unsupported GPU". The CPU and Vulkan builds installed there.
+- **Conditions:** the build Job held one GPU of the W7900 host, with the host's Lemonade stopped.
+- **Limits:**
+  - One family; another family's runtime may differ in size.
+  - One run each.
+- **Grade:** one session.
+
+### On a host with a W7900 and a 780M, the device plugin gave a pod the 780M once in five times
+
+- **Device:** the W7900 host, whose device plugin offers both GPUs as `amd.com/gpu`.
+- **Evidence:**
+  - Five pods requesting one GPU got the W7900, the W7900, the W7900, the 780M, and the W7900, by Lemonade's system info in each pod.
+  - The pod that got the 780M mounted a ROCm build whose runtime is for gfx1100; the chart now stops such a pod before Lemonade starts, naming the family it got. With the host's family set to gfx1103 in values, a pod that got the W7900 stopped the same way.
+- **Limits:** five assignments, in one session.
+- **Grade:** one session.
+
+### Twelve sessions on three hosts each stayed on their own host, with 97% of each later prompt read from the cache
+
+- **Device:** the W7900 host's W7900 on ROCm, and the 860M and 890M hosts' GPUs on Vulkan, an engine each for keys with no tags.
+- **Evidence:**
+  - Three sessions sent a first request at once, and each landed on a different host. Each session's next request went to its own host, which had cached all but 1 of its prompt's 429 or 430 tokens: prefill took 13, 39, and 33 ms, against 243, 1,367, and 811 ms the first time, on the W7900, 860M, and 890M.
+  - Twelve sessions sent requests at once, for three rounds of a growing conversation. The first round put 4 on each host, filling each engine's 4 slots. All 12 stayed on their first host for all three rounds, and in rounds 2 and 3, 97.2% to 97.6% of each prompt was cached (median 97.6%, n = 24); the rest was the new turn. A round took 9.1 s, then 3.7 and 3.6 s.
+  - Decode at 128 tokens, one request each: 137.9 tok/s on the W7900 with ROCm, 28.5 on the 860M and 33.6 on the 890M with Vulkan.
+- **Conditions:** a prompt of about 430 tokens; 64 tokens an answer in the twelve-session run; temperature 0; the gateway sends a session elsewhere only when its engine admits no more, 4 running and 32 waiting.
+- **Limits:**
+  - No load reached the point where a session moves.
+  - One run; the three GPUs differ, so their numbers aren't a comparison of hosts in general.
+- **Grade:** one session.
 
 ## What we haven't measured
 

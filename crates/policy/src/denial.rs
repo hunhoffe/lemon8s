@@ -45,6 +45,12 @@ pub enum Denial {
     RequestCut,
     /// A watch has failed for longer than control trusts its cache, so nothing can be checked.
     WatchFailing,
+    /// No `Tool` of that name that control serves.
+    UnknownTool,
+    /// The tool isn't approved for one of the session's tags. It names none of them.
+    ToolServesOtherLabel,
+    /// The tool reaches the internet, so it serves public sessions only.
+    InternetToolPublicOnly,
 }
 
 impl Denial {
@@ -67,6 +73,9 @@ impl Denial {
             Denial::RequestNotStarted => "request_not_started",
             Denial::RequestCut => "request_cut",
             Denial::WatchFailing => "watch_failing",
+            Denial::UnknownTool => "unknown_tool",
+            Denial::ToolServesOtherLabel => "tool_serves_other_label",
+            Denial::InternetToolPublicOnly => "internet_tool_public_only",
         }
     }
 }

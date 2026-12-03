@@ -14,7 +14,7 @@ Goal: one private AI endpoint for your team, with the easy deployment of Lemonad
 
 **Lemonnetes** is said like the end of Kubernetes, and **l8s** is its short form, as k8s is for Kubernetes.
 
-Today Lemonnetes runs [Lemonade](https://github.com/lemonade-sdk/lemonade)'s server on Kubernetes, on one host. People and their AI agents connect with any OpenAI-compatible app, through its gateway, which you build from this repository until the first release publishes its image: each person gets a key of their own over HTTPS, and conversations with different tags of data run on different engines. Lemonade serves models from a GPU, through Vulkan, ROCm, or CUDA, from an NPU, or from the CPU, and Lemonnetes aims to run wherever Lemonade does. So far it's tested with [K3s](https://k3s.io), a lightweight Kubernetes, on a Strix Halo (Ryzen AI Max+ 395), with Lemonade's Vulkan, ROCm, and CPU backends.
+Today Lemonnetes runs [Lemonade](https://github.com/lemonade-sdk/lemonade)'s server on Kubernetes, on one host or several. People and their AI agents connect with any OpenAI-compatible app, through its gateway, which you build from this repository until the first release publishes its image: each person gets a key of their own over HTTPS, and conversations with different tags of data run on different engines. Lemonade serves models from a GPU, through Vulkan, ROCm, or CUDA, from an NPU, or from the CPU, and Lemonnetes aims to run wherever Lemonade does. So far it's tested with [K3s](https://k3s.io), a lightweight Kubernetes, on a Strix Halo (Ryzen AI Max+ 395), with Lemonade's Vulkan, ROCm, and CPU backends.
 
 Lemonnetes also hosts agents. Each person gets a workspace in their browser, hosted by [Coder](https://coder.com) in a locked-down pod, where an agent such as Claude Code runs. Every model call goes through the gateway to Lemonade on the host's GPU: no cloud model is called, and the workspace reaches only the gateway, Coder, and cluster DNS. Lemonade itself never reaches the internet: a separate job downloads its models.
 
@@ -79,6 +79,8 @@ The [Run Lemonade on Kubernetes](docs/playbooks/lemonade-on-kubernetes.md) playb
 
 [Host agents with Coder](docs/playbooks/agents-with-coder.md) runs Claude Code for each person on the cluster, with every model call going through the gateway.
 
+[Watch the hosts on a dashboard](docs/playbooks/dashboards.md) installs Prometheus and Perses to show each host's GPU, CPU, and memory, and the requests and tokens through the gateway.
+
 [Run the demo](docs/playbooks/run-the-demo.md) takes several hosts to the demo: a chat in Open WebUI that reads documentation through the docs fetcher, Claude Code fixing an issue with the help of the code runner, and a dashboard of the hosts and the gateway.
 
 ## Learn more
@@ -87,7 +89,7 @@ The [Run Lemonade on Kubernetes](docs/playbooks/lemonade-on-kubernetes.md) playb
 - [Security](docs/security.md): how Lemonnetes keeps people's data apart, and the risks it doesn't close.
 - [Findings](docs/findings.md): the measurements behind the design, with their conditions and limits.
 - [Roadmap](ROADMAP.md): what's planned after the first release, and what brings each piece in.
-- Playbooks: [Run Lemonade on Kubernetes](docs/playbooks/lemonade-on-kubernetes.md) and [Host agents with Coder](docs/playbooks/agents-with-coder.md), with its files in [deploy/coder](deploy/coder).
+- Playbooks: [Run Lemonade on Kubernetes](docs/playbooks/lemonade-on-kubernetes.md); [Host agents with Coder](docs/playbooks/agents-with-coder.md), with its files in [deploy/coder](deploy/coder); [Connect apps to the gateway](docs/playbooks/connect-apps.md); and [Watch the hosts on a dashboard](docs/playbooks/dashboards.md), with its files in [deploy/monitoring](deploy/monitoring).
 
 ## Contributing
 
