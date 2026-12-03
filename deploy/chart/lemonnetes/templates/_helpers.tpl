@@ -499,7 +499,11 @@ app.kubernetes.io/component: code-runner
 {{- /* The code runner may exec in any pod there, and every pod there is denied all traffic, so it holds
 sandboxes alone. */}}
 {{- define "l8s.sandboxNamespace" -}}
-{{- $namespace := .Values.tools.sandboxNamespace | default (printf "%s-sandboxes" .Release.Namespace) }}
+{{- $namespace := printf "%s-sandboxes" .Release.Namespace }}
+{{- if gt (len $namespace) 63 }}
+{{- $namespace = printf "%s-%s-sandboxes" (.Release.Namespace | trunc 44 | trimSuffix "-") (sha256sum .Release.Namespace | trunc 8) }}
+{{- end }}
+{{- $namespace = .Values.tools.sandboxNamespace | default $namespace }}
 {{- if has $namespace (list .Release.Namespace "default" "kube-system" "kube-public" "kube-node-lease" "agent-sandbox-system") }}
 {{- fail (printf "tools.sandboxNamespace can't be %s: the code runner may exec in every pod of its namespace, which holds sandboxes alone" $namespace) }}
 {{- end }}
