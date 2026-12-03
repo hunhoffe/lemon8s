@@ -331,7 +331,7 @@ The code runner is Lemonnetes's own MCP server, in the gateway's image, built on
 
 1. claims a sandbox from an agent-sandbox v1.0.12 warm pool, which hands each claim a pod no call has used, one it started ahead or a new one;
 2. waits until the sandbox is ready, which it is only once it reaches neither cluster DNS nor the internet ([below](#a-sandbox-per-call-on-main));
-3. writes the program to its stdin through the API server's exec, so the sandbox has no port of its own;
+3. writes the program to its stdin through the API server's exec, so the sandbox has no port of its own, and the sandbox saves all of it to `/tmp` before running it, since an exec whose program exits with more of its stdin unread than the node buffers never ends;
 4. returns the exit code and the first 64 KiB of stdout and of stderr, with their full sizes, even if the program exited before reading all of its code; a program that runs out of time returns what it wrote until then, and Python runs unbuffered, so that's what it printed;
 5. deletes the claim, which deletes the pod at once, with no grace period, trying again for up to 3 tries; a call dropped at any point, from the claim's creation on, still deletes it.
 

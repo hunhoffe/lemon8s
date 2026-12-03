@@ -317,13 +317,17 @@ def test_a_key_runs_at_most_two_tool_calls_at_once(gateway, keys):
             assert ran(done.result())["exitCode"] == 0
 
 
+@pytest.mark.parametrize(
+    ("language", "first_line", "exit_code"),
+    [("shell", "exit 4", 4), ("python", ")", 1)],
+)
 def test_a_program_that_exits_before_reading_all_its_code_reports_its_exit(
-    gateway, keys
+    gateway, keys, language, first_line, exit_code
 ):
-    code = "exit 4\n" + "#" * 200_000 + "\n"
-    result = ran(Mcp(gateway, keys["finance"]).start().run("shell", code))
+    code = first_line + "\n" + "#" * 250_000 + "\n"
+    result = ran(Mcp(gateway, keys["finance"]).start().run(language, code))
 
-    assert (result["exitCode"], result["timedOut"]) == (4, False), result
+    assert (result["exitCode"], result["timedOut"]) == (exit_code, False), result
 
 
 @pytest.mark.parametrize(
