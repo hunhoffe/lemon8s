@@ -804,6 +804,8 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "shuttle",
+ "shuttle-parking_lot",
  "tokio",
  "tokio-rustls",
  "tracing",

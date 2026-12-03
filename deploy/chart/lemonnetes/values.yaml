@@ -29,6 +29,8 @@ models: []
 #     model: Qwen3-0.6B
 #     tags: [finance]
 #     ctxSize: 8192
+# With hosts, each engine also names its host, by node, and a label served on two hosts takes
+# two engines; the gateway sends each key's requests to the same one while it has room.
 engines: []
 
 # Requests each engine works on at once: the gateway sends each engine this many, and a llamacpp
@@ -47,8 +49,109 @@ engineMemoryMiB: 1024
 priority: 100000
 
 # The Node Lemonade runs on, from `kubectl get nodes`, where each engine is placed. Empty: with
-# the gateway, the cluster's only Node, read at install.
+# the gateway, the cluster's only Node, read at install. With hosts, the server's Node, where the
+# download Job and the registry run.
 node: ""
+
+# Several hosts in one cluster, each with a Lemonade of its own for the engines that name it. The
+# download Job packs each model and llama.cpp build as an image in the registry, and each host
+# mounts them read-only, pulling from other hosts first. A ROCm build holds a runtime for one GPU
+# family, so a Job builds it on the first host of that family, stopping only that host's
+# Lemonade, whenever no host of the family runs it yet. Needs Kubernetes 1.36 or later, the
+# gateway, and llamacpp models only. Empty: one host, on node, with models on its volume.
+#   - node: workstation-1
+#     backend: vulkan        # cpu, or rocm with the GPU's family, such as gfx1100; the
+#                            # top-level backend by default
+#     devices:
+#       amd.com/gpu: 1
+#     deviceGroups: [992]    # the host's render group
+hosts: []
+
+registry:
+  # With hosts, the registry's address, host:port, as every node's registries.yaml names it.
+  address: ""
+  # With zot, the addresses nodes pull from, such as the hosts' subnet: zot's NetworkPolicy
+  # admits them, the download and ROCm build Jobs, and the registry-status Job, and nothing else.
+  clients: []
+  # A Secret of your own with the push password, password, and its bcrypt line for zot,
+  # htpasswd, as `htpasswd -nbB l8s-push <password>` prints it, in place of the ones the chart
+  # makes and keeps, which a tool that renders without the cluster, such as a GitOps one, would
+  # make anew at every render. Name it in zot.externalSecrets too, in place of
+  # l8s-registry-htpasswd.
+  existingSecret: ""
+  # ORAS, with which the download and ROCm build Jobs push each image they pack.
+  orasImage: ghcr.io/oras-project/oras:v1.4.0@sha256:5fabb4e523de1781443c227fca62782a51aeacd044413c07f54dc64935d7f013
+
+# zot, the registry hosts pull images from, from its own chart: anyone it admits may pull, and
+# only the download and ROCm build Jobs may push, with a password the chart makes, or the one in
+# registry.existingSecret. Its certificate, for
+# registry.address and l8s-registry.<namespace>.svc, comes from the Secret l8s-registry-tls,
+# with tls.crt, tls.key, and ca.crt, which the playbook's "Several hosts" shows how to make. Set
+# nodeSelector to keep it on the server.
+zot:
+  enabled: false
+  fullnameOverride: l8s-registry
+  image:
+    repository: ghcr.io/project-zot/zot-minimal
+    tag: v2.1.23@sha256:59cb5740832970818903c5ce104425762664c7880835ee566506aad397cd3458
+  # The models and builds, kept across restarts.
+  persistence: true
+  pvc:
+    storage: 200Gi
+  # On the server's address only, where pulls keep the node's own address.
+  service:
+    type: NodePort
+    nodePort: 30500
+    externalTrafficPolicy: Local
+  httpGet:
+    scheme: HTTPS
+  mountConfig: true
+  # A layer is one model file or one build directory, up to tens of GB, so the timeouts give a
+  # push or a pull an hour, where zot ends one after a minute by default.
+  configFiles:
+    config.json: |-
+      {
+        "distSpecVersion": "1.1.1",
+        "storage": {"rootDirectory": "/var/lib/registry", "dedupe": false, "gc": true},
+        "http": {
+          "address": "0.0.0.0",
+          "port": "5000",
+          "readTimeout": "1h",
+          "writeTimeout": "1h",
+          "tls": {"cert": "/tls/tls.crt", "key": "/tls/tls.key"},
+          "auth": {"htpasswd": {"path": "/htpasswd/htpasswd"}},
+          "accessControl": {
+            "repositories": {
+              "**": {
+                "anonymousPolicy": ["read"],
+                "policies": [{"users": ["l8s-push"], "actions": ["read", "create", "update"]}]
+              }
+            }
+          }
+        },
+        "log": {"level": "info"}
+      }
+  externalSecrets:
+    - secretName: l8s-registry-tls
+      mountPath: /tls
+    - secretName: l8s-registry-htpasswd
+      mountPath: /htpasswd
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop:
+        - ALL
+  nodeSelector: {}
+  test:
+    enabled: false
 
 gateway:
   # Serve Lemonade through the gateway: HTTPS, a key per person, and engines by tags of data.

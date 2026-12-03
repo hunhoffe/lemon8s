@@ -114,10 +114,10 @@ The end-to-end tests in [`tests/e2e`](../tests/e2e) run against a live install. 
 .venv/bin/pytest tests --backend vulkan --model Qwen3-4B-Instruct-2507
 ```
 
-With no GPU, run them as the [end-to-end action](actions/e2e-cpu/action.yml) does: in a kind cluster of your own, on the CPU, with the test model in [models.yaml](../tests/e2e/models.yaml), the gateway's chat engines in [gateway.yaml](../tests/e2e/gateway.yaml), and Lemonade's other engines, with their models, in [engines.json](../tests/e2e/engines.json):
+With no GPU, run them as the [end-to-end action](actions/e2e-cpu/action.yml) does: in a kind cluster of your own, on the CPU, with the test model in [models.yaml](../tests/e2e/models.yaml), the gateway's chat engines in [gateway.yaml](../tests/e2e/gateway.yaml), and Lemonade's other engines, with their models, in [engines.json](../tests/e2e/engines.json). [cluster.sh](scripts/cluster.sh) starts the cluster as CI does; outside CI, it keeps its files in a new temporary directory and prints the `KUBECONFIG` and `PATH` to use last. It starts kind, k0s, minikube, and k3d, and refuses K3s, RKE2, and kubeadm, which change the host:
 
 ```bash
-kind create cluster --name l8s --wait 5m --image "$(pin kindest/node: .github/scripts/cluster.sh)"
+eval "$(bash .github/scripts/cluster.sh kind | tail -n 2)"
 docker build -t l8s-gateway:ci crates
 docker build --target cli --output type=local,dest=/tmp/l8s-bin crates
 kind load docker-image l8s-gateway:ci --name l8s
@@ -178,7 +178,7 @@ kubectl -n lemonade wait --for=delete "session/$expired" --timeout=2m
 
 End the port-forward and delete the cluster with `kind delete cluster --name l8s` when you're done.
 
-The Rust crates in [`crates`](../crates) build with the toolchain that [rust-toolchain.toml](../crates/rust-toolchain.toml) pins. With its `shuttle` feature, control's requests also run under thousands of thread schedules from [shuttle](https://github.com/awslabs/shuttle); when one fails, shuttle prints it for `shuttle::replay` to run again. To check them with nothing installed and nothing written to your home directory, run them in Rust's image, with its caches in `/tmp/l8s-cargo`, and run control's API-server tests against a throwaway [kind](https://kind.sigs.k8s.io) cluster on the Kubernetes CI uses. Those tests apply the custom resource definitions, the RBAC in [rbac.json](../crates/control/tests/rbac.json), and the admission policy in [admission.json](../crates/control/tests/admission.json) themselves:
+The Rust crates in [`crates`](../crates) build with the toolchain that [rust-toolchain.toml](../crates/rust-toolchain.toml) pins. With their `shuttle` feature, control's requests and the gateway's admission to engines also run under thousands of thread schedules from [shuttle](https://github.com/awslabs/shuttle); when one fails, shuttle prints it for `shuttle::replay` to run again. To check them with nothing installed and nothing written to your home directory, run them in Rust's image, with its caches in `/tmp/l8s-cargo`, and run control's API-server tests against a throwaway [kind](https://kind.sigs.k8s.io) cluster on the Kubernetes CI uses. Those tests apply the custom resource definitions, the RBAC in [rbac.json](../crates/control/tests/rbac.json), and the admission policy in [admission.json](../crates/control/tests/admission.json) themselves:
 
 ```bash
 mkdir -p /tmp/l8s-cargo
@@ -189,9 +189,10 @@ rust() {
 }
 rust cargo fmt --all --check
 rust cargo clippy --workspace --all-targets --locked -- -D warnings
-rust cargo clippy -p control --all-targets --features shuttle --locked -- -D warnings
+rust cargo clippy -p control -p gateway --all-targets --features shuttle --locked -- -D warnings
 rust cargo test --workspace --locked
 rust cargo test -p control --features shuttle --lib --locked
+rust cargo test -p gateway --features shuttle --bins --locked
 kind create cluster --name l8s-test --wait 5m --kubeconfig /tmp/l8s-cargo/kubeconfig --image "$(pin kindest/node: .github/scripts/cluster.sh)"
 rust cargo test --workspace --locked --test kube -- --ignored
 kind delete cluster --name l8s-test --kubeconfig /tmp/l8s-cargo/kubeconfig

@@ -110,12 +110,79 @@
           "ctxSize": {
             "type": "integer",
             "minimum": 512
+          },
+          "host": {
+            "type": "string"
           }
         }
       }
     },
     "node": {
       "type": "string"
+    },
+    "hosts": {
+      "type": ["array", "null"],
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["node"],
+        "properties": {
+          "node": {
+            "type": "string",
+            "minLength": 1
+          },
+          "backend": {
+            "enum": ["vulkan", "cpu", "rocm"]
+          },
+          "family": {
+            "type": "string",
+            "pattern": "^gfx[0-9a-f]+$"
+          },
+          "devices": {
+            "type": ["object", "null"],
+            "additionalProperties": {
+              "type": ["integer", "null"],
+              "minimum": 0
+            }
+          },
+          "deviceGroups": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      }
+    },
+    "registry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "address": {
+          "type": "string"
+        },
+        "clients": {
+          "type": ["array", "null"],
+          "items": {
+            "type": "string"
+          }
+        },
+        "orasImage": {
+          "type": "string"
+        },
+        "existingSecret": {
+          "type": "string"
+        }
+      }
+    },
+    "zot": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
     },
     "engineParallel": {
       "type": "integer",

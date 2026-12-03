@@ -1,0 +1,310 @@
+suite: ROCm builds on several hosts
+templates:
+  - build.yaml
+  - scale.yaml
+  - download.yaml
+  - deployment.yaml
+release:
+  name: lemonade
+  namespace: lemonade
+capabilities:
+  majorVersion: "1"
+  minorVersion: "37"
+values:
+  - hosts-values.yaml
+set:
+  hosts:
+    - {node: host-a, devices: {amd.com/gpu: 1}, deviceGroups: [992]}
+    - {node: host-c, backend: rocm, family: gfx1100, devices: {amd.com/gpu: 1}, deviceGroups: [44]}
+    - {node: host-d, backend: rocm, family: gfx1100, devices: {amd.com/gpu: 1}, deviceGroups: [45]}
+    - {node: host-e, backend: rocm, family: gfx1151, devices: {amd.com/gpu: 1}, deviceGroups: [46]}
+  engines:
+    - {name: qwen-a, model: Qwen3-0.6B, tags: [], ctxSize: 4096, host: host-a}
+    - {name: qwen-c, model: Qwen3-0.6B, tags: [], ctxSize: 4096, host: host-c}
+    - {name: qwen-d, model: Qwen3-0.6B, tags: [], ctxSize: 4096, host: host-d}
+    - {name: qwen-e, model: Qwen3-0.6B, tags: [], ctxSize: 4096, host: host-e}
+tests:
+  - it: builds each GPU family's ROCm build once, on its first host, holding that host's GPU
+    template: build.yaml
+    asserts:
+      - hasDocuments:
+          count: 2
+      - equal:
+          path: metadata.name
+          value: lemonade-build-rocm-gfx1100
+        documentIndex: 0
+      - equal:
+          path: spec.template.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchFields
+          value:
+            - {key: metadata.name, operator: In, values: [host-c]}
+        documentIndex: 0
+      - equal:
+          path: spec.template.spec.initContainers[0].resources.limits
+          value:
+            amd.com/gpu: 1
+        documentIndex: 0
+      - equal:
+          path: spec.template.spec.securityContext.supplementalGroups
+          value: [44]
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: lemonade-build-rocm-gfx1151
+        documentIndex: 1
+
+  - it: checks the registry first, then the GPU's family, then installs and packs the build
+    template: build.yaml
+    documentIndex: 0
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].command[2]
+          pattern: 'path=l8s/builds/llamacpp/rocm-gfx1100:f5ea163387731cbed24b509a74d52d3bdd3e1859f0274c905f469655aff1b816\n'
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].command[2]
+          pattern: 'for family in \$\{families:-none\}; do\n *\[ "\$family" = gfx1100 \] \|\| \{'
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].command[2]
+          pattern: 'lemonade backends install llamacpp:rocm'
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].command[2]
+          pattern: 'info=\$\(curl -q -sf http://127.0.0.1:13305/api/v1/system-info\) \|\|\n *\{ echo "l8s: http://127.0.0.1:13305/api/v1/system-info failed, with curl''s exit code \$\?"; exit 1; \}'
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].command[2]
+          pattern: 'done < /etc/lemonade/build-rocm-gfx1100.txt'
+      - equal:
+          path: spec.template.spec.containers[0].name
+          value: push
+      - equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: post-install,pre-upgrade,pre-rollback
+
+  - it: leaves ROCm builds out of the server's download, and lists each for its build Job
+    template: download.yaml
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    asserts:
+      - equal:
+          path: data["build-rocm-gfx1100.txt"]
+          value: |
+            build l8s/builds/llamacpp/rocm-gfx1100:f5ea163387731cbed24b509a74d52d3bdd3e1859f0274c905f469655aff1b816 llamacpp,therock
+      - notMatchRegex:
+          path: data["images.txt"]
+          pattern: rocm
+
+  - it: mounts a ROCm host's llama.cpp build and its runtime from its family's image
+    template: deployment.yaml
+    documentIndex: 2
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: build
+            image:
+              reference: registry.example:30500/l8s/builds/llamacpp/rocm-gfx1100:f5ea163387731cbed24b509a74d52d3bdd3e1859f0274c905f469655aff1b816
+              pullPolicy: IfNotPresent
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: build
+            mountPath: /var/lib/lemonade/.cache/lemonade/bin/therock
+            subPath: therock
+            readOnly: true
+
+  - it: on an upgrade, stops only the hosts that build, and starts every host
+    template: scale.yaml
+    release:
+      upgrade: true
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'for target in lemonade-host-c:host-c lemonade-host-e:host-e; do'
+        documentSelector:
+          path: metadata.name
+          value: lemonade-stop
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'labelSelector=app.kubernetes.io/component=lemonade,app.kubernetes.io/instance=lemonade,app.kubernetes.io/name=l8s,l8s.io/host=\$\{target##\*:\}'
+        documentSelector:
+          path: metadata.name
+          value: lemonade-stop
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'for target in lemonade-host-a:host-a lemonade-host-c:host-c lemonade-host-d:host-d lemonade-host-e:host-e; do'
+        documentSelector:
+          path: metadata.name
+          value: lemonade-start
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'isn''t there yet, so nothing stops"; continue; \}'
+        documentSelector:
+          path: metadata.name
+          value: lemonade-stop
+
+  - it: lets the stop Job read only the Deployments it stops, and counts only a Deployment's own status
+    template: scale.yaml
+    release:
+      upgrade: true
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: [apps]
+            resources: [deployments]
+            resourceNames: [lemonade-host-c, lemonade-host-e]
+            verbs: [get]
+        documentSelector:
+          path: kind
+          value: Role
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'exit !\(\$d->\{kind\} eq "Deployment" && '
+        documentSelector:
+          path: metadata.name
+          value: lemonade-stop
+
+  - it: on a first install, starts every host, and keeps a stop for a rollback to it
+    template: scale.yaml
+    asserts:
+      - hasDocuments:
+          count: 6
+      - equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: pre-upgrade,pre-rollback
+        documentSelector:
+          path: metadata.name
+          value: lemonade-stop
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'for target in lemonade-host-c:host-c lemonade-host-e:host-e; do'
+        documentSelector:
+          path: metadata.name
+          value: lemonade-stop
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'for target in lemonade-host-a:host-a lemonade-host-c:host-c lemonade-host-d:host-d lemonade-host-e:host-e; do'
+        documentSelector:
+          path: metadata.name
+          value: lemonade-start
+
+  - it: builds nothing, and stops no host, when a host of the family already runs its build, but starts every host, for a rollback to it
+    release:
+      upgrade: true
+    set:
+      hosts:
+        - {node: host-a, devices: {amd.com/gpu: 1}, deviceGroups: [992]}
+        - {node: host-c, backend: rocm, family: gfx1100, devices: {amd.com/gpu: 1}, deviceGroups: [44]}
+        - {node: host-d, backend: rocm, family: gfx1100, devices: {amd.com/gpu: 1}, deviceGroups: [45]}
+      engines:
+        - {name: qwen-a, model: Qwen3-0.6B, tags: [], ctxSize: 4096, host: host-a}
+    kubernetesProvider:
+      scheme:
+        "apps/v1/Deployment":
+          gvr: {group: apps, version: v1, resource: deployments}
+          namespaced: true
+      objects:
+        - apiVersion: apps/v1
+          kind: Deployment
+          metadata: {name: lemonade-host-d, namespace: lemonade, generation: 2.0}
+          spec:
+            template:
+              spec:
+                volumes:
+                  - name: build
+                    image:
+                      reference: registry.example:30500/l8s/builds/llamacpp/rocm-gfx1100:f5ea163387731cbed24b509a74d52d3bdd3e1859f0274c905f469655aff1b816
+          status: {observedGeneration: 2.0, readyReplicas: 1.0}
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: build.yaml
+      - hasDocuments:
+          count: 5
+        template: scale.yaml
+      - notExists:
+          path: rules[1]
+        template: scale.yaml
+        documentSelector:
+          path: kind
+          value: Role
+      - equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: post-install,post-upgrade,post-rollback
+        template: scale.yaml
+        documentSelector:
+          path: metadata.name
+          value: lemonade-start
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'for target in lemonade-host-a:host-a lemonade-host-c:host-c lemonade-host-d:host-d; do'
+        template: scale.yaml
+        documentSelector:
+          path: metadata.name
+          value: lemonade-start
+
+  - it: stops a ROCm host's Lemonade when its pod's GPU isn't of the family its build is for
+    template: deployment.yaml
+    documentIndex: 1
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].command[2]
+          pattern: 'for family in \$\{families:-none\}; do\n *\[ "\$family" = gfx1100 \] \|\| \{'
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].command[2]
+          pattern: "but host host-c's family in values is gfx1100"
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].command[2]
+          pattern: 'info=\$\(curl -q -sf http://127.0.0.1:13305/api/v1/system-info\) \|\|\n *\{ echo "l8s: http://127.0.0.1:13305/api/v1/system-info failed, with curl''s exit code \$\?"; exit 1; \}'
+      - equal:
+          path: spec.template.spec.initContainers[0].resources.limits
+          value:
+            amd.com/gpu: 1
+
+  - it: checks no family on a host that isn't ROCm
+    template: deployment.yaml
+    documentIndex: 0
+    asserts:
+      - notMatchRegex:
+          path: spec.template.spec.initContainers[0].command[2]
+          pattern: families=
+
+  - it: builds again when a host names its build but isn't ready on it, as after a failed first build
+    release:
+      upgrade: true
+    set:
+      hosts:
+        - {node: host-a, devices: {amd.com/gpu: 1}, deviceGroups: [992]}
+        - {node: host-c, backend: rocm, family: gfx1100, devices: {amd.com/gpu: 1}, deviceGroups: [44]}
+      engines:
+        - {name: qwen-a, model: Qwen3-0.6B, tags: [], ctxSize: 4096, host: host-a}
+    kubernetesProvider:
+      scheme:
+        "apps/v1/Deployment":
+          gvr: {group: apps, version: v1, resource: deployments}
+          namespaced: true
+      objects:
+        - apiVersion: apps/v1
+          kind: Deployment
+          metadata: {name: lemonade-host-c, namespace: lemonade, generation: 1.0}
+          spec:
+            template:
+              spec:
+                volumes:
+                  - name: build
+                    image:
+                      reference: registry.example:30500/l8s/builds/llamacpp/rocm-gfx1100:f5ea163387731cbed24b509a74d52d3bdd3e1859f0274c905f469655aff1b816
+          status: {observedGeneration: 1.0, readyReplicas: 0.0}
+    asserts:
+      - hasDocuments:
+          count: 1
+        template: build.yaml
+
+  - it: installs TheRock's tarball, the layout hosts mount, for the build Job and every host
+    asserts:
+      - matchRegex:
+          path: data["download.json"]
+          pattern: '"rocm_install_method": "tarball"'
+        template: download.yaml
+        documentSelector:
+          path: kind
+          value: ConfigMap

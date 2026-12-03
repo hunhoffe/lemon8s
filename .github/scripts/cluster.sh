@@ -1,15 +1,29 @@
 #!/usr/bin/env bash
-# Start a one-node cluster on a GitHub runner, with a default storage class and a network plugin
-# that enforces NetworkPolicy.
+# Start a cluster with a default storage class and a network plugin that enforces NetworkPolicy: one
+# node, or with k3d, a server and two agents. Outside GitHub Actions, it keeps its files in a new
+# temporary directory and prints the variables to use it.
 set -euo pipefail
 
-flavor=${1:?usage: cluster.sh k3s|kind|k0s|minikube|rke2|kubeadm}
+flavor=${1:?usage: cluster.sh k3s|kind|k0s|minikube|rke2|kubeadm|k3d}
+if [ "${GITHUB_ACTIONS:-}" = true ]; then
+  kubeconfig=$HOME/.kube/$flavor.yaml
+else
+  case "$flavor" in
+    k3s | rke2 | kubeadm)
+      echo "cluster.sh: $flavor installs system packages and services, so it runs only in CI; kind, k0s, minikube, and k3d run in Docker" >&2
+      exit 2
+      ;;
+  esac
+  RUNNER_TEMP=$(mktemp -d)
+  kubeconfig=$RUNNER_TEMP/kubeconfig
+fi
 bin=$RUNNER_TEMP/bin
-kubeconfig=$HOME/.kube/$flavor.yaml
-mkdir -p "$bin" "$HOME/.kube"
+mkdir -p "$bin" "$(dirname "$kubeconfig")"
 export PATH="$bin:$PATH" KUBECONFIG=$kubeconfig
-echo "$bin" >> "$GITHUB_PATH"
-echo "KUBECONFIG=$kubeconfig" >> "$GITHUB_ENV"
+if [ "${GITHUB_ACTIONS:-}" = true ]; then
+  echo "$bin" >> "$GITHUB_PATH"
+  echo "KUBECONFIG=$kubeconfig" >> "$GITHUB_ENV"
+fi
 
 fetch() {
   curl -fsSL -o "$3" "$1"
@@ -78,6 +92,20 @@ case "$flavor" in
     helm install cilium "$RUNNER_TEMP/cilium.tgz" --namespace kube-system \
       --set ipam.mode=kubernetes --set operator.replicas=1 --set "policyCIDRMatchMode={nodes}" --wait --timeout 5m
     ;;
+  k3d)
+    fetch https://github.com/k3d-io/k3d/releases/download/v5.9.0/k3d-linux-amd64 \
+      06d8f25bc3a971c4eb29e0ff08429b180402db0f4dec838c9eac427e296800a0 "$bin/k3d"
+    chmod +x "$bin/k3d"
+    # Each node is a host to the chart. K3s's embedded registry lets each pull images from the others;
+    # REGISTRIES_YAML and REGISTRY_CA, when set, add a registry of its own, as a host joining would.
+    registry=()
+    if [ -n "${REGISTRIES_YAML:-}" ]; then
+      registry=(--registry-config "$REGISTRIES_YAML" --volume "$REGISTRY_CA:/etc/rancher/k3s/l8s-registry-ca.crt@all")
+    fi
+    k3d cluster create l8s --agents 2 --subnet 172.28.0.0/16 --wait --timeout 5m \
+      --image docker.io/rancher/k3s:v1.37.2-k3s1@sha256:21ea6e0fac4e3930c2ce8aa40ddd41a8b18cb3e9a0222c030dc005e7e88c4332 \
+      --k3s-arg "--disable=traefik@server:0" --k3s-arg "--embedded-registry@server:0" "${registry[@]}"
+    ;;
   *)
     echo "unknown flavor: $flavor" >&2
     exit 2
@@ -106,3 +134,8 @@ fi
 
 timeout 120 bash -c "until kubectl get storageclass -o jsonpath='{.items[?(@.metadata.annotations.storageclass\.kubernetes\.io/is-default-class==\"true\")].metadata.name}' | grep -q .; do sleep 2; done" ||
   { echo "no default storage class" >&2; kubectl get storageclass; exit 1; }
+
+if [ "${GITHUB_ACTIONS:-}" != true ]; then
+  echo "export KUBECONFIG=$kubeconfig"
+  echo "export PATH=\"$bin:\$PATH\""
+fi

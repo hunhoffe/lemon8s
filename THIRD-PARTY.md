@@ -4,10 +4,10 @@ Lemonnetes is under the [Apache License 2.0](LICENSE). Its gateway and its `l8s`
 
 ## What a release publishes
 
-- **The chart**, `lemonnetes-<version>.tgz`, also on ghcr.io: Lemonnetes's own templates. It runs Lemonade's image, which Lemonnetes doesn't publish, under Lemonade's licenses. With tools on, it also runs agentgateway's image, under Apache-2.0, and the official Python image for the code runner's sandboxes, under Python's and Debian's licenses; neither is published by Lemonnetes. agent-sandbox, which a cluster admin installs from its own release, is under Apache-2.0.
+- **The chart**, `lemonnetes-<version>.tgz`, also on ghcr.io: Lemonnetes's own templates, and [zot's chart](https://github.com/project-zot/helm-charts), under Apache-2.0, for the registry several hosts pull from. It runs Lemonade's image and zot's, which Lemonnetes doesn't publish, under their own licenses. With tools on, it also runs agentgateway's image, under Apache-2.0, and the official Python image for the code runner's sandboxes, under Python's and Debian's licenses; neither is published by Lemonnetes. agent-sandbox, which a cluster admin installs from its own release, is under Apache-2.0.
 - **The gateway's image**, `ghcr.io/lemonade-sdk/l8s-gateway`, for amd64 and arm64: on an empty base, only the gateway's and the code runner's statically linked binaries and the notices, at `/licenses/NOTICES.html`.
 - **The `l8s` CLI**, for Linux, macOS, and Windows, each on amd64 and arm64.
-- **`NOTICES.html`**, the same notices the image carries: the license texts of all the third-party code below.
+- **`NOTICES.html`**, the same notices the image carries: the license texts of all the third-party code below, and of zot's chart.
 - **`SHA256SUMS`**, each file's SHA-256.
 
 `docker build --target notices --output <directory> crates` writes the notices for any commit.

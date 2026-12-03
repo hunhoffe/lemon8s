@@ -1,0 +1,326 @@
+suite: the registry
+templates:
+  - registry.yaml
+  - download.yaml
+  - status.yaml
+release:
+  name: lemonade
+  namespace: lemonade
+capabilities:
+  majorVersion: "1"
+  minorVersion: "37"
+values:
+  - hosts-values.yaml
+tests:
+  - it: gives the download Job a push password, and zot only its hash
+    template: registry.yaml
+    asserts:
+      - equal:
+          path: data.username
+          value: bDhzLXB1c2g=
+        documentSelector:
+          path: metadata.name
+          value: l8s-registry-push
+      - matchRegex:
+          path: data.password
+          pattern: ^.{44}$
+        documentSelector:
+          path: metadata.name
+          value: l8s-registry-push
+      - notExists:
+          path: data.password
+        documentSelector:
+          path: metadata.name
+          value: l8s-registry-htpasswd
+      - exists:
+          path: data.htpasswd
+        documentSelector:
+          path: metadata.name
+          value: l8s-registry-htpasswd
+
+  - it: keeps the push password and its hash across upgrades
+    template: registry.yaml
+    kubernetesProvider:
+      scheme:
+        "v1/Secret":
+          gvr: {version: v1, resource: secrets}
+          namespaced: true
+      objects:
+        - kind: Secret
+          apiVersion: v1
+          metadata: {name: l8s-registry-push, namespace: lemonade}
+          data: {password: a2VwdA==}
+        - kind: Secret
+          apiVersion: v1
+          metadata: {name: l8s-registry-htpasswd, namespace: lemonade}
+          data: {htpasswd: bDhzLXB1c2c6aGFzaA==}
+    asserts:
+      - equal:
+          path: data.password
+          value: a2VwdA==
+        documentSelector:
+          path: metadata.name
+          value: l8s-registry-push
+      - equal:
+          path: data.htpasswd
+          value: bDhzLXB1c2c6aGFzaAo=
+        documentSelector:
+          path: metadata.name
+          value: l8s-registry-htpasswd
+
+  - it: admits the nodes' pulls and the download Job's pushes to zot, and lets zot reach nothing
+    template: registry.yaml
+    documentSelector:
+      path: kind
+      value: NetworkPolicy
+    asserts:
+      - equal:
+          path: spec.ingress
+          value:
+            - from:
+                - ipBlock: {cidr: 192.0.2.0/24}
+                - podSelector:
+                    matchLabels:
+                      app.kubernetes.io/name: l8s
+                      app.kubernetes.io/instance: lemonade
+                      app.kubernetes.io/component: download
+                - podSelector:
+                    matchLabels:
+                      app.kubernetes.io/name: l8s
+                      app.kubernetes.io/instance: lemonade
+                      app.kubernetes.io/component: registry-status
+              ports:
+                - {port: 5000, protocol: TCP}
+      - equal:
+          path: spec.policyTypes
+          value: [Ingress, Egress]
+      - notExists:
+          path: spec.egress
+
+  - it: lets the download Job reach zot
+    template: download.yaml
+    documentSelector:
+      path: kind
+      value: NetworkPolicy
+    asserts:
+      - contains:
+          path: spec.egress
+          content:
+            to:
+              - podSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: zot
+                    app.kubernetes.io/instance: lemonade
+            ports:
+              - {port: 5000, protocol: TCP}
+
+  - it: refuses zot without the addresses nodes pull from
+    template: registry.yaml
+    set:
+      registry.clients: []
+    asserts:
+      - failedTemplate:
+          errorPattern: "with zot, set registry.clients"
+
+  - it: refuses zot without hosts
+    template: registry.yaml
+    set:
+      hosts: []
+      engines: []
+      node: node-a
+      deviceGroups: [992]
+    asserts:
+      - failedTemplate:
+          errorPattern: "zot holds the images hosts mount"
+
+  - it: lists each repository's image and each host's build for the download Job to pack
+    template: download.yaml
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    asserts:
+      - equal:
+          path: data["images.txt"]
+          value: |
+            model l8s/models/ggml-org/gemma-3-4b-it-gguf:6176ede393d7d06d2a32cc165763981377c151f3e0ea1ddc957c404ee2118597 models--ggml-org--gemma-3-4b-it-GGUF image-0.sha256
+            model l8s/models/unsloth/qwen3-0.6b-gguf:dd0ee1365fb27a27ab9c1eb76655b355484309cf8acbaa40158f15e92715741a models--unsloth--Qwen3-0.6B-GGUF image-1.sha256
+            build l8s/builds/llamacpp/cpu:f5ea163387731cbed24b509a74d52d3bdd3e1859f0274c905f469655aff1b816 llamacpp/cpu
+            build l8s/builds/llamacpp/vulkan:f5ea163387731cbed24b509a74d52d3bdd3e1859f0274c905f469655aff1b816 llamacpp/vulkan
+      - equal:
+          path: data["image-0.sha256"]
+          value: |
+            aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  gemma-3-4b-it-Q4_K_M.gguf
+            bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  mmproj-model-f16.gguf
+
+  - it: downloads and packs first, then pushes with ORAS, which alone holds the push password
+    template: download.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].name
+          value: download
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].command[2]
+          pattern: 'tar --format=gnu --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner'
+      - notContains:
+          path: spec.template.spec.initContainers[0].volumeMounts
+          content:
+            name: registry-push
+            mountPath: /etc/l8s-registry-push
+            readOnly: true
+      - equal:
+          path: spec.template.spec.containers[0].name
+          value: push
+      - matchRegex:
+          path: spec.template.spec.containers[0].image
+          pattern: '^ghcr.io/oras-project/oras:v1.4.0@sha256:'
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'oras push --ca-file /etc/l8s-registry/ca.crt --username l8s-push --password-stdin'
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'org.opencontainers.image.created=1970-01-01T00:00:00Z'
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: registry-push
+            secret:
+              secretName: l8s-registry-push
+              items:
+                - {key: password, path: password}
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: registry-ca
+            secret:
+              secretName: l8s-registry-tls
+              items:
+                - {key: ca.crt, path: ca.crt}
+
+  - it: tags a build by the llama.cpp release settings name, as well as by Lemonade's image
+    template: download.yaml
+    set:
+      settings: {llamacpp: {vulkan_bin: b6500, cpu_bin: builtin}}
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    asserts:
+      - matchRegex:
+          path: data["images.txt"]
+          pattern: 'build l8s/builds/llamacpp/cpu:f5ea163387731cbed24b509a74d52d3bdd3e1859f0274c905f469655aff1b816 llamacpp/cpu\nbuild l8s/builds/llamacpp/vulkan:b6c18a3cc2eb3fa313e6df1568794f290f245802c396f801038a070ae536b000 llamacpp/vulkan\n'
+
+  - it: packs each pinned file from a snapshot that holds it as pinned, refs/main's first, at refs/main's
+    template: download.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].command[2]
+          pattern: 'for snapshot in "\$revision" \$\(ls "\$root/\$name/snapshots"\); do\n *\[ -f "\$root/\$name/snapshots/\$snapshot/\$file" \] &&\n *printf ''%s  %s\\n'' "\$sha256" "\$file" \| \(cd "\$root/\$name/snapshots/\$snapshot" && sha256sum --strict --status -c -\) &&'
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].command[2]
+          pattern: '--transform "s\|\^\$name/snapshots/\$source\|\$name/snapshots/\$revision\|"'
+
+  - it: records on each served Model whether the registry holds its images, after the download and builds
+    template: status.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - equal:
+          path: metadata.annotations["helm.sh/hook-weight"]
+          value: "6"
+      - equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: post-install,post-upgrade,post-rollback
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'isn''t there, so nothing records it"; continue; \}'
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: token
+            mountPath: /var/run/secrets/l8s
+            readOnly: true
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'status\?fieldManager=l8s-registry-status&force=true'
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'reason=InRegistry'
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'reason=NotInRegistry'
+
+  - it: lets the status Job only read and patch the served Models' status
+    template: status.yaml
+    documentSelector:
+      path: kind
+      value: Role
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [l8s.io]
+              resources: [models/status]
+              resourceNames: [lemonade-gemma-3-4b-eebda62e, lemonade-qwen3-0.6b-884e502f]
+              verbs: [get, patch]
+
+  - it: lets the status Job reach only DNS, zot, and the API server
+    template: status.yaml
+    documentSelector:
+      path: kind
+      value: NetworkPolicy
+    asserts:
+      - lengthEqual:
+          path: spec.egress
+          count: 3
+      - equal:
+          path: spec.egress[1].to
+          value:
+            - podSelector:
+                matchLabels:
+                  app.kubernetes.io/name: zot
+                  app.kubernetes.io/instance: lemonade
+      - equal:
+          path: spec.egress[2].to
+          value:
+            - ipBlock: {cidr: 192.0.2.1/32}
+
+  - it: lists each served Model's images for the status Job
+    template: download.yaml
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    asserts:
+      - equal:
+          path: data["available.txt"]
+          value: |
+            lemonade-qwen3-0.6b-884e502f l8s/models/unsloth/qwen3-0.6b-gguf:dd0ee1365fb27a27ab9c1eb76655b355484309cf8acbaa40158f15e92715741a
+            lemonade-gemma-3-4b-eebda62e l8s/models/ggml-org/gemma-3-4b-it-gguf:6176ede393d7d06d2a32cc165763981377c151f3e0ea1ddc957c404ee2118597
+
+  - it: makes no push Secret, and mounts yours, with registry.existingSecret
+    set:
+      registry.existingSecret: my-push
+    asserts:
+      - hasDocuments:
+          count: 1
+        template: registry.yaml
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: registry-push
+            secret:
+              secretName: my-push
+              items:
+                - {key: password, path: password}
+        template: download.yaml
+        documentSelector:
+          path: kind
+          value: Job
