@@ -618,6 +618,22 @@ On main, each label gets its own engines, and the prompt cache is shared only wi
 - **Limits:** one network plugin; others may apply policy before a pod's network is up, or later. One session.
 - **Grade:** one session.
 
+### Without Node.js, the docs fetcher kept none of a page's links on kubernetes.io or helm.sh; with Node.js, it kept them, for 165 MiB more in its image
+
+- **Device:** none involved; a host's CPU, fetching over the internet.
+- **Evidence:** mcp-server-fetch 2026.11.27 converted three pages to Markdown, once with readabilipy's Python extractor, as the docs fetcher runs, and once with Mozilla's Readability.js under Node.js. "Links" counts the Markdown links in its output, against the links in the page's `<main>` that aren't anchors on the same page.
+
+  | Page | Links in `<main>` | Python extractor: links, characters | Readability.js: links, characters |
+  | --- | --- | --- | --- |
+  | kubernetes.io, the NetworkPolicy API reference | 51 | 0, 69,251 | 35, 71,775 |
+  | helm.sh, Using Helm | 18 | 0, 19,156 | 23, 20,321 |
+  | docs.github.com, workflow syntax | 232 | 235, 237,191 | 235, 237,191 |
+
+  docs.github.com answered the server's request for Markdown with Markdown, so neither extractor ran on it. On helm.sh, Readability.js's output held more links than the page's `<main>`, 23 against 18. Node.js 26.14.0's binary is 152,852,192 bytes, and Readability.js's dependencies, jsdom 31.0.1 and @mozilla/readability 0.6.0 among 30 packages, 19,948,564 bytes; the docs fetcher's image without them unpacks to 112,183,808 bytes.
+- **Conditions:** Python 3.12 for the extraction, on 2026-12-02; the image as built for amd64.
+- **Limits:** three pages, one each; whether a model navigates worse without links isn't measured.
+- **Grade:** one session.
+
 ## 6. Does a workstation's owner notice?
 
 ### Under busy agents and an engine, 66.4% of the owner's frames ran more than 1 ms late, until the owner's session got a higher CPU weight
