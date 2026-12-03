@@ -155,6 +155,38 @@ tests:
           pattern: ^lemonade-qwen-q4-[0-9a-f]{8}$
         documentIndex: 3
 
+  - it: names default engines apart when one model's name is another's engine name
+    template: engines.yaml
+    set:
+      node: node-a
+      engines: null
+      models:
+        - name: qwen.q4
+          recipe: llamacpp
+          checkpoints:
+            main:
+              checkpoint: example/qwen-GGUF:Q4_0
+              files:
+                model.gguf: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        - name: qwen-q4-8651ef
+          recipe: llamacpp
+          checkpoints:
+            main:
+              checkpoint: example/qwen-GGUF:Q4_1
+              files:
+                model.gguf: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    asserts:
+      - hasDocuments:
+          count: 4
+      - matchRegex:
+          path: metadata.name
+          pattern: ^lemonade-qwen-q4-8651ef-[0-9a-f]{8}$
+        documentIndex: 2
+      - matchRegex:
+          path: metadata.name
+          pattern: ^lemonade-qwen-q4-8651ef-9da469-[0-9a-f]{8}$
+        documentIndex: 3
+
   - it: names default engines apart when their models' names are too long and share their first 40 characters
     template: engines.yaml
     set:

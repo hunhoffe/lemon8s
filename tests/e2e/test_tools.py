@@ -169,28 +169,35 @@ def test_a_label_header_the_client_sends_changes_nothing(gateway, keys):
 
 
 def test_a_sandbox_reaches_nothing_on_the_network(gateway, keys):
-    api_server = kubectl(
-        "get", "svc", "kubernetes", "-n", "default", "-o", "jsonpath={.spec.clusterIP}"
-    )
-    gateway_ip = kubectl("get", "svc", "lemonade", "-o", "jsonpath={.spec.clusterIP}")
-    targets = [("1.1.1.1", 443), (api_server, 443), (gateway_ip, 13308)]
+    def address(namespace: str, selector: str) -> str:
+        return kubectl(
+            "-n",
+            namespace,
+            "get",
+            "svc",
+            *selector.split(),
+            "-o",
+            "jsonpath={.items[0].spec.clusterIP}",
+        )
+
+    targets = [
+        ("1.1.1.1", 443),
+        (address("default", "--field-selector metadata.name=kubernetes"), 443),
+        (address("kube-system", "-l k8s-app=kube-dns"), 53),
+        (address("lemonade", "--field-selector metadata.name=lemonade"), 13308),
+    ]
     code = f"""
 import socket
 for host, port in {targets!r}:
     try:
-        socket.create_connection((host, port), timeout=3).close()
-        print("reached", host)
+        socket.create_connection((host, port), timeout=1).close()
+        print("reached", host, flush=True)
     except OSError:
-        print("blocked", host)
-try:
-    socket.getaddrinfo("kubernetes.default.svc.cluster.local", 443)
-    print("resolved")
-except OSError:
-    print("unresolved")
+        print("blocked", host, flush=True)
 """
     result = ran(Mcp(gateway, keys["finance"]).start().run("python", code))
     lines = result["stdout"].splitlines()
-    assert lines == [f"blocked {host}" for host, _ in targets] + ["unresolved"], result
+    assert lines == [f"blocked {host}" for host, _ in targets], result
 
 
 def test_each_call_runs_in_a_new_sandbox_deleted_after_it(gateway, keys):
@@ -288,6 +295,46 @@ def test_a_key_runs_at_most_two_tool_calls_at_once(gateway, keys):
         assert messages[0]["error"]["message"].startswith("too_many_tool_calls")
         for done in running:
             assert ran(done.result())["exitCode"] == 0
+
+
+def test_a_program_that_exits_before_reading_all_its_code_reports_its_exit(
+    gateway, keys
+):
+    code = "exit 4\n" + "#" * 200_000 + "\n"
+    result = ran(Mcp(gateway, keys["finance"]).start().run("shell", code))
+
+    assert (result["exitCode"], result["timedOut"]) == (4, False), result
+
+
+@pytest.mark.parametrize(
+    ("language", "code"),
+    [
+        ("shell", "echo started; sleep {seconds}"),
+        # Python buffers what it prints to a pipe unless told not to.
+        ("python", "import time\nprint('started')\ntime.sleep({seconds})"),
+    ],
+)
+def test_a_program_out_of_time_returns_what_it_wrote_until_then(
+    gateway, keys, language, code
+):
+    runs_for = int(
+        kubectl(
+            "get",
+            "deploy/lemonade-code-runner",
+            "-o",
+            'jsonpath={.spec.template.spec.containers[0].env[?(@.name=="L8S_RUN_SECONDS")].value}',
+        )
+    )
+    response = (
+        Mcp(gateway, keys["finance"])
+        .start()
+        .run(language, code.format(seconds=runs_for + 20))
+    )
+
+    result = response["result"]
+    assert result["isError"], result
+    assert result["structuredContent"]["timedOut"], result
+    assert result["structuredContent"]["stdout"] == "started\n", result
 
 
 def test_output_is_cut_to_its_first_64_kib_and_counted(gateway, keys):

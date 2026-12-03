@@ -20,11 +20,14 @@ pub const AGENTGATEWAY_PORT: u16 = 3000;
 enum Unserved {
     PerLabelNotBuilt,
     ApprovalNotBuilt,
+    Deleting,
 }
 
 fn served(tool: &Tool) -> Result<(), Unserved> {
     // An internet tool serves public sessions only, so its one instance is the per-label one.
-    if tool.spec.isolation == Isolation::PerLabel && !tool.spec.capabilities.internet {
+    if tool.metadata.deletion_timestamp.is_some() {
+        Err(Unserved::Deleting)
+    } else if tool.spec.isolation == Isolation::PerLabel && !tool.spec.capabilities.internet {
         Err(Unserved::PerLabelNotBuilt)
     } else if tool.spec.approval != Approval::Never {
         Err(Unserved::ApprovalNotBuilt)
@@ -50,6 +53,7 @@ impl Control {
                     "ApprovalNotBuilt",
                     "approval always and agent aren't enforced yet: use never",
                 ),
+                Unserved::Deleting => ("Deleting", "the Tool is being deleted"),
             };
             return [
                 (accepted, false, reason, message.to_owned()),
@@ -137,7 +141,7 @@ impl Control {
             .tools
             .state()
             .into_iter()
-            .filter(|t| served(t).is_ok() && t.metadata.deletion_timestamp.is_none())
+            .filter(|t| served(t).is_ok())
             .collect();
         tools.sort_by_key(|t| t.name_any());
         let namespace = &self.inner.namespace;
@@ -452,6 +456,28 @@ mod tests {
             world.control.tools_config()["binds"][0]["listeners"][0]["routes"],
             json!([])
         );
+    }
+
+    #[tokio::test]
+    async fn a_tool_being_deleted_is_refused_and_left_out_of_agentgateways_configuration() {
+        let mut world = world(&[&[]]);
+        let mut deleting = tool("runner", &[], false);
+        deleting.metadata.deletion_timestamp = Some(Time(Timestamp::now()));
+        deleting.metadata.finalizers = Some(vec!["example.com/hold".to_owned()]);
+        world
+            .tools
+            .apply_watcher_event(&watcher::Event::Apply(deleting.clone()));
+
+        assert_eq!(
+            denial(&world.control, 0, "runner"),
+            Some(Denial::UnknownTool)
+        );
+        assert_eq!(
+            world.control.tools_config()["binds"][0]["listeners"][0]["routes"],
+            json!([])
+        );
+        let [(_, accepted, reason, _), _] = world.control.tool_conditions(&deleting);
+        assert_eq!((accepted, reason), (false, "Deleting"));
     }
 
     #[tokio::test]

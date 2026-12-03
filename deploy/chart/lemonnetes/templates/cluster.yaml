@@ -172,8 +172,9 @@ spec:
             - name: HOME
               value: /tmp
           # A network plugin may apply NetworkPolicy to a new pod only after its network is up, so a
-          # sandbox is ready, and takes a program, once it reaches neither cluster DNS, a pod and never
-          # the node, which some plugins always admit, nor the internet.
+          # sandbox is ready, and takes a program, once it reaches neither cluster DNS's Service, which
+          # leads to pods, nor the internet. Not the API server, nor a node-local DNS cache, which may
+          # run on the node: some plugins always admit a pod's traffic to its node.
           readinessProbe:
             exec:
               command:
@@ -181,8 +182,7 @@ spec:
                 - -c
                 - |
                   import socket, sys
-                  dns = next(line.split()[1] for line in open("/etc/resolv.conf") if line.startswith("nameserver"))
-                  for target in [(dns, 53), ("1.1.1.1", 443)]:
+                  for target in [({{ include "l8s.clusterDNSAddress" . | quote }}, 53), ("1.1.1.1", 443)]:
                       try:
                           socket.create_connection(target, timeout=0.3).close()
                       except OSError:

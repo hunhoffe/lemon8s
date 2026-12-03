@@ -98,6 +98,27 @@ jobs:
           docker run --rm -v "$PWD:/repo:ro" -w /repo \
             ghcr.io/zizmorcore/zizmor:1.33.1@sha256:ecd3ffe6158de1322e05a044ed43749bee12b1dccb7e1a7859bc6ac4b2a1c516 --offline .
 
+  cli-windows:
+    name: CLI tests on ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2025, windows-11-arm]
+    defaults:
+      run:
+        working-directory: crates
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test the CLI natively, its paths, shells, and install plans included
+        run: |
+          rustup toolchain install
+          cargo test -p cli --locked
+
   helm3:
     name: Chart on Helm 3
     runs-on: ubuntu-24.04
@@ -328,18 +349,18 @@ jobs:
           script=$RUNNER_TEMP/try-it.sh
           awk '/^## /{on = $0 == "## Try it"} on && /^   ```$/{code = 0} on && code{print substr($0, 4)} on && /^   ```bash$/{code = 1}' README.md > "$script"
           clone='git clone https://github.com/lemonade-sdk/lemonnetes && cd lemonnetes'
-          install='helm install lemonade deploy/chart/lemonnetes '
+          install='./l8s install '
           if ! grep -qxF "$clone" "$script" || ! grep -qF "$install" "$script"; then
-            echo "::error::Try it no longer clones the repository and installs its chart as this job expects; update the job with it"
+            echo "::error::Try it no longer clones the repository and installs with l8s as this job expects; update the job with it"
             exit 1
           fi
-          grep -vxF "$clone" "$script" | sed "s#^$install#&--set devices=null --set backend=cpu #" > "$script.ci"
+          grep -vxF "$clone" "$script" | sed "s#^$install#&--cpu #" > "$script.ci"
           bash -euo pipefail "$script.ci" | tee "$RUNNER_TEMP/try-it.log"
           grep -q '"object": *"chat.completion"' "$RUNNER_TEMP/try-it.log"
 
       - name: Cluster state
         if: ${{ !success() }}
-        run: KUBECONFIG=~/.kube/k3s.yaml bash .github/scripts/cluster-state.sh k3s
+        run: KUBECONFIG=~/.config/l8s/kubeconfig bash .github/scripts/cluster-state.sh k3s
 
   windows-builds:
     name: Gateway image and CLI for Windows
@@ -439,7 +460,7 @@ jobs:
           tail -n 200 "$RUNNER_TEMP"/rd-logs/{k3s,background,wsl}.log || true
 
   readme-windows:
-    name: The playbook's Windows steps, in Rancher Desktop
+    name: The README's Windows steps, in Rancher Desktop
     needs: windows-builds
     runs-on: windows-2025
     timeout-minutes: 60
@@ -457,27 +478,34 @@ jobs:
           name: windows
           path: ${{ runner.temp }}/windows
 
-      - name: Run it on Windows's steps as written, with this checkout and windows-builds' image and CLI in place of the clone and the build
+      - name: Try it's Windows steps as written, in PowerShell, with this checkout and windows-builds' image and CLI in place of the clone and the build
         timeout-minutes: 40
         run: |
-          script=$RUNNER_TEMP/windows.sh
-          # Windows checks the playbook out with CRLF.
-          tr -d '\r' < docs/playbooks/lemonade-on-kubernetes.md |
-            awk '/^## /{on = $0 == "## Run it on Windows"} on && /^   ```$/{code = 0} on && code{print substr($0, 4)} on && /^   ```bash$/{code = 1}' > "$script"
+          script=$RUNNER_TEMP/try-it.ps1
+          # Windows checks the README out with CRLF.
+          tr -d '\r' < README.md |
+            awk '/^## /{on = $0 == "## Try it"} on && /^   ```$/{code = 0} on && code{print substr($0, 4)} on && /^   ```powershell$/{code = 1}' > "$script"
           replaced=(
-            'git clone https://github.com/lemonade-sdk/lemonnetes && cd lemonnetes'
+            'git clone https://github.com/lemonade-sdk/lemonnetes; cd lemonnetes'
             'nerdctl --namespace k8s.io build -t l8s-gateway:dev crates'
             'nerdctl build --target cli-windows --output type=local,dest=. crates'
           )
           for line in "${replaced[@]}"; do
             grep -qxF "$line" "$script" ||
-              { echo "::error::Run it on Windows no longer has '$line' for this job to replace; update the job with it"; exit 1; }
+              { echo "::error::Try it no longer has '$line' for this job to replace; update the job with it"; exit 1; }
           done
+          forward="first run \`.\\l8s.exe forward\` in a second PowerShell window"
+          grep -qF "$forward" README.md ||
+            { echo "::error::Try it no longer says '$forward', which this job does in the background; update the job with it"; exit 1; }
           nerdctl --namespace k8s.io load < "$RUNNER_TEMP/windows/gateway.tar"
           nerdctl --namespace k8s.io tag l8s-gateway:ci l8s-gateway:dev
           cp "$RUNNER_TEMP/windows/l8s.exe" .
-          grep -vxF "${replaced[@]/#/-e}" "$script" > "$script.ci"
-          bash -euo pipefail "$script.ci" | tee "$RUNNER_TEMP/windows.log"
+          ./l8s.exe forward >"$RUNNER_TEMP/forward.log" 2>&1 &
+          {
+            echo "\$ErrorActionPreference = 'Stop'; \$PSNativeCommandUseErrorActionPreference = \$true"
+            grep -vxF "${replaced[@]/#/-e}" "$script"
+          } > "$script.ci.ps1"
+          pwsh -NoProfile -File "$script.ci.ps1" | tee "$RUNNER_TEMP/windows.log"
           grep -q '"object": *"chat.completion"' "$RUNNER_TEMP/windows.log"
 
       - name: Cluster state
@@ -559,7 +587,7 @@ jobs:
   checks:
     name: Checks
     if: always()
-    needs: [lint, rust, helm3, comment-slop, release-version, e2e-cpu, readme, windows-builds, e2e-windows, readme-windows, e2e-flavors]
+    needs: [lint, rust, cli-windows, helm3, comment-slop, release-version, e2e-cpu, readme, windows-builds, e2e-windows, readme-windows, e2e-flavors]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

@@ -1,0 +1,518 @@
+//! A plan: the steps a command takes, printed in full by `--dry-run`, with the ones that need
+//! root first.
+
+use std::fmt::{self, Write as _};
+use std::fs;
+use std::io::ErrorKind;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use aws_lc_rs::digest::{SHA256, digest};
+use k8s_openapi::api::apps::v1::Deployment;
+use k8s_openapi::api::core::v1::{Namespace, Node};
+use kube::api::{ListParams, ObjectMeta, Patch, PatchParams};
+use kube::runtime::wait::await_condition;
+use kube::{Api, Client};
+
+use crate::config::{File, Settings};
+
+pub const FIELD_MANAGER: &str = "l8s";
+const NODE_TIMEOUT: Duration = Duration::from_mins(5);
+const ROLLOUT_TIMEOUT: Duration = Duration::from_mins(15);
+
+/// A command, run as you or, with `root`, through sudo. Root reads `stdin` from l8s and writes
+/// `stdout` to l8s, so it never opens a file in your directories.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Run {
+    pub root: bool,
+    pub argv: Vec<String>,
+    pub stdin: Option<PathBuf>,
+    /// The SHA-256 `stdin` must have: l8s reads it once, checks it, and passes on the bytes it
+    /// checked.
+    pub stdin_sha256: Option<&'static str>,
+    /// Replaced only once the command succeeds, by a file only you may read.
+    pub stdout: Option<PathBuf>,
+}
+
+impl Run {
+    pub fn new(argv: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self {
+            root: false,
+            argv: argv.into_iter().map(Into::into).collect(),
+            stdin: None,
+            stdin_sha256: None,
+            stdout: None,
+        }
+    }
+
+    pub fn root(argv: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self {
+            root: true,
+            ..Self::new(argv)
+        }
+    }
+
+    fn run(&self) -> Result<(), String> {
+        let (program, args) = match (self.root, self.argv.split_first()) {
+            (true, _) => ("sudo", self.argv.as_slice()),
+            (false, Some((program, args))) => (program.as_str(), args),
+            (false, None) => return Ok(()),
+        };
+        let mut command = Command::new(program);
+        command.args(args);
+        let mut checked = None;
+        if let Some(path) = &self.stdin {
+            if let Some(sha256) = self.stdin_sha256 {
+                let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+                let got = hex::encode(digest(&SHA256, &bytes));
+                if got != sha256 {
+                    return Err(format!(
+                        "{} has SHA-256 {got}, not the pinned {sha256}",
+                        path.display()
+                    ));
+                }
+                checked = Some(bytes);
+                command.stdin(Stdio::piped());
+            } else {
+                let file = fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+                command.stdin(Stdio::from(file));
+            }
+        }
+        let partial = match &self.stdout {
+            Some(path) => {
+                let (file, partial) = partial(path)?;
+                command.stdout(Stdio::from(file));
+                Some(partial)
+            }
+            None => None,
+        };
+        let ran = command
+            .spawn()
+            .map_err(|e| match e.kind() {
+                ErrorKind::NotFound => format!("{program} isn't installed, or isn't on PATH"),
+                _ => format!("{program}: {e}"),
+            })
+            .and_then(|mut child| {
+                if let (Some(bytes), Some(mut stdin)) = (&checked, child.stdin.take()) {
+                    stdin
+                        .write_all(bytes)
+                        .map_err(|e| format!("{program}: {e}"))?;
+                }
+                child.wait().map_err(|e| format!("{program}: {e}"))
+            });
+        match (ran, &self.stdout, partial) {
+            (Ok(status), Some(path), Some(partial)) if status.success() => {
+                fs::rename(&partial, path).map_err(|e| format!("{}: {e}", path.display()))
+            }
+            (Ok(status), _, None) if status.success() => Ok(()),
+            (ran, _, partial) => {
+                if let Some(partial) = partial {
+                    let _ = fs::remove_file(partial);
+                }
+                Err(match ran {
+                    Ok(status) => format!("{self} failed: {status}"),
+                    Err(e) => e,
+                })
+            }
+        }
+    }
+}
+
+/// A new file beside `path`, only you may read, to take its place once it's whole.
+fn partial(path: &Path) -> Result<(fs::File, PathBuf), String> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| format!("{} names no file", path.display()))?
+        .to_string_lossy();
+    let partial = dir.join(format!(".{name}.{}.partial", std::process::id()));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options
+        .open(&partial)
+        .map_err(|e| format!("{}: {e}", partial.display()))?;
+    Ok((file, partial))
+}
+
+impl fmt::Display for Run {
+    /// The command as an equivalent shell line.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut line = self
+            .argv
+            .iter()
+            .map(|a| quote(a))
+            .collect::<Vec<_>>()
+            .join(" ");
+        if self.root {
+            line = format!("sudo {line}");
+        }
+        if let Some(path) = &self.stdin {
+            write!(line, " < {}", quote(&path.display().to_string()))?;
+        }
+        match &self.stdout {
+            Some(path) => write!(
+                f,
+                "(umask 077; {line} > {})",
+                quote(&path.display().to_string())
+            ),
+            None => f.write_str(&line),
+        }
+    }
+}
+
+/// `text` as one shell word.
+pub fn quote(text: &str) -> String {
+    let plain = !text.is_empty()
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_./=:,+@%".contains(&b));
+    if plain {
+        text.to_owned()
+    } else {
+        format!("'{}'", text.replace('\'', r"'\''"))
+    }
+}
+
+/// A step through the Kubernetes API, as you.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Kube {
+    WaitNode,
+    /// Creates or updates the namespace, enforcing the restricted Pod Security Standard.
+    Namespace(String),
+    Rollout {
+        namespace: String,
+        deployment: String,
+    },
+}
+
+impl fmt::Display for Kube {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Kube::WaitNode => write!(
+                f,
+                "wait for a Node to be Ready, for at most {}",
+                minutes(NODE_TIMEOUT)
+            ),
+            Kube::Namespace(name) => write!(
+                f,
+                "apply Namespace {name}, labeled pod-security.kubernetes.io/enforce=restricted"
+            ),
+            Kube::Rollout {
+                namespace,
+                deployment,
+            } => write!(
+                f,
+                "wait for Deployment {namespace}/{deployment} to roll out, for at most {}",
+                minutes(ROLLOUT_TIMEOUT)
+            ),
+        }
+    }
+}
+
+fn minutes(duration: Duration) -> String {
+    format!("{} min", duration.as_secs() / 60)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    Run(Run),
+    Helm(Run),
+    Write { path: PathBuf, file: Box<File> },
+    Kube(Kube),
+}
+
+impl Step {
+    fn tag(&self) -> &'static str {
+        match self {
+            Step::Run(run) if run.root => "sudo",
+            Step::Run(_) => "you",
+            Step::Helm(_) => "helm",
+            Step::Write { .. } => "write",
+            Step::Kube(_) => "kube",
+        }
+    }
+}
+
+impl fmt::Display for Step {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Step::Run(run) | Step::Helm(run) => write!(f, "{run}"),
+            Step::Write { path, file } => write!(
+                f,
+                "{}: {}",
+                path.display(),
+                serde_json::to_string(file).map_err(|_| fmt::Error)?
+            ),
+            Step::Kube(kube) => write!(f, "{kube}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Plan(pub Vec<Step>);
+
+impl fmt::Display for Plan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "Steps that need root (each runs through sudo):")?;
+        let mut root = self
+            .0
+            .iter()
+            .filter(|s| matches!(s, Step::Run(run) if run.root))
+            .peekable();
+        if root.peek().is_none() {
+            writeln!(f, "  none")?;
+        }
+        for step in root {
+            writeln!(f, "  {step}")?;
+        }
+        writeln!(f, "\nPlan:")?;
+        for step in &self.0 {
+            if let Step::Run(run) | Step::Helm(run) = step
+                && let (Some(path), Some(sha256)) = (&run.stdin, run.stdin_sha256)
+            {
+                writeln!(
+                    f,
+                    "  [check] sha256 {} == {sha256}, then the next step reads the bytes checked",
+                    path.display()
+                )?;
+            }
+            writeln!(f, "  {:<8}{step}", format!("[{}]", step.tag()))?;
+        }
+        Ok(())
+    }
+}
+
+impl Plan {
+    /// Runs each step in turn, saying which on standard error, and stops at the first that fails.
+    pub async fn run(&self, settings: &Settings) -> Result<(), String> {
+        let mut client: Option<Client> = None;
+        for step in &self.0 {
+            eprintln!("l8s: [{}] {step}", step.tag());
+            match step {
+                Step::Run(run) | Step::Helm(run) => run.run()?,
+                Step::Write { path, file } => file.write(path)?,
+                Step::Kube(kube) => {
+                    if client.is_none() {
+                        client = Some(settings.client(false).await?);
+                    }
+                    kube.run(client.clone().ok_or("no client")?).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Kube {
+    async fn run(&self, client: Client) -> Result<(), String> {
+        match self {
+            Kube::WaitNode => {
+                let nodes: Api<Node> = Api::all(client);
+                let ready = async {
+                    loop {
+                        if let Ok(listed) = nodes.list(&ListParams::default()).await
+                            && listed.items.iter().any(is_ready)
+                        {
+                            return;
+                        }
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                    }
+                };
+                tokio::time::timeout(NODE_TIMEOUT, ready)
+                    .await
+                    .map_err(|_| format!("no Node was Ready after {}", minutes(NODE_TIMEOUT)))
+            }
+            Kube::Namespace(name) => {
+                let namespace = Namespace {
+                    metadata: ObjectMeta {
+                        name: Some(name.clone()),
+                        labels: Some(
+                            [(
+                                "pod-security.kubernetes.io/enforce".to_owned(),
+                                "restricted".to_owned(),
+                            )]
+                            .into(),
+                        ),
+                        ..ObjectMeta::default()
+                    },
+                    ..Namespace::default()
+                };
+                Api::<Namespace>::all(client)
+                    .patch(
+                        name,
+                        &PatchParams::apply(FIELD_MANAGER),
+                        &Patch::Apply(&namespace),
+                    )
+                    .await
+                    .map(drop)
+                    .map_err(|e| format!("applying Namespace {name}: {e}"))
+            }
+            Kube::Rollout {
+                namespace,
+                deployment,
+            } => {
+                let api: Api<Deployment> = Api::namespaced(client, namespace);
+                let done = await_condition(api, deployment, |d: Option<&Deployment>| {
+                    d.is_some_and(is_rolled_out)
+                });
+                match tokio::time::timeout(ROLLOUT_TIMEOUT, done).await {
+                    Ok(Ok(_)) => Ok(()),
+                    Ok(Err(e)) => Err(format!("watching Deployment {deployment}: {e}")),
+                    Err(_) => Err(format!(
+                        "Deployment {deployment} didn't roll out in {}; l8s status says why",
+                        minutes(ROLLOUT_TIMEOUT)
+                    )),
+                }
+            }
+        }
+    }
+}
+
+/// Whether every replica `deployment` asks for runs its newest template and is ready, as
+/// `kubectl rollout status` waits for; a Deployment scaled up after it last progressed counts
+/// only once the new replicas are ready.
+pub fn is_rolled_out(deployment: &Deployment) -> bool {
+    let want = deployment.spec.replicas.unwrap_or(1);
+    deployment.status.as_ref().is_some_and(|s| {
+        s.observed_generation >= deployment.metadata.generation
+            && s.updated_replicas.unwrap_or(0) >= want
+            && s.available_replicas.unwrap_or(0) >= want
+            && s.replicas.unwrap_or(0) <= want
+    })
+}
+
+pub fn is_ready(node: &Node) -> bool {
+    node.status
+        .as_ref()
+        .and_then(|s| s.conditions.as_ref())
+        .is_some_and(|c| c.iter().any(|c| c.type_ == "Ready" && c.status == "True"))
+}
+
+/// Compares `plan` with `tests/golden/<name>.txt`, with `/` as the separator on every OS; with
+/// `L8S_BLESS` set, writes it instead.
+#[cfg(test)]
+pub fn golden(name: &str, plan: &Plan) {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/golden")
+        .join(format!("{name}.txt"));
+    let text = plan.to_string().replace('\\', "/");
+    if std::env::var_os("L8S_BLESS").is_some() {
+        fs::write(&path, &text).unwrap();
+    }
+    let want = fs::read_to_string(&path).unwrap().replace('\r', "");
+    assert_eq!(text, want, "{name}: run with L8S_BLESS=1 to write it again");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_word_is_quoted_unless_the_shell_reads_it_as_it_is() {
+        assert_eq!(quote("--set"), "--set");
+        assert_eq!(quote("devices.amd.com/gpu=1"), "devices.amd.com/gpu=1");
+        assert_eq!(quote("models={a,b}"), "'models={a,b}'");
+        assert_eq!(quote(r"C:\l8s"), r"'C:\l8s'");
+        assert_eq!(quote("it's"), r"'it'\''s'");
+        assert_eq!(quote("a b"), "'a b'");
+        assert_eq!(quote("$HOME"), "'$HOME'");
+        assert_eq!(quote(""), "''");
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("l8s-plan-{name}-{}", std::process::id()));
+        if dir.exists() {
+            fs::remove_dir_all(&dir).unwrap();
+        }
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_checked_input_is_read_once_and_passed_on_as_checked() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = scratch("checked");
+        let script = dir.join("install.sh");
+        fs::write(&script, "echo k3s\n").unwrap();
+        let out = dir.join("out");
+        fs::write(&out, "old").unwrap();
+        fs::set_permissions(&out, fs::Permissions::from_mode(0o644)).unwrap();
+        let mut cat = Run::new(["cat"]);
+        cat.stdin = Some(script.clone());
+        cat.stdout = Some(out.clone());
+        cat.stdin_sha256 = Some("0000000000000000000000000000000000000000000000000000000000000000");
+        assert!(cat.run().unwrap_err().contains("not the pinned"));
+        assert_eq!(fs::read_to_string(&out).unwrap(), "old");
+        cat.stdin_sha256 = Some("a573c7e7cc74098d02593499cb6aa84f226f9382000f3a4fa5aa56b01f2bba97");
+        cat.run().unwrap();
+        assert_eq!(fs::read_to_string(&out).unwrap(), "echo k3s\n");
+        assert_eq!(
+            fs::metadata(&out).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_command_leaves_its_output_file_as_it_was() {
+        let dir = scratch("failed");
+        let out = dir.join("kubeconfig");
+        fs::write(&out, "before").unwrap();
+        let mut fails = Run::new(["false"]);
+        fails.stdout = Some(out.clone());
+        assert!(fails.run().is_err());
+        assert_eq!(fs::read_to_string(&out).unwrap(), "before");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_rollout_waits_for_replicas_scaled_up_after_it_last_progressed() {
+        let deployment = |status: serde_json::Value| -> Deployment {
+            serde_json::from_value(serde_json::json!({
+                "metadata": {"name": "lemonade", "generation": 3},
+                "spec": {"replicas": 1, "selector": {}, "template": {}},
+                "status": status
+            }))
+            .unwrap()
+        };
+        let scaled_up = deployment(serde_json::json!({
+            "observedGeneration": 3, "replicas": 1, "updatedReplicas": 1, "unavailableReplicas": 1,
+            "conditions": [{"type": "Progressing", "status": "True", "reason": "NewReplicaSetAvailable"}]
+        }));
+        assert!(!is_rolled_out(&scaled_up));
+        let ready = deployment(serde_json::json!({
+            "observedGeneration": 3, "replicas": 1, "updatedReplicas": 1, "readyReplicas": 1,
+            "availableReplicas": 1
+        }));
+        assert!(is_rolled_out(&ready));
+        let old = deployment(serde_json::json!({
+            "observedGeneration": 2, "replicas": 1, "updatedReplicas": 1, "availableReplicas": 1
+        }));
+        assert!(!is_rolled_out(&old));
+    }
+
+    #[test]
+    fn root_steps_come_first_then_every_step_in_order() {
+        let mut copy = Run::root(["cat", "/etc/rancher/k3s/k3s.yaml"]);
+        copy.stdout = Some(PathBuf::from("/home/user/.config/l8s/kubeconfig"));
+        let plan = Plan(vec![
+            Step::Run(Run::new(["curl", "-o", "x"])),
+            Step::Run(copy),
+            Step::Kube(Kube::WaitNode),
+        ]);
+        assert_eq!(
+            plan.to_string(),
+            "Steps that need root (each runs through sudo):\n  (umask 077; sudo cat /etc/rancher/k3s/k3s.yaml > /home/user/.config/l8s/kubeconfig)\n\nPlan:\n  [you]   curl -o x\n  [sudo]  (umask 077; sudo cat /etc/rancher/k3s/k3s.yaml > /home/user/.config/l8s/kubeconfig)\n  [kube]  wait for a Node to be Ready, for at most 5 min\n"
+        );
+        assert!(Plan::default().to_string().contains("  none\n"));
+    }
+}

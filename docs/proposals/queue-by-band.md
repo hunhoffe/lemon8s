@@ -49,7 +49,7 @@ Nothing upstream waits for a slot among exactly a subset of trusted engines. tok
 - `band` on the Session: `interactive` by default, or `agent`, immutable like the rest of its spec.
 - `parallelism` on the ModelDeployment: 4 by default, passed to the engine's `--parallel`.
 - A cap per person on requests in flight, with a chart default, refused as `user_busy`.
-- `l8s session create --band agent`.
+- `l8s key create --band agent`.
 
 ## Tests
 

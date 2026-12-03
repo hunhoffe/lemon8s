@@ -1,0 +1,519 @@
+//! `l8s install`: K3s, AMD's GPU device plugin, and the chart on Linux; Rancher Desktop and the
+//! chart on Windows.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde_json::json;
+
+use crate::config::{File, OPERATORS, Settings};
+use crate::plan::{Kube, Plan, Run, Step};
+
+pub const K3S_VERSION: &str = "v1.37.2+k3s1";
+/// K3s's install script at `K3S_VERSION`'s tag.
+pub const K3S_INSTALL_SH_SHA256: &str =
+    "ed01f89fd977bf20ac1516bbebf8370bf3ddbaa55dac8aba610956a4c78cc00b";
+pub const K3S_IMAGES: &str = "/var/lib/rancher/k3s/agent/images";
+pub const K3S_KUBECONFIG: &str = "/etc/rancher/k3s/k3s.yaml";
+/// The Kubernetes Rancher Desktop runs, as CI tests it.
+pub const RANCHER_DESKTOP_KUBERNETES: &str = "1.37.1";
+pub const RANCHER_DESKTOP_CONTEXT: &str = "rancher-desktop";
+const DEVICE_PLUGIN_REPO: &str = "https://rocm.github.io/k8s-device-plugin";
+const DEVICE_PLUGIN_VERSION: &str = "0.22.0";
+const DEVICE_PLUGIN_IMAGE_TAG: &str =
+    "1.31.0.9@sha256:26212c665aab415019cfca7a7f1a5c495a306c1e1e03c88f67dfcfda8e81b6e5";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Os {
+    Linux,
+    Windows,
+    Other,
+}
+
+impl Os {
+    pub const fn this() -> Self {
+        if cfg!(target_os = "linux") {
+            Os::Linux
+        } else if cfg!(windows) {
+            Os::Windows
+        } else {
+            Os::Other
+        }
+    }
+}
+
+/// What the plan depends on about this host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Host {
+    pub os: Os,
+    /// Who keys are issued as, in `l8s:operators`.
+    pub login: String,
+    /// The group that may open the GPU's device files.
+    pub render_gid: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    pub models: Vec<String>,
+    pub cpu: bool,
+    pub no_k3s: bool,
+    pub gateway_image: Option<String>,
+    pub image_archive: Option<PathBuf>,
+    /// The groups that may open the GPU's device files on the cluster's node.
+    pub device_groups: Vec<u32>,
+}
+
+impl Host {
+    /// This host, checked for what the install needs.
+    pub fn this(options: &Options) -> Result<Self, String> {
+        let os = Os::this();
+        let variable = if os == Os::Windows {
+            "USERNAME"
+        } else {
+            "USER"
+        };
+        let login = std::env::var(variable)
+            .map_err(|_| format!("can't tell who you are: set {variable}"))?;
+        let local_gpu =
+            os == Os::Linux && !options.cpu && !options.no_k3s && options.device_groups.is_empty();
+        if os == Os::Linux && !options.no_k3s {
+            let scope =
+                fs::read_to_string("/proc/sys/kernel/yama/ptrace_scope").unwrap_or_default();
+            if scope.trim() == "0" {
+                return Err("kernel.yama.ptrace_scope is 0, so an engine could read another engine's memory, and Lemonade's pod won't start: set it to 1 with sudo sysctl kernel.yama.ptrace_scope=1, and in /etc/sysctl.d to keep it".to_owned());
+            }
+        }
+        let render_gid = if local_gpu { Some(render_gid()?) } else { None };
+        Ok(Self {
+            os,
+            login,
+            render_gid,
+        })
+    }
+}
+
+fn render_gid() -> Result<u32, String> {
+    let output = Command::new("getent")
+        .args(["group", "render"])
+        .output()
+        .map_err(|e| format!("getent: {e}"))?;
+    String::from_utf8_lossy(&output.stdout)
+        .split(':')
+        .nth(2)
+        .and_then(|gid| gid.trim().parse().ok())
+        .ok_or_else(|| {
+            "this host has no render group to open the GPU with; pass --cpu to run on the CPU"
+                .to_owned()
+        })
+}
+
+/// The install's steps, and the settings they install for, which reach the cluster through
+/// the kubeconfig the steps leave; `settings` gives the namespace, release, chart, and cluster.
+pub fn plan(
+    host: &Host,
+    options: &Options,
+    settings: &Settings,
+) -> Result<(Plan, Settings), String> {
+    let mut chart = settings.chart.clone().ok_or(
+        "name the chart with --chart: deploy/chart/lemonnetes in a clone of the repository, or a released one",
+    )?;
+    if is_local(&chart) {
+        chart = std::path::absolute(&chart)
+            .map_err(|e| format!("{chart}: {e}"))?
+            .display()
+            .to_string();
+    }
+    let k3s = !options.no_k3s && host.os == Os::Linux;
+    let rancher_desktop = !options.no_k3s && host.os == Os::Windows;
+    if host.os == Os::Other && !options.no_k3s {
+        return Err("l8s installs K3s on Linux and Rancher Desktop on Windows; here, pass --no-k3s to install on the cluster your kubeconfig reaches".to_owned());
+    }
+    if options.image_archive.is_some() && !k3s {
+        return Err("--image-archive loads an image into the K3s l8s installs on Linux; load it into your cluster yourself, as the playbook shows".to_owned());
+    }
+    let cpu = options.cpu || rancher_desktop;
+    let mut steps = Vec::new();
+    let kubeconfig = settings
+        .kubeconfig
+        .as_ref()
+        .map(std::path::absolute)
+        .transpose()
+        .map_err(|e| format!("the kubeconfig's path: {e}"))?;
+    let mut file = File {
+        kubeconfig,
+        context: settings.context.clone(),
+        namespace: Some(settings.namespace.clone()),
+        release: Some(settings.release.clone()),
+        chart: Some(chart.clone()),
+        chart_version: settings.chart_version.clone(),
+        as_user: Some(host.login.clone()),
+        as_groups: vec![OPERATORS.to_owned()],
+        ..settings.file.clone()
+    };
+    if k3s {
+        steps.extend(k3s_steps(
+            settings,
+            options.image_archive.as_deref(),
+            &["INSTALL_K3S_EXEC=--disable=traefik"],
+        ));
+        let kubeconfig = settings.dirs.config.join("kubeconfig");
+        let mut copy = Run::root(["cat", K3S_KUBECONFIG]);
+        copy.stdout = Some(kubeconfig.clone());
+        steps.push(Step::Run(copy));
+        file.kubeconfig = Some(kubeconfig);
+        file.context = None;
+    }
+    if rancher_desktop {
+        steps.push(Step::Run(Run::new([
+            "rdctl".to_owned(),
+            "start".to_owned(),
+            "--no-modal-dialogs".to_owned(),
+            "--kubernetes.enabled".to_owned(),
+            format!("--kubernetes.version={RANCHER_DESKTOP_KUBERNETES}"),
+            "--container-engine.name=containerd".to_owned(),
+            "--wait".to_owned(),
+        ])));
+        file.context = Some(RANCHER_DESKTOP_CONTEXT.to_owned());
+    }
+    steps.push(Step::Write {
+        path: settings.dirs.file(),
+        file: Box::new(file.clone()),
+    });
+    let installed = Settings {
+        kubeconfig: file.kubeconfig.clone(),
+        context: file.context.clone(),
+        chart: Some(chart.clone()),
+        file: file.clone(),
+        ..settings.clone()
+    };
+    steps.extend(chart_steps(
+        &installed,
+        chart,
+        options,
+        (!cpu).then(|| {
+            if options.device_groups.is_empty() {
+                host.render_gid.filter(|_| k3s).into_iter().collect()
+            } else {
+                options.device_groups.clone()
+            }
+        }),
+    ));
+    Ok((Plan(steps), installed))
+}
+
+/// With `device_groups`, the device plugin and Lemonade on the GPU, else on the CPU, and the
+/// chart, on the cluster `installed` reaches; empty groups keep the release's own.
+fn chart_steps(
+    installed: &Settings,
+    chart: String,
+    options: &Options,
+    device_groups: Option<Vec<u32>>,
+) -> Vec<Step> {
+    let mut steps = Vec::new();
+    steps.push(Step::Kube(Kube::WaitNode));
+    if device_groups.is_some() {
+        steps.push(Step::Helm(helm(
+            installed,
+            [
+                "upgrade",
+                "--install",
+                "amd-gpu",
+                "amd-gpu",
+                "--repo",
+                DEVICE_PLUGIN_REPO,
+                "--version",
+                DEVICE_PLUGIN_VERSION,
+                "--set",
+                &format!("dp.image.tag={DEVICE_PLUGIN_IMAGE_TAG}"),
+            ],
+            "kube-system",
+        )));
+    }
+    steps.push(Step::Kube(Kube::Namespace(installed.namespace.clone())));
+    let mut chart_args = vec![
+        "upgrade".to_owned(),
+        "--install".to_owned(),
+        installed.release.clone(),
+        chart,
+    ];
+    if let Some(version) = &installed.chart_version {
+        chart_args.extend(["--version".to_owned(), version.clone()]);
+    }
+    chart_args.extend(
+        ["--reset-then-reuse-values", "--timeout", "30m"]
+            .into_iter()
+            .map(str::to_owned),
+    );
+    let mut set = |key: &str, value: serde_json::Value| {
+        chart_args.extend(["--set-json".to_owned(), format!("{key}={value}")]);
+    };
+    if !options.models.is_empty() {
+        set("models", json!(options.models));
+    }
+    if let Some(image) = &options.gateway_image {
+        set("gateway.image", json!(image));
+    }
+    if let Some(groups) = device_groups {
+        set("devices", json!({"amd.com/gpu": 1}));
+        if !groups.is_empty() {
+            set("deviceGroups", json!(groups));
+        }
+        set("backend", json!("auto"));
+    } else {
+        set("devices", json!({"amd.com/gpu": 0}));
+        set("backend", json!("cpu"));
+    }
+    steps.push(Step::Helm(helm(
+        installed,
+        chart_args,
+        &installed.namespace,
+    )));
+    for deployment in [
+        installed.release.clone(),
+        format!("{}-gateway", installed.release),
+    ] {
+        steps.push(Step::Kube(Kube::Rollout {
+            namespace: installed.namespace.clone(),
+            deployment,
+        }));
+    }
+    steps
+}
+
+/// K3s's install script, downloaded, then checked and passed to root with `variables`, such as
+/// `INSTALL_K3S_EXEC`; with `archive`, an image for K3s to import as it starts.
+pub fn k3s_steps(settings: &Settings, archive: Option<&Path>, variables: &[&str]) -> Vec<Step> {
+    let script = settings.dirs.cache.join("k3s-install.sh");
+    let mut steps = vec![Step::Run(Run::new([
+        "curl".to_owned(),
+        "-fsSL".to_owned(),
+        "--create-dirs".to_owned(),
+        "-o".to_owned(),
+        script.display().to_string(),
+        format!("https://raw.githubusercontent.com/k3s-io/k3s/{K3S_VERSION}/install.sh"),
+    ]))];
+    if let Some(archive) = archive {
+        let mut import = Run::root([
+            "install",
+            "-D",
+            "-m",
+            "0600",
+            "/dev/stdin",
+            &format!("{K3S_IMAGES}/l8s-gateway.tar"),
+        ]);
+        import.stdin = Some(archive.to_owned());
+        steps.push(Step::Run(import));
+    }
+    let mut run = Run::root(
+        [
+            "env".to_owned(),
+            format!("INSTALL_K3S_VERSION={K3S_VERSION}"),
+        ]
+        .into_iter()
+        .chain(variables.iter().map(|v| (*v).to_owned()))
+        .chain(["sh", "-s", "-"].map(str::to_owned)),
+    );
+    run.stdin = Some(script);
+    run.stdin_sha256 = Some(K3S_INSTALL_SH_SHA256);
+    steps.push(Step::Run(run));
+    steps
+}
+
+/// Helm with `args`, on the cluster `settings` names, in `namespace`.
+pub fn helm(
+    settings: &Settings,
+    args: impl IntoIterator<Item = impl Into<String>>,
+    namespace: &str,
+) -> Run {
+    let in_namespace = Settings {
+        namespace: namespace.to_owned(),
+        ..settings.clone()
+    };
+    Run::new(
+        std::iter::once(settings.helm.display().to_string())
+            .chain(args.into_iter().map(Into::into))
+            .chain(in_namespace.helm_flags()),
+    )
+}
+
+/// Whether `chart` is a chart directory, as in a clone of the repository.
+pub fn is_local(chart: &str) -> bool {
+    Path::new(chart).join("Chart.yaml").is_file()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Dirs, Flags};
+    use crate::plan::golden;
+
+    fn settings(flags: Flags, config: &str, cache: &str) -> Settings {
+        Settings::resolve(
+            flags,
+            File::default(),
+            Dirs {
+                config: PathBuf::from(config),
+                cache: PathBuf::from(cache),
+            },
+        )
+    }
+
+    fn linux() -> Host {
+        Host {
+            os: Os::Linux,
+            login: "ana".to_owned(),
+            render_gid: Some(992),
+        }
+    }
+
+    fn local_chart() -> Flags {
+        Flags {
+            chart: Some("deploy/chart/lemonnetes".to_owned()),
+            ..Flags::default()
+        }
+    }
+
+    fn linux_settings(flags: Flags) -> Settings {
+        settings(flags, "/home/ana/.config/l8s", "/home/ana/.cache/l8s")
+    }
+
+    // Only Linux builds a Linux plan; elsewhere its paths take that OS's separators.
+    #[cfg(unix)]
+    #[test]
+    fn linux_installs_k3s_the_device_plugin_and_the_chart() {
+        let options = Options {
+            models: vec!["Qwen3-4B-Instruct-2507".to_owned()],
+            gateway_image: Some("l8s-gateway:dev".to_owned()),
+            image_archive: Some(PathBuf::from("gateway.tar")),
+            ..Options::default()
+        };
+        golden(
+            "install-linux",
+            &plan(&linux(), &options, &linux_settings(local_chart()))
+                .unwrap()
+                .0,
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cpu_skips_the_device_plugin_and_runs_lemonade_on_the_cpu() {
+        let options = Options {
+            models: vec!["Qwen3-0.6B".to_owned(), "Qwen3-4B-Instruct-2507".to_owned()],
+            cpu: true,
+            ..Options::default()
+        };
+        let host = Host {
+            render_gid: None,
+            ..linux()
+        };
+        let released = Flags {
+            chart: Some("oci://ghcr.io/lemonade-sdk/charts/lemonnetes".to_owned()),
+            chart_version: Some("0.1.0-alpha".to_owned()),
+            ..Flags::default()
+        };
+        golden(
+            "install-linux-cpu",
+            &plan(&host, &options, &linux_settings(released)).unwrap().0,
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn no_k3s_installs_on_the_cluster_the_kubeconfig_reaches() {
+        let options = Options {
+            no_k3s: true,
+            ..Options::default()
+        };
+        let flags = Flags {
+            kubeconfig: Some(PathBuf::from("/home/ana/kind.yaml")),
+            namespace: Some("ai".to_owned()),
+            ..local_chart()
+        };
+        golden(
+            "install-no-k3s",
+            &plan(&linux(), &options, &linux_settings(flags)).unwrap().0,
+        );
+    }
+
+    #[test]
+    fn windows_starts_rancher_desktop_and_runs_on_the_cpu() {
+        let host = Host {
+            os: Os::Windows,
+            login: "ana".to_owned(),
+            render_gid: None,
+        };
+        let options = Options {
+            models: vec!["Qwen3-4B-Instruct-2507".to_owned()],
+            gateway_image: Some("l8s-gateway:dev".to_owned()),
+            ..Options::default()
+        };
+        let settings = settings(
+            local_chart(),
+            "C:/Users/ana/AppData/Roaming/l8s",
+            "C:/Users/ana/AppData/Local/l8s",
+        );
+        golden(
+            "install-windows",
+            &plan(&host, &options, &settings).unwrap().0,
+        );
+    }
+
+    #[test]
+    fn the_steps_after_k3s_reach_the_cluster_through_its_kubeconfig() {
+        let elsewhere = Flags {
+            kubeconfig: Some(PathBuf::from("/home/ana/kind.yaml")),
+            context: Some("kind-other".to_owned()),
+            ..local_chart()
+        };
+        let (_, installed) =
+            plan(&linux(), &Options::default(), &linux_settings(elsewhere)).unwrap();
+        assert_eq!(
+            installed.kubeconfig,
+            Some(Path::new("/home/ana/.config/l8s").join("kubeconfig"))
+        );
+        assert_eq!(installed.context, None);
+    }
+
+    #[test]
+    fn a_remote_cluster_gets_the_groups_given_and_the_kubeconfig_s_full_path() {
+        let options = Options {
+            no_k3s: true,
+            device_groups: vec![44],
+            ..Options::default()
+        };
+        let relative = Flags {
+            kubeconfig: Some(PathBuf::from("kind.yaml")),
+            ..local_chart()
+        };
+        let (plan, installed) = plan(&linux(), &options, &linux_settings(relative)).unwrap();
+        assert!(plan.to_string().contains("--set-json 'deviceGroups=[44]'"));
+        assert!(!plan.to_string().contains("992"));
+        let recorded = installed.file.kubeconfig.unwrap();
+        assert!(recorded.is_absolute() && recorded.ends_with("kind.yaml"));
+    }
+
+    #[test]
+    fn what_doesnt_apply_is_refused() {
+        let archive = Options {
+            image_archive: Some(PathBuf::from("gateway.tar")),
+            no_k3s: true,
+            ..Options::default()
+        };
+        assert!(plan(&linux(), &archive, &linux_settings(local_chart())).is_err());
+        let mac = Host {
+            os: Os::Other,
+            ..linux()
+        };
+        assert!(plan(&mac, &Options::default(), &linux_settings(local_chart())).is_err());
+        assert!(
+            plan(
+                &linux(),
+                &Options::default(),
+                &linux_settings(Flags::default())
+            )
+            .is_err()
+        );
+    }
+}

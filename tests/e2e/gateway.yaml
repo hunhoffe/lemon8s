@@ -76,5 +76,7 @@ tools:
   enabled: true
   codeRunner:
     approvedFor: [finance]
+    # Short, so a test runs out of it.
+    runSeconds: 10
   docsFetch:
     hosts: [kubernetes.io, kubernetes.default.svc.cluster.local]

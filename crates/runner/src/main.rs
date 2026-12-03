@@ -142,16 +142,16 @@ impl ServerHandler for Runner {
                 let text = |o: &sandbox::Output| String::from_utf8_lossy(&o.kept).into_owned();
                 let result = json!({
                     "exitCode": ran.exit_code,
-                    "timedOut": ran.exit_code.is_none(),
+                    "timedOut": ran.timed_out,
                     "stdout": text(&ran.stdout),
                     "stderr": text(&ran.stderr),
                     "stdoutBytes": ran.stdout.total,
                     "stderrBytes": ran.stderr.total,
                 });
-                if ran.exit_code.is_some() {
-                    CallToolResult::structured(result)
-                } else {
+                if ran.timed_out {
                     CallToolResult::structured_error(result)
+                } else {
+                    CallToolResult::structured(result)
                 }
             }
             Err(sandbox::Failed(why)) => {
