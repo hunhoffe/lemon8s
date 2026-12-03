@@ -157,6 +157,12 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             item.add_marker(pytest.mark.timeout(600, method="thread"))
 
 
+def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    # A timeout ends the run before pytest's summary, so each failure also prints when it happens.
+    if report.failed:
+        print(f"\n{report.nodeid}\n{report.longreprtext}", flush=True)
+
+
 @pytest.fixture(scope="session")
 def backend(pytestconfig: pytest.Config) -> str:
     chosen = pytestconfig.getoption("--backend")
