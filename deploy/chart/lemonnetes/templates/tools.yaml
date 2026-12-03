@@ -185,6 +185,8 @@ spec:
               value: {{ .Values.tools.codeRunner.runSeconds | quote }}
             - name: L8S_RUNS
               value: {{ .Values.tools.codeRunner.parallel | quote }}
+            - name: L8S_CLUSTER_DNS
+              value: {{ include "l8s.clusterDNSAddress" . | quote }}
           ports:
             - name: mcp
               containerPort: 8080
@@ -215,7 +217,7 @@ spec:
       targetPort: mcp
 ---
 # Only agentgateway reaches the code runner, and it reaches only the API server, which claims, runs, and
-# deletes its sandboxes.
+# deletes its sandboxes, and cluster DNS, which it checks answers before each call.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -237,6 +239,7 @@ spec:
       ports:
         - port: mcp
   egress:
+    {{- include "l8s.clusterDNS" . | nindent 4 }}
     {{- include "l8s.apiServerEgress" . | nindent 4 }}
 ---
 apiVersion: l8s.io/v1alpha1

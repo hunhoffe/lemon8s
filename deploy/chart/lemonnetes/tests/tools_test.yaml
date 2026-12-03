@@ -140,7 +140,7 @@ tests:
         template: networkpolicy.yaml
         documentSelector: {path: metadata.name, value: lemonade-gateway}
 
-  - it: runs the code runner from the gateway's image, reached only by agentgateway, reaching only the API server
+  - it: runs the code runner from the gateway's image, reached only by agentgateway, reaching only the API server and cluster DNS
     template: tools.yaml
     asserts:
       - equal:
@@ -156,13 +156,25 @@ tests:
           value: agentgateway
         documentIndex: 8
       - equal:
-          path: spec.egress
+          path: spec.egress[1]
           value:
-            - to:
-                - ipBlock: {cidr: 192.0.2.1/32}
-              ports:
-                - {port: 6443, protocol: TCP}
+            to:
+              - ipBlock: {cidr: 192.0.2.1/32}
+            ports:
+              - {port: 6443, protocol: TCP}
         documentIndex: 8
+      - equal:
+          path: spec.egress[0].to[0].podSelector.matchLabels
+          value: {k8s-app: kube-dns}
+        documentIndex: 8
+      - lengthEqual:
+          path: spec.egress
+          count: 2
+        documentIndex: 8
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: L8S_CLUSTER_DNS, value: "10.96.0.10"}
+        documentIndex: 6
 
   - it: declares the code runner as a Tool for its tags, once each and in order, that runs each call apart
     template: tools.yaml
@@ -329,7 +341,7 @@ tests:
           errorPattern: "runSeconds"
 
   - it: refuses to guess cluster DNS's address when Helm can't read it
-    template: cluster.yaml
+    template: tools.yaml
     set:
       tools.codeRunner.sandbox.dnsServiceIP: ""
     asserts:

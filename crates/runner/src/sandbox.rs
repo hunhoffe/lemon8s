@@ -1,6 +1,7 @@
 //! One sandbox per call: claimed from agent-sandbox's warm pool, which hands each claim a pod no
 //! call has used; run once through the API server's exec; deleted.
 
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
@@ -13,6 +14,7 @@ use kube::{Api, Client, ResourceExt};
 use policy::CallerKind;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
@@ -110,6 +112,9 @@ pub struct Sandboxes {
     pods: Api<Pod>,
     pool: String,
     limit: Duration,
+    /// Cluster DNS, which a sandbox is ready only once it can't reach: it must answer here, or a
+    /// sandbox failing to reach it shows nothing.
+    cluster_dns: SocketAddr,
 }
 
 /// The exit code a finished exec's status reports.
@@ -131,8 +136,15 @@ fn exit_code(status: &Status) -> Option<i32> {
 }
 
 impl Sandboxes {
-    /// Sandboxes in `namespace`, claimed from warm pool `pool`, each running for at most `limit`.
-    pub fn new(client: Client, namespace: &str, pool: String, limit: Duration) -> Self {
+    /// Sandboxes in `namespace`, claimed from warm pool `pool`, each running for at most `limit`,
+    /// each ready once it can't reach `cluster_dns`, cluster DNS's Service.
+    pub fn new(
+        client: Client,
+        namespace: &str,
+        pool: String,
+        limit: Duration,
+        cluster_dns: IpAddr,
+    ) -> Self {
         let resource = |kind: &str| {
             ApiResource::from_gvk(&GroupVersionKind::gvk(
                 if kind == "Sandbox" {
@@ -150,6 +162,7 @@ impl Sandboxes {
             pods: Api::namespaced(client, namespace),
             pool,
             limit,
+            cluster_dns: SocketAddr::new(cluster_dns, 53),
         }
     }
 
@@ -162,6 +175,15 @@ impl Sandboxes {
         caller: CallerKind,
         cancelled: &CancellationToken,
     ) -> Result<Ran, Failed> {
+        // A ready sandbox is one that can't reach cluster DNS, which shows its NetworkPolicy
+        // applies only while cluster DNS answers.
+        let answers = tokio::time::timeout(API_TIMEOUT, TcpStream::connect(self.cluster_dns)).await;
+        if !matches!(answers, Ok(Ok(_))) {
+            return Err(Failed(
+                "cluster DNS doesn't answer, so a sandbox can't show it's cut off; nothing ran"
+                    .to_owned(),
+            ));
+        }
         let mut suffix = [0u8; 8];
         SystemRandom::new()
             .fill(&mut suffix)
