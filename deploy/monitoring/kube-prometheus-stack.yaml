@@ -1,0 +1,103 @@
+# One Prometheus, its operator, and node-exporter on every host, for Lemonnetes's dashboard alone.
+defaultRules:
+  create: false
+alertmanager:
+  enabled: false
+grafana:
+  enabled: false
+kubeStateMetrics:
+  enabled: false
+kubelet:
+  enabled: false
+kubeApiServer:
+  enabled: false
+kubeControllerManager:
+  enabled: false
+coreDns:
+  enabled: false
+kubeEtcd:
+  enabled: false
+kubeScheduler:
+  enabled: false
+kubeProxy:
+  enabled: false
+prometheusOperator:
+  admissionWebhooks:
+    enabled: false
+  tls:
+    enabled: false
+  image:
+    sha: 7986c2afa118c9dea07d01c5e1a29555824582e92f6ee8607591d1a7178acf29
+  prometheusConfigReloader:
+    image:
+      sha: cc74ddedad4ab1c49446971f6d51302ad4303d8660a2018af925c7f62c114304
+prometheus:
+  serviceAccount:
+    createTokenSecret: false
+  # Only Perses, and Prometheus scraping itself, reach Prometheus.
+  networkPolicy:
+    enabled: true
+    egress:
+      - {}
+    ingress:
+      - from:
+          - podSelector:
+              matchLabels:
+                app.kubernetes.io/name: perses
+          - podSelector:
+              matchLabels:
+                app.kubernetes.io/name: prometheus
+        ports:
+          - port: 9090
+          - port: 8080
+  prometheusSpec:
+    image:
+      sha: 9764044e09eb2c9e1abdb12d0f0188d4efb7384b0262d3c080f0fc59045c89ba
+    scrapeInterval: 15s
+    retention: 7d
+prometheus-node-exporter:
+  # CPU and memory, and each AMD GPU's busy % and memory, from the host's /proc and /sys alone.
+  image:
+    digest: sha256:dbc46b5381ae47c5634a6ad16d7b4862191979b0ba4f4cfbdee85e5aa2fcd1e3
+  hostNetwork: false
+  hostPID: false
+  hostRootFsMount:
+    enabled: false
+  extraArgs:
+    - --collector.disable-defaults
+    - --collector.cpu
+    - --collector.meminfo
+    - --collector.drm
+  networkPolicy:
+    enabled: true
+    ingress:
+      - from:
+          - podSelector:
+              matchLabels:
+                app.kubernetes.io/name: prometheus
+        ports:
+          - port: 9100
+  prometheus:
+    monitor:
+      relabelings:
+        - sourceLabels: [__meta_kubernetes_pod_node_name]
+          targetLabel: instance
+extraManifests:
+  # Only Prometheus reaches the operator, on its metrics port; with no webhooks, the API server needn't.
+  - apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    metadata:
+      name: kube-prometheus-stack-operator
+    spec:
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: kube-prometheus-stack-prometheus-operator
+      policyTypes:
+        - Ingress
+      ingress:
+        - from:
+            - podSelector:
+                matchLabels:
+                  app.kubernetes.io/name: prometheus
+          ports:
+            - port: 8080

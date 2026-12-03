@@ -4,7 +4,7 @@ What's planned after the first release, which [docs/design.md](docs/design.md) d
 
 Lemonnetes aims to run on any host Lemonade serves from, with a GPU, an NPU, or only a CPU. Most of its measurements so far come from one Strix Halo (a Ryzen AI Max+ 395 with 128 GB of unified memory and a Radeon 8060S GPU, gfx1151), and the prototype's numbers across hosts from two; each entry names its device. [docs/findings.md](docs/findings.md) has the measurements' full conditions and limits, and [docs/security.md](docs/security.md) the threats.
 
-**Words,** as [docs/design.md](docs/design.md) defines them: a **host** is a computer running Lemonnetes; a **workstation** is a host someone also uses day to day, its **owner**; a **label** is the set of data tags a conversation carries; an **engine** is one model loaded for one label; a **Session** is the record of one key; an **operator** issues keys; and **control** is the policy library inside the gateway. The **chat target**, which several triggers read, is a p99 time to first token of 2.0 s or less for a request a person is waiting on, with an uncached prompt of up to 2K tokens. Nothing in Lemonnetes measures it yet; [gateway metrics](#gateway-metrics) would.
+**Words,** as [docs/design.md](docs/design.md) defines them: a **host** is a computer running Lemonnetes; a **workstation** is a host someone also uses day to day, its **owner**; a **label** is the set of data tags a conversation carries; an **engine** is one model loaded for one label; a **Session** is the record of one key; an **operator** issues keys; and **control** is the policy library inside the gateway. The **chat target**, which several triggers read, is a p99 time to first token of 2.0 s or less for a request a person is waiting on, with an uncached prompt of up to 2K tokens. The gateway's `l8s_gateway_first_token_seconds` for chat, requests without tools, measures its time to first token with 2 s as a bucket's bound, for prompts cached or not, of any length; the [dashboard](docs/playbooks/dashboards.md) shows its p95.
 
 ## Measured on a Strix Halo
 
@@ -241,12 +241,12 @@ Lemonnetes aims to run on any host Lemonade serves from, with a GPU, an NPU, or 
 - **Evidence:** design analysis.
 - **Brought in by:** a client that needs HTTP/2, refusals flooding the log, or an answer seen running on after its client slept.
 
-### Gateway metrics
+### More gateway metrics
 
-- **What it is:** `/metrics` on the gateway, on a plain-HTTP port of its own that a NetworkPolicy can open to Prometheus alone, so Prometheus needs no Lemonade key. It reports queue wait, time to first byte, requests in flight, refusals by reason, cuts, whether control's watch is current, counts of Users and Sessions, and the certificate's expiry, never broken down by person. Each request's audit line adds its duration, queue wait, and tokens.
-- **Why:** nothing measures the chat target that several triggers here read.
+- **What it is:** the gateway's metrics, which count requests by tags and outcome, tokens and requests per engine, time to first token, and the Users and Sessions control knows, add how long requests wait for an engine, whether control's watch is current, and the certificate's expiry. Each request's audit line adds its duration, queue wait, and tokens.
+- **Why:** time to first token doesn't say how much of it a request spent waiting for a slot, and a stale watch or an expiring certificate shows only once requests fail.
 - **Evidence:** design analysis.
-- **Brought in by:** the first trigger read from the chat target, or a team adopting a monitoring stack.
+- **Brought in by:** a first-token time over the chat target with no clear cause, or a stale watch or an expired certificate found through failed requests.
 
 ### An outside security review
 
