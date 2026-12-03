@@ -11,7 +11,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use control::{Control, KeyHash, Name};
 use http::header::{
-    ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, RETRY_AFTER,
+    ACCEPT, ALLOW, AUTHORIZATION, CACHE_CONTROL, CONNECTION, CONTENT_LENGTH, CONTENT_TYPE,
+    RETRY_AFTER,
 };
 use http::{HeaderValue, Method, Request, Response, StatusCode};
 use http_body::Frame;
@@ -261,15 +262,25 @@ impl Gateway {
             {
                 *served
             }
-            Some(_) => {
-                return Ok(refused(
+            Some((_, served)) => {
+                let mut refusal = refused(
                     &Refusal::new(
                         StatusCode::METHOD_NOT_ALLOWED,
                         "method_not_allowed",
                         "this route doesn't take that method",
                     ),
                     anthropic,
-                ));
+                );
+                let allowed = match served {
+                    Served::Models => "GET",
+                    Served::Engine(_) => "POST",
+                    // GET would open MCP's stream for a server's own messages, which no tool sends yet.
+                    Served::Tools => "POST, DELETE",
+                };
+                refusal
+                    .headers_mut()
+                    .insert(ALLOW, HeaderValue::from_static(allowed));
+                return Ok(refusal);
             }
             None => {
                 let listed: Vec<String> = PATHS
@@ -559,11 +570,13 @@ impl Gateway {
             ));
         }
         let succeeded = parts.status.is_success();
-        let streamed = parts
+        let media = parts
             .headers
             .get(CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.starts_with("text/event-stream"));
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let streamed = media.starts_with("text/event-stream");
         let mut out = if streamed {
             let end: End = Box::new(move |whole| {
                 let _held = (admitted, running);
@@ -598,7 +611,12 @@ impl Gateway {
                 )
             })?
             .to_bytes();
-            let answer = fields::with_model(&answer, &requested).map_or(answer, Bytes::from);
+            // Only JSON names a model: a plain-text transcript, or audio, goes on byte for byte.
+            let answer = if media.starts_with("application/json") {
+                fields::with_model(&answer, &requested).map_or(answer, Bytes::from)
+            } else {
+                answer
+            };
             drop((admitted, running));
             // Nothing is sent yet, so an answer whose request no longer passes is withheld.
             if succeeded {
@@ -1311,6 +1329,15 @@ mod tests {
                 br#"{"text":"hi"}"#,
             ),
             (
+                "/v1/audio/transcriptions",
+                "multipart/form-data; boundary=b0",
+                form.as_bytes(),
+                b"--b0\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nuser.engine-finance\r\n--b0\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\nContent-Type: application/octet-stream\r\n\r\nRIFF\r\n--b0--\r\n",
+                "text/plain",
+                br#"{"model": "user.engine-finance", "text": "a transcript that reads as JSON"}"#,
+                br#"{"model": "user.engine-finance", "text": "a transcript that reads as JSON"}"#,
+            ),
+            (
                 "/v1/audio/speech",
                 "application/json",
                 br#"{"model": "Qwen3-0.6B", "input": "hi", "response_format": "pcm"}"#,
@@ -1371,36 +1398,48 @@ mod tests {
             IDLE,
             PARALLEL,
         ));
-        for (method, path, status, code) in [
+        for (method, path, status, code, allowed) in [
             (
                 Method::GET,
                 "/v1/embeddings",
                 StatusCode::METHOD_NOT_ALLOWED,
                 "method_not_allowed",
+                Some("POST"),
             ),
             (
                 Method::DELETE,
                 "/v1/models",
                 StatusCode::METHOD_NOT_ALLOWED,
                 "method_not_allowed",
+                Some("GET"),
             ),
             (
                 Method::GET,
                 "/v1/audio/speech",
                 StatusCode::METHOD_NOT_ALLOWED,
                 "method_not_allowed",
+                Some("POST"),
+            ),
+            (
+                Method::GET,
+                "/mcp",
+                StatusCode::METHOD_NOT_ALLOWED,
+                "method_not_allowed",
+                Some("POST, DELETE"),
             ),
             (
                 Method::POST,
                 "/v1/completions",
                 StatusCode::NOT_FOUND,
                 "route_not_served",
+                None,
             ),
             (
                 Method::POST,
                 "/v1/images/edits",
                 StatusCode::NOT_FOUND,
                 "route_not_served",
+                None,
             ),
         ] {
             let request = Request::builder()
@@ -1411,6 +1450,11 @@ mod tests {
                 .unwrap();
             let response = gateway.clone().handle(request).await.unwrap();
             assert_eq!(response.status(), status, "{method} {path}");
+            assert_eq!(
+                response.headers().get(ALLOW).map(|v| v.to_str().unwrap()),
+                allowed,
+                "{method} {path}"
+            );
             let body = response.into_body().collect().await.unwrap().to_bytes();
             let refused: Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(refused["error"]["code"], code, "{method} {path}");

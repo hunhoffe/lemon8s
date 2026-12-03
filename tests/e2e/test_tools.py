@@ -230,27 +230,37 @@ def test_each_call_runs_in_a_new_sandbox_deleted_after_it(gateway, keys):
         time.sleep(2)
 
 
+def claimed_sandboxes() -> dict[str, str]:
+    """Each sandbox pod a call has claimed, by name, to its caller's kind: the waiting ones carry
+    no kind."""
+    pods = json.loads(kubectl("-n", SANDBOXES, "get", "pods", "-o", "json"))["items"]
+    return {
+        pod["metadata"]["name"]: pod["metadata"]["labels"]["l8s.io/caller-kind"]
+        for pod in pods
+        if "l8s.io/caller-kind" in pod["metadata"].get("labels", {})
+    }
+
+
 def test_a_sandbox_carries_the_callers_kind_from_the_gateway_never_the_client(
     gateway, keys
 ):
+    # Sandboxes of earlier calls may still be going away.
+    earlier = set(claimed_sandboxes())
     mcp = Mcp(gateway, keys["finance"], {"l8s-caller-kind": "person"}).start()
     with concurrent.futures.ThreadPoolExecutor(1) as pool:
         running = pool.submit(mcp.run, "shell", "sleep 8")
         deadline = time.monotonic() + 60
-        kinds = ""
-        while not kinds.strip():
+        ours = {}
+        while not ours:
             assert time.monotonic() < deadline, "no sandbox came up"
-            kinds = kubectl(
-                "-n",
-                SANDBOXES,
-                "get",
-                "pods",
-                "-o",
-                "jsonpath={.items[*].metadata.labels.l8s\\.io/caller-kind}",
-            )
+            ours = {
+                name: kind
+                for name, kind in claimed_sandboxes().items()
+                if name not in earlier
+            }
             time.sleep(0.5)
         assert ran(running.result())["exitCode"] == 0
-    assert kinds.split() == ["unknown"], kinds
+    assert list(ours.values()) == ["unknown"], ours
 
 
 def test_a_call_whose_client_leaves_has_its_sandbox_deleted_at_once(gateway, keys):
@@ -344,6 +354,16 @@ def test_output_is_cut_to_its_first_64_kib_and_counted(gateway, keys):
 
     assert len(result["stdout"]) == 64 << 10, len(result["stdout"])
     assert result["stdoutBytes"] == 100001, result["stdoutBytes"]
+
+
+def test_get_says_which_methods_mcp_takes(gateway, keys):
+    mcp = Mcp(gateway, keys["finance"]).start()
+    request = gateway.request("/mcp", key=keys["finance"])
+    request.add_header("Accept", "text/event-stream")
+    request.add_header("Mcp-Session-Id", mcp.session)
+    status, headers, _ = gateway.send(request)
+
+    assert (status, headers["Allow"]) == (405, "POST, DELETE")
 
 
 def test_a_batch_or_a_method_tools_dont_need_is_refused(gateway, keys):

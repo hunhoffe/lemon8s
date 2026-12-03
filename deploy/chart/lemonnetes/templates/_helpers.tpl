@@ -386,8 +386,8 @@ in Lemonade's JSON, and each role's pins, for sha256sum -c. */}}
 {{- $pins = append $pins (printf "%s  %s\n" $sha256 $path) }}
 {{- end }}
 {{- $_ := set $files (printf "model-%d-%s.sha256" $i $role) (join "" $pins) }}
-{{- /* Kokoro's listed file names others beside it, so its role is its whole snapshot. */}}
-{{- $pinned = append $pinned (printf "user.%s %s %s model-%d-%s.sha256\n" $model.name $role (ternary "snapshot" "listed" (eq $model.recipe "kokoro")) $i $role) }}
+{{- /* Lemonade lists a kokoro model by its index.json alone, which names the files Kokoro loads. */}}
+{{- $pinned = append $pinned (printf "user.%s %s %s model-%d-%s.sha256\n" $model.name $role (ternary "index" "listed" (eq $model.recipe "kokoro")) $i $role) }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -452,9 +452,10 @@ while read -r id role scope pins; do
   listed=$(curl -q -sf "http://127.0.0.1:13305/v1/models/$id/files?include_paths=true" |
     grep -o "\"exists\":true,\"name\":\"[^\"]*\",\"path\":\"[^\"]*\",\"role\":\"$role\"" | sed 's/.*"path":"\([^"]*\)".*/\1/')
   root=$(printf '%s\n' "$listed" | sed -n '1s|^\(.*/snapshots/[^/]*\)/.*|\1|p')
-  [ "$scope" = listed ] || listed=$root
-  {{- /* Each listed file, or every file in a listed directory but git's own, such as .gitattributes, which no engine loads. */}}
-  found=$([ -z "$root" ] || printf '%s\n' "$listed" | while read -r path; do find -L "$path" -type f ! -name '.*'; done | sed "s|^$root/||" | sort)
+  {{- /* Kokoro loads the files its index names as model and voices, from beside the index. */}}
+  [ "$scope" = listed ] || listed=$(printf '%s\n' "$listed"; DIR=${listed%/*} perl -MJSON::PP -0777 -ne 'my $i = decode_json($_); print "$ENV{DIR}/$i->{$_}\n" for grep { defined $i->{$_} } qw(model voices)' "$listed" || true)
+  {{- /* Each listed file, or every file in a listed directory, hidden ones included. */}}
+  found=$([ -z "$root" ] || printf '%s\n' "$listed" | while read -r path; do find -L "$path" -type f; done | sed "s|^$root/||" | sort)
   pinned=$(sed 's/^[0-9a-f]*  //' "/etc/lemonade/$pins" | sort)
   [ -n "$root" ] && [ "$found" = "$pinned" ] || {
     echo "l8s: $id's $role files are" $found "but its pins list" $pinned

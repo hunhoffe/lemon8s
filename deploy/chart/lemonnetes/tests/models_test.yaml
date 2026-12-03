@@ -174,7 +174,7 @@ tests:
             user.Gemma-3-4b mmproj listed model-0-mmproj.sha256
             user.Qwen3-0.6B main listed model-1-main.sha256
 
-  - it: pins the other engines' models, kokoro's by every file in its repository
+  - it: pins the other engines' models, kokoro's by its index and the files the index names
     template: download.yaml
     set:
       models:
@@ -206,7 +206,7 @@ tests:
           path: data["models.txt"]
           value: |
             user.Whisper-Tiny main listed model-0-main.sha256
-            user.kokoro-v1 main snapshot model-1-main.sha256
+            user.kokoro-v1 main index model-1-main.sha256
             user.SD-Turbo-GGUF main listed model-2-main.sha256
         documentIndex: 0
       - equal:
@@ -220,11 +220,11 @@ tests:
         documentIndex: 0
       - matchRegex:
           path: spec.template.spec.containers[0].command[2]
-          pattern: '\[ "\$scope" = listed \] \|\| listed=\$root\n'
+          pattern: '\[ "\$scope" = listed \] \|\| listed=\$\(printf ''%s\\n'' "\$listed"; DIR=\$\{listed%/\*\} perl -MJSON::PP [^\n]*qw\(model voices\)'' "\$listed" \|\| true\)\n'
         documentIndex: 2
       - matchRegex:
           path: spec.template.spec.containers[0].command[2]
-          pattern: 'while read -r path; do find -L "\$path" -type f ! -name ''\.\*''; done'
+          pattern: 'while read -r path; do find -L "\$path" -type f; done'
         documentIndex: 2
 
   - it: takes a model the catalog names, with the catalog's pins, into the download Job
