@@ -154,7 +154,7 @@ async fn run() -> Result<(), String> {
         Duration::from_secs(idle_seconds),
         engine_parallel,
     ));
-    tokio::spawn(certificate.watch());
+    tokio::spawn(certificate.clone().watch());
     let listener = TcpListener::bind(LISTEN)
         .await
         .map_err(|e| format!("{LISTEN}: {e}"))?;
@@ -164,10 +164,14 @@ async fn run() -> Result<(), String> {
     let metrics = TcpListener::bind(METRICS)
         .await
         .map_err(|e| format!("{METRICS}: {e}"))?;
-    tokio::spawn(serve_plain(health, server::live));
+    tokio::spawn(serve_plain(health, |request| {
+        std::future::ready(server::live(&request))
+    }));
     let scraped = gateway.clone();
     tokio::spawn(serve_plain(metrics, move |request| {
-        scraped.metrics(request)
+        let scraped = scraped.clone();
+        let expires = certificate.expires();
+        async move { scraped.metrics(&request, expires).await }
     }));
     tracing::info!(listen = %LISTEN, health = %HEALTH, metrics = %METRICS, "serving");
     let mut terminate = signal(SignalKind::terminate()).map_err(|e| e.to_string())?;
@@ -228,9 +232,10 @@ async fn run() -> Result<(), String> {
 
 /// Answers plain HTTP on `listener` with `respond`, with connections of its own: a TLS port whose
 /// every connection is taken stays live and scraped, and a stuck runtime doesn't.
-async fn serve_plain<F>(listener: TcpListener, respond: F)
+async fn serve_plain<F, A>(listener: TcpListener, respond: F)
 where
-    F: Fn(&Request<Incoming>) -> Response<server::Body> + Clone + Send + Sync + 'static,
+    F: Fn(Request<Incoming>) -> A + Clone + Send + Sync + 'static,
+    A: Future<Output = Response<server::Body>> + Send + 'static,
 {
     let connections = Arc::new(Semaphore::new(PLAIN_CONNECTIONS));
     loop {
@@ -245,8 +250,8 @@ where
         tokio::spawn(async move {
             let _held = permit;
             let service = service_fn(move |request| {
-                let response = respond(&request);
-                async move { Ok::<_, Infallible>(response) }
+                let response = respond(request);
+                async move { Ok::<_, Infallible>(response.await) }
             });
             let connection = http1::Builder::new()
                 .timer(TokioTimer::new())
@@ -271,7 +276,9 @@ mod tests {
     async fn the_health_port_answers_the_liveness_probe_however_many_probes_came_before() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        tokio::spawn(serve_plain(listener, server::live));
+        tokio::spawn(serve_plain(listener, |request| {
+            std::future::ready(server::live(&request))
+        }));
         for _ in 0..PLAIN_CONNECTIONS * 2 {
             let mut probe = TcpStream::connect(address).await.unwrap();
             probe

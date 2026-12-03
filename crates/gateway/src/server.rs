@@ -27,7 +27,7 @@ use tokio::time::{Instant, Sleep};
 
 use crate::fields::{self, Route, Usage};
 use crate::label;
-use crate::metrics::{EngineLoad, MODELS, Metrics};
+use crate::metrics::{self, EngineLoad, MODELS, Metrics, Scrape};
 use crate::refusal::Refusal;
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -51,6 +51,8 @@ const PING_EVERY: Duration = Duration::from_secs(1);
 const PING: &[u8] = b"event: ping\ndata: {\"type\": \"ping\"}\n\n";
 /// Requests that may wait for an engine, beyond those it works on, until P5c's queue.
 const ENGINE_WAITING: usize = 32;
+/// How long Lemonade gets to serve its metrics, within Prometheus's 10 s scrape timeout.
+const LEMONADE_METRICS_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Told once how an engine's streamed answer ended.
 type End = Box<dyn FnOnce(Ended) + Send + Sync>;
@@ -201,10 +203,18 @@ impl Gateway {
         }
     }
 
-    /// The answer on the metrics port: `GET /metrics` and nothing else, with no key.
-    pub fn metrics<B>(&self, request: &Request<B>) -> Response<Body> {
-        if request.method() != Method::GET || request.uri().path() != "/metrics" {
-            return full(StatusCode::NOT_FOUND, "text/plain", "not found");
+    /// The answer on the metrics port, with no key: the gateway's own metrics at `GET /metrics`,
+    /// with when its served certificate `certificate_expires`, Lemonade's at
+    /// `GET /metrics/lemonade`, and nothing else.
+    pub async fn metrics<B>(
+        &self,
+        request: &Request<B>,
+        certificate_expires: Option<u64>,
+    ) -> Response<Body> {
+        match (request.method(), request.uri().path()) {
+            (&Method::GET, "/metrics") => {}
+            (&Method::GET, "/metrics/lemonade") => return self.lemonade_metrics().await,
+            _ => return full(StatusCode::NOT_FOUND, "text/plain", "not found"),
         }
         let reported: BTreeMap<String, String> = self
             .control
@@ -231,13 +241,75 @@ impl Gateway {
                 waiting: *waiting,
             })
             .collect();
-        let text = self
-            .metrics
-            .encode(&engines, self.control.users(), self.control.sessions());
+        let text = self.metrics.encode(&Scrape {
+            engines: &engines,
+            users: self.control.users(),
+            sessions: self.control.sessions(),
+            control_current: self.control.current().is_ok(),
+            certificate_expires,
+            bodies_held: u64::from(self.body_budget_size).saturating_sub(
+                u64::try_from(self.body_budget.available_permits()).unwrap_or(u64::MAX),
+            ),
+            body_budget: u64::from(self.body_budget_size),
+        });
         full(
             StatusCode::OK,
             "application/openmetrics-text; version=1.0.0; charset=utf-8",
             text,
+        )
+    }
+
+    /// Lemonade's own metrics, from each engine Service control knows, read with Lemonade's key
+    /// so Prometheus needs none, relayed as `metrics::relay` keeps them. A Service that doesn't
+    /// answer is left out; if none does, the scrape fails.
+    async fn lemonade_metrics(&self) -> Response<Body> {
+        let services = self.control.engine_services().unwrap_or_default();
+        let scraped = futures::future::join_all(services.iter().map(|service| async move {
+            let request = Request::get(format!("{}/metrics", (self.engine_url)(service)))
+                .header(AUTHORIZATION, format!("Bearer {}", self.lemonade_key))
+                .body(Full::new(Bytes::new()).boxed())
+                .ok()?;
+            let read = async {
+                let response = self.client.request(request).await.ok()?;
+                if !response.status().is_success() {
+                    return None;
+                }
+                Limited::new(response.into_body(), MAX_ANSWER)
+                    .collect()
+                    .await
+                    .ok()
+            };
+            let Ok(Some(body)) = tokio::time::timeout(LEMONADE_METRICS_TIMEOUT, read).await else {
+                tracing::warn!(service, "couldn't read Lemonade's metrics");
+                return None;
+            };
+            String::from_utf8(body.to_bytes().into())
+                .ok()
+                .map(|text| (service.as_str(), text))
+        }))
+        .await;
+        let answered: Vec<(&str, bool)> = services
+            .iter()
+            .zip(&scraped)
+            .map(|(service, read)| (service.as_str(), read.is_some()))
+            .collect();
+        self.metrics.lemonade_scraped(&answered);
+        let scraped: Vec<(&str, &str)> = scraped
+            .iter()
+            .flatten()
+            .map(|(service, text)| (*service, text.as_str()))
+            .collect();
+        if scraped.is_empty() && !services.is_empty() {
+            return full(
+                StatusCode::BAD_GATEWAY,
+                "text/plain",
+                "no engine Service's Lemonade answered",
+            );
+        }
+        full(
+            StatusCode::OK,
+            "text/plain; version=0.0.4; charset=utf-8",
+            metrics::relay(&scraped),
         )
     }
 
@@ -479,10 +551,13 @@ impl Gateway {
         let Ok(admitted) = admitted.try_acquire_owned() else {
             return Ok(busy());
         };
+        let waiting = Instant::now();
         let Ok(Ok(running)) = tokio::time::timeout(BODY_TIMEOUT, running.acquire_owned()).await
         else {
             return Ok(busy());
         };
+        self.metrics
+            .engine_wait(&candidate.deployment, waiting.elapsed());
         let deployment = Name::new(candidate.deployment.as_str()).map_err(|_| not_ready())?;
         // The engine as dispatch authorized it, which may have changed since the request opened.
         let engine = self.control.dispatch(&key, guard.request, &deployment)?;
@@ -554,6 +629,7 @@ impl Gateway {
             let deployment = engine.deployment.clone();
             let end: End = Box::new(move |ended| {
                 let _held = (admitted, running);
+                metrics.duration(route.as_str(), arrived.elapsed());
                 metrics.tokens(&deployment, ended.usage);
                 if let Some(first) = ended.first_output.filter(|_| succeeded) {
                     metrics.first_token(agent, first - arrived);
@@ -607,6 +683,7 @@ impl Gateway {
             }
             let outcome = if succeeded { "ok" } else { "engine_error" };
             self.metrics.request(route.as_str(), tags, outcome);
+            self.metrics.duration(route.as_str(), arrived.elapsed());
             Response::new(Full::new(answer).map_err(|never| match never {}).boxed())
         };
         *out.status_mut() = parts.status;
@@ -1332,11 +1409,14 @@ mod tests {
                 IDLE,
                 PARALLEL,
             );
-            let response = gateway.metrics(
-                &Request::get("/metrics")
-                    .body(Empty::<Bytes>::new())
-                    .unwrap(),
-            );
+            let response = gateway
+                .metrics(
+                    &Request::get("/metrics")
+                        .body(Empty::<Bytes>::new())
+                        .unwrap(),
+                    None,
+                )
+                .await;
             let body = response.into_body().collect().await.unwrap().to_bytes();
             let text = String::from_utf8(body.to_vec()).unwrap();
             for sample in [
@@ -1366,6 +1446,8 @@ mod tests {
             for queried in dashboard
                 .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
                 .filter(|word| engines && word.starts_with("l8s_gateway_"))
+                // Known only once Prometheus has scraped the relay.
+                .filter(|word| *word != "l8s_gateway_lemonade_scrape_ok")
             {
                 assert!(text.contains(queried), "the dashboard queries {queried}");
             }
@@ -1432,11 +1514,14 @@ mod tests {
             let response = gateway.clone().handle(call(path, key, body)).await.unwrap();
             assert!(!response.status().is_success(), "{body}");
         }
-        let response = gateway.metrics(
-            &Request::get("/metrics")
-                .body(Empty::<Bytes>::new())
-                .unwrap(),
-        );
+        let response = gateway
+            .metrics(
+                &Request::get("/metrics")
+                    .body(Empty::<Bytes>::new())
+                    .unwrap(),
+                Some(4_949_673_406),
+            )
+            .await;
         assert_eq!(response.status(), StatusCode::OK);
         let body = response.into_body().collect().await.unwrap().to_bytes();
         let text = String::from_utf8(body.to_vec()).unwrap();
@@ -1468,9 +1553,123 @@ mod tests {
             r#"l8s_gateway_engine_requests{engine="engine-finance",state="waiting"} 0"#,
             "l8s_users 1",
             "l8s_sessions 1",
+            "l8s_gateway_certificate_expiration_timestamp_seconds 4949673406",
         ] {
             assert!(text.lines().any(|line| line == sample), "{sample}\n{text}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_request_waiting_for_an_engines_slot_is_timed_until_it_gets_one() {
+        let (control, _sessions) = control();
+        let engine = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = engine.local_addr().unwrap();
+        let gateway = Arc::new(Gateway::new(
+            control,
+            "lemonade-key".to_owned(),
+            Box::new(move |_| format!("http://{address}")),
+            ROOMY,
+            IDLE,
+            1,
+        ));
+        let lemonade = tokio::spawn(async move {
+            let (mut first, _) = engine.accept().await.unwrap();
+            received(&mut first).await;
+            first
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n")
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            first
+                .write_all(b"e\r\ndata: [DONE]\n\n\r\n0\r\n\r\n")
+                .await
+                .unwrap();
+            let (mut second, _) = engine.accept().await.unwrap();
+            received(&mut second).await;
+            second
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: 14\r\n\r\ndata: [DONE]\n\n")
+                .await
+                .unwrap();
+        });
+        let request = || {
+            Request::post("/v1/chat/completions")
+                .header(AUTHORIZATION, format!("Bearer {KEY}"))
+                .body(Full::new(Bytes::from_static(
+                    br#"{"model": "Qwen3-0.6B", "messages": [], "stream": true}"#,
+                )))
+                .unwrap()
+        };
+        let first = gateway.clone().handle(request()).await.unwrap();
+        let second = tokio::spawn(gateway.clone().handle(request()));
+        first.into_body().collect().await.unwrap();
+        let second = second.await.unwrap().unwrap();
+        second.into_body().collect().await.unwrap();
+        lemonade.await.unwrap();
+        let response = gateway
+            .metrics(
+                &Request::get("/metrics")
+                    .body(Empty::<Bytes>::new())
+                    .unwrap(),
+                None,
+            )
+            .await;
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let text = String::from_utf8(body.to_vec()).unwrap();
+        for sample in [
+            r#"l8s_gateway_engine_wait_seconds_bucket{le="0.1",engine="engine-finance"} 1"#,
+            r#"l8s_gateway_engine_wait_seconds_bucket{le="0.25",engine="engine-finance"} 1"#,
+            r#"l8s_gateway_engine_wait_seconds_count{engine="engine-finance"} 2"#,
+            r#"l8s_gateway_request_duration_seconds_bucket{le="0.25",route="chat_completions"} 0"#,
+            r#"l8s_gateway_request_duration_seconds_count{route="chat_completions"} 2"#,
+        ] {
+            assert!(text.lines().any(|line| line == sample), "{sample}\n{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_gateway_says_whether_each_lemonade_answered_its_last_relay() {
+        let (gateway, engine) = gateway_and_engine(control().0).await;
+        let served = tokio::spawn(async move {
+            let (mut socket, _) = engine.accept().await.unwrap();
+            let mut request = [0u8; 4096];
+            let _ = socket.read(&mut request).await.unwrap();
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 19\r\n\r\nlemonade_server_up 1")
+                .await
+                .unwrap();
+        });
+        let get = |path: &str| Request::get(path).body(Empty::<Bytes>::new()).unwrap();
+        let reached = || async {
+            let response = gateway.metrics(&get("/metrics"), None).await;
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            String::from_utf8(body.to_vec())
+                .unwrap()
+                .lines()
+                .find_map(|l| {
+                    l.strip_prefix(
+                        r#"l8s_gateway_lemonade_scrape_ok{engine_service="lemonade-lemonade"} "#,
+                    )
+                })
+                .map(str::to_owned)
+        };
+        assert_eq!(reached().await, None, "before any relay");
+        assert_eq!(
+            gateway
+                .metrics(&get("/metrics/lemonade"), None)
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        served.await.unwrap();
+        assert_eq!(reached().await.as_deref(), Some("1"));
+        assert_eq!(
+            gateway
+                .metrics(&get("/metrics/lemonade"), None)
+                .await
+                .status(),
+            StatusCode::BAD_GATEWAY
+        );
+        assert_eq!(reached().await.as_deref(), Some("0"));
     }
 
     #[tokio::test]
@@ -1486,15 +1685,99 @@ mod tests {
         for (request, status) in [
             (Request::get("/metrics"), StatusCode::OK),
             (Request::post("/metrics"), StatusCode::NOT_FOUND),
+            (Request::post("/metrics/lemonade"), StatusCode::NOT_FOUND),
             (Request::get("/v1/models"), StatusCode::NOT_FOUND),
         ] {
             let request = request.body(Empty::<Bytes>::new()).unwrap();
-            assert_eq!(gateway.metrics(&request).status(), status, "{request:?}");
+            assert_eq!(
+                gateway.metrics(&request, None).await.status(),
+                status,
+                "{request:?}"
+            );
         }
     }
 
     #[tokio::test]
-    async fn the_counts_of_users_and_sessions_are_left_out_while_control_cant_decide() {
+    async fn lemonades_metrics_are_read_with_its_key_and_relayed_with_none() {
+        let (gateway, engine) = gateway_and_engine(control().0).await;
+        let lemonade = include_str!("../tests/lemonade-metrics.txt");
+        let served = tokio::spawn(async move {
+            let (mut socket, _) = engine.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let mut chunk = [0u8; 4096];
+                let n = socket.read(&mut chunk).await.unwrap();
+                assert!(n > 0);
+                request.extend_from_slice(&chunk[..n]);
+            }
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: text/plain; version=0.0.4\r\ncontent-length: {}\r\n\r\n{lemonade}",
+                        lemonade.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            String::from_utf8(request).unwrap().to_ascii_lowercase()
+        });
+        let scrape = || {
+            Request::get("/metrics/lemonade")
+                .body(Empty::<Bytes>::new())
+                .unwrap()
+        };
+        let response = gateway.metrics(&scrape(), None).await;
+        let request = served.await.unwrap();
+        assert!(
+            request.starts_with("get /metrics http/1.1\r\n"),
+            "the gateway asked Lemonade for another path"
+        );
+        assert!(
+            request.contains("\r\nauthorization: bearer lemonade-key\r\n"),
+            "the gateway didn't send Lemonade's key"
+        );
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[CONTENT_TYPE],
+            "text/plain; version=0.0.4; charset=utf-8"
+        );
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let text = String::from_utf8(body.to_vec()).unwrap();
+        // Checked first, and never printed, so a failure below can print the text.
+        for (what, value) in [
+            ("Lemonade's key", "lemonade-key"),
+            ("a model's source", "checkpoint"),
+        ] {
+            let found = text.lines().position(|line| line.contains(value));
+            assert!(
+                found.is_none(),
+                "/metrics/lemonade holds {what} on line {}",
+                found.map_or(0, |n| n + 1)
+            );
+        }
+        assert!(
+            text.lines()
+                .any(|l| l == r#"lemonade_server_up{engine_service="lemonade-lemonade"} 1"#),
+            "{text}"
+        );
+        let dashboard = include_str!("../../../deploy/chart/lemonnetes/files/dashboard.yaml");
+        for queried in dashboard
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .filter(|word| word.starts_with("lemonade_"))
+        {
+            assert!(text.contains(queried), "the dashboard queries {queried}");
+        }
+        assert_eq!(
+            gateway.metrics(&scrape(), None).await.status(),
+            StatusCode::BAD_GATEWAY,
+            "with no Lemonade answering"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_counts_of_users_and_sessions_are_left_out_while_control_cant_decide_and_an_unknown_expiry_always()
+     {
         for (control, users) in [(unlisted(), false), (control().0, true)] {
             let gateway = Gateway::new(
                 control,
@@ -1504,17 +1787,30 @@ mod tests {
                 IDLE,
                 PARALLEL,
             );
-            let response = gateway.metrics(
-                &Request::get("/metrics")
-                    .body(Empty::<Bytes>::new())
-                    .unwrap(),
-            );
+            let response = gateway
+                .metrics(
+                    &Request::get("/metrics")
+                        .body(Empty::<Bytes>::new())
+                        .unwrap(),
+                    None,
+                )
+                .await;
             let body = response.into_body().collect().await.unwrap().to_bytes();
             let text = String::from_utf8(body.to_vec()).unwrap();
             for sample in ["l8s_users 1", "l8s_sessions 1"] {
                 assert_eq!(text.lines().any(|line| line == sample), users, "{text}");
             }
             assert_eq!(text.contains("l8s_users "), users, "{text}");
+            let current = if users { "1" } else { "0" };
+            assert!(
+                text.lines()
+                    .any(|l| l == format!("l8s_gateway_control_current {current}")),
+                "{text}"
+            );
+            assert!(
+                !text.contains("l8s_gateway_certificate_expiration_timestamp_seconds "),
+                "/metrics lists an expiry it doesn't know"
+            );
         }
     }
 
@@ -1686,7 +1982,8 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_body_waits_for_room_in_the_byte_budget_before_it_is_read() {
+    async fn a_body_waits_for_room_in_the_byte_budget_before_it_is_read_and_is_counted_while_held()
+    {
         // A body takes twice its length, as read and as sent: 64 bytes fill 128.
         let gateway = Arc::new(Gateway::new(
             control().0,
@@ -1708,9 +2005,30 @@ mod tests {
                 .unwrap()
         };
         let (first, second) = (Arc::default(), Arc::<AtomicBool>::default());
+        let held = || async {
+            let response = gateway
+                .metrics(
+                    &Request::get("/metrics")
+                        .body(Empty::<Bytes>::new())
+                        .unwrap(),
+                    None,
+                )
+                .await;
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            let text = String::from_utf8(body.to_vec()).unwrap();
+            assert!(
+                text.lines()
+                    .any(|l| l == "l8s_gateway_body_budget_bytes 128")
+            );
+            text.lines()
+                .find_map(|l| l.strip_prefix("l8s_gateway_bodies_held_bytes "))
+                .map(str::to_owned)
+        };
+        assert_eq!(held().await.as_deref(), Some("0"));
         let filling = tokio::spawn(gateway.clone().handle(request(64, Arc::clone(&first))));
         tokio::time::sleep(Duration::from_millis(10)).await;
         assert!(first.load(Ordering::SeqCst));
+        assert_eq!(held().await.as_deref(), Some("128"));
         let waiting = tokio::spawn(gateway.clone().handle(request(10, Arc::clone(&second))));
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert!(!second.load(Ordering::SeqCst));
@@ -1718,7 +2036,10 @@ mod tests {
         assert!(filling.await.unwrap_err().is_cancelled());
         tokio::time::sleep(Duration::from_millis(10)).await;
         assert!(second.load(Ordering::SeqCst));
+        assert_eq!(held().await.as_deref(), Some("20"));
         waiting.abort();
+        assert!(waiting.await.unwrap_err().is_cancelled());
+        assert_eq!(held().await.as_deref(), Some("0"));
     }
 
     #[test]
