@@ -78,7 +78,9 @@ jobs:
           for arch in amd64 arm64; do
             docker run --rm --user "$(id -u):$(id -g)" --tmpfs /tmp:mode=1777 -e HOME=/tmp -v "$RUNNER_TEMP/image:/image" -w /image "$SYFT" \
               scan oci-archive:gateway.tar --platform "linux/$arch" -o "spdx-json=gateway-$arch.spdx.json" -q
-            jq -e '[.packages[].externalRefs[]?.referenceLocator | select(startswith("pkg:cargo/kube-client@"))] | length == 1' \
+            # Each binary's crates, as cargo-auditable recorded them: kube-client once in each.
+            jq -e '[.packages[] | select(any(.externalRefs[]?; .referenceLocator | startswith("pkg:cargo/kube-client@")))
+              | .sourceInfo | sub(".*: "; "")] | sort == ["/l8s-code-runner", "/l8s-gateway"]' \
               "$RUNNER_TEMP/image/gateway-$arch.spdx.json" >/dev/null
           done
 
