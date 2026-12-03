@@ -245,6 +245,10 @@ tests:
           value: 1
         documentSelector: {path: kind, value: SandboxWarmPool}
       - equal:
+          path: spec.updateStrategy
+          value: {type: Recreate}
+        documentSelector: {path: kind, value: SandboxWarmPool}
+      - equal:
           path: rules
           value:
             - apiGroups: ["extensions.agents.x-k8s.io"]
