@@ -12,6 +12,8 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
+use x509_cert::Certificate;
+use x509_cert::der::Decode;
 
 /// How often the files are compared with what's loaded.
 const RELOAD_EVERY: Duration = Duration::from_secs(30);
@@ -35,7 +37,25 @@ fn load(certificate: &Path, key: &Path) -> Result<Arc<CertifiedKey>, String> {
         .map_err(|e| format!("{} with {}: {e}", certificate.display(), key.display()))
 }
 
+/// When `certificate` expires, in seconds since the Unix epoch, or `None` if it doesn't parse.
+fn expires(certificate: &CertificateDer) -> Option<u64> {
+    let parsed = Certificate::from_der(certificate).ok()?;
+    Some(
+        parsed
+            .tbs_certificate()
+            .validity()
+            .not_after
+            .to_unix_duration()
+            .as_secs(),
+    )
+}
+
 impl Reloading {
+    /// When the certificate being served expires, in seconds since the Unix epoch.
+    pub fn expires(&self) -> Option<u64> {
+        expires(self.current.read().end_entity_cert().ok()?)
+    }
+
     pub fn new(certificate: PathBuf, key: PathBuf) -> Result<Arc<Self>, String> {
         let current = RwLock::new(load(&certificate, &key)?);
         Ok(Arc::new(Self {
@@ -85,6 +105,18 @@ mod tests {
     use base64::engine::general_purpose::STANDARD;
 
     use super::*;
+
+    #[test]
+    fn a_certificates_expiry_is_its_not_after() {
+        let certificate = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/certificate.pem");
+        let der = CertificateDer::from_pem_file(certificate).unwrap();
+        // notAfter=Nov  6 21:16:46 2126 GMT, as openssl x509 -enddate reads it.
+        assert_eq!(expires(&der), Some(4_949_673_406));
+        assert_eq!(
+            expires(&CertificateDer::from(vec![0x30, 0x03, 0x02, 0x01, 0x01])),
+            None
+        );
+    }
 
     #[test]
     fn a_key_read_from_another_renewal_than_its_certificate_is_refused() {

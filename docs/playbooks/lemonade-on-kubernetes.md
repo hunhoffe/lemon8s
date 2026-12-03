@@ -366,6 +366,8 @@ The old keys stop working once the pod restarts. With the gateway, also run `kub
 
 ## Collect its metrics
 
+With the gateway, collect Lemonade's metrics through it, as [Watch the hosts on a dashboard](dashboards.md) does: the gateway reads them with the `api-key` and serves them to Prometheus with no key, so Prometheus never holds one, and the rest of this section isn't needed.
+
 Lemonade serves Prometheus metrics at `/metrics`: requests, tokens, time to first token, throughput, and which models are loaded, with llama.cpp's own metrics for each loaded model. Reading them takes the `api-key`, so Prometheus then holds a key that can also call the API. The Prometheus Operator also copies the key into the configuration Secret it generates in Prometheus's namespace, so anyone who can read Secrets there can call the API too. The CPU and memory figures, `lemonade_cpu_usage_percent` and `lemonade_memory_used_gb`, are the host's, not the pod's.
 
 The pod's NetworkPolicy keeps Prometheus out. NetworkPolicies combine, so first admit Prometheus with one of your own. This one admits the Prometheus pods in the `monitoring` namespace; change the selectors to match yours. It opens Lemonade's whole port to them, not only `/metrics`, because a NetworkPolicy can't tell paths apart:
@@ -405,8 +407,6 @@ helm -n lemonade upgrade lemonade deploy/chart/lemonnetes --reset-then-reuse-val
 ```
 
 Prometheus's Targets page then lists `podMonitor/lemonade/lemonade/0` as up, and the query `lemonade_server_up` returns 1.
-
-The gateway serves metrics of its own, totals that need no key, which [Watch the hosts on a dashboard](dashboards.md) collects and shows.
 
 Turn the monitor off with `--set metrics.podMonitor.enabled=false`, in an upgrade, before you remove the Prometheus Operator's CRDs; otherwise every later upgrade and rollback fails. If the CRDs are already gone, apply the PodMonitor CRD again, then upgrade with the monitor off.
 

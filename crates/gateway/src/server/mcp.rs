@@ -618,7 +618,7 @@ mod tests {
             Duration::from_secs(60),
             4,
         )
-        .with_tools(url);
+        .with_tools(Some(url));
         (Arc::new(gateway), received)
     }
 
@@ -894,11 +894,14 @@ mod tests {
             .handle(post(KEY, Some("session-1"), refused))
             .await
             .unwrap();
-        let metrics = gateway.metrics(
-            &Request::get("/metrics")
-                .body(Empty::<Bytes>::new())
-                .unwrap(),
-        );
+        let metrics = gateway
+            .metrics(
+                &Request::get("/metrics")
+                    .body(Empty::<Bytes>::new())
+                    .unwrap(),
+                None,
+            )
+            .await;
         let text = metrics.into_body().collect().await.unwrap().to_bytes();
         let text = String::from_utf8(text.to_vec()).unwrap();
         for sample in [

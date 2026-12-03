@@ -36,8 +36,8 @@ use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
-use hyper_util::server::graceful::GracefulShutdown;
-use tokio::net::TcpListener;
+use hyper_util::server::graceful::{GracefulShutdown, Watcher};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Runtime;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::Semaphore;
@@ -147,19 +147,18 @@ async fn run() -> Result<(), String> {
         std::env::var("L8S_TOOLS_CONFIGMAP").ok(),
     )
     .map_err(|e| e.to_string())?;
-    let mut gateway = Gateway::new(
-        control,
-        lemonade_key,
-        Box::new(move |service| format!("http://{service}.{namespace}.svc:{LEMONADE_PORT}")),
-        BODY_BUDGET,
-        Duration::from_secs(idle_seconds),
-        engine_parallel,
+    let gateway = Arc::new(
+        Gateway::new(
+            control,
+            lemonade_key,
+            Box::new(move |service| format!("http://{service}.{namespace}.svc:{LEMONADE_PORT}")),
+            BODY_BUDGET,
+            Duration::from_secs(idle_seconds),
+            engine_parallel,
+        )
+        .with_tools(std::env::var("L8S_AGENTGATEWAY_URL").ok()),
     );
-    if let Ok(url) = std::env::var("L8S_AGENTGATEWAY_URL") {
-        gateway = gateway.with_tools(url);
-    }
-    let gateway = Arc::new(gateway);
-    tokio::spawn(certificate.watch());
+    tokio::spawn(certificate.clone().watch());
     let listener = TcpListener::bind(LISTEN)
         .await
         .map_err(|e| format!("{LISTEN}: {e}"))?;
@@ -169,10 +168,14 @@ async fn run() -> Result<(), String> {
     let metrics = TcpListener::bind(METRICS)
         .await
         .map_err(|e| format!("{METRICS}: {e}"))?;
-    tokio::spawn(serve_plain(health, server::live));
+    tokio::spawn(serve_plain(health, |request| {
+        std::future::ready(server::live(&request))
+    }));
     let scraped = gateway.clone();
     tokio::spawn(serve_plain(metrics, move |request| {
-        scraped.metrics(request)
+        let scraped = scraped.clone();
+        let expires = certificate.expires();
+        async move { scraped.metrics(&request, expires).await }
     }));
     tracing::info!(listen = %LISTEN, health = %HEALTH, metrics = %METRICS, "serving");
     let mut terminate = signal(SignalKind::terminate()).map_err(|e| e.to_string())?;
@@ -202,17 +205,7 @@ async fn run() -> Result<(), String> {
                 let watcher = graceful.watcher();
                 tokio::spawn(async move {
                     let _held = (permit, admitted);
-                    let Ok(Ok(tls)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await else {
-                        return;
-                    };
-                    let service = service_fn(move |request| gateway.clone().handle(request));
-                    let connection = http1::Builder::new()
-                        .timer(TokioTimer::new())
-                        .header_read_timeout(HEADER_TIMEOUT)
-                        .serve_connection(TokioIo::new(tls), service);
-                    if let Err(error) = watcher.watch(connection).await {
-                        tracing::debug!(%error, "a connection ended with an error");
-                    }
+                    serve_tls(stream, &acceptor, gateway, watcher).await;
                 });
             }
             ended = control_tasks.join_next() => {
@@ -231,11 +224,32 @@ async fn run() -> Result<(), String> {
     Ok(())
 }
 
+/// Serves one front-door connection over TLS until it ends, or until `watcher` says to stop.
+async fn serve_tls(
+    stream: TcpStream,
+    acceptor: &TlsAcceptor,
+    gateway: Arc<Gateway>,
+    watcher: Watcher,
+) {
+    let Ok(Ok(tls)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await else {
+        return;
+    };
+    let service = service_fn(move |request| gateway.clone().handle(request));
+    let connection = http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(HEADER_TIMEOUT)
+        .serve_connection(TokioIo::new(tls), service);
+    if let Err(error) = watcher.watch(connection).await {
+        tracing::debug!(%error, "a connection ended with an error");
+    }
+}
+
 /// Answers plain HTTP on `listener` with `respond`, with connections of its own: a TLS port whose
 /// every connection is taken stays live and scraped, and a stuck runtime doesn't.
-async fn serve_plain<F>(listener: TcpListener, respond: F)
+async fn serve_plain<F, A>(listener: TcpListener, respond: F)
 where
-    F: Fn(&Request<Incoming>) -> Response<server::Body> + Clone + Send + Sync + 'static,
+    F: Fn(Request<Incoming>) -> A + Clone + Send + Sync + 'static,
+    A: Future<Output = Response<server::Body>> + Send + 'static,
 {
     let connections = Arc::new(Semaphore::new(PLAIN_CONNECTIONS));
     loop {
@@ -250,8 +264,8 @@ where
         tokio::spawn(async move {
             let _held = permit;
             let service = service_fn(move |request| {
-                let response = respond(&request);
-                async move { Ok::<_, Infallible>(response) }
+                let response = respond(request);
+                async move { Ok::<_, Infallible>(response.await) }
             });
             let connection = http1::Builder::new()
                 .timer(TokioTimer::new())
@@ -276,7 +290,9 @@ mod tests {
     async fn the_health_port_answers_the_liveness_probe_however_many_probes_came_before() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        tokio::spawn(serve_plain(listener, server::live));
+        tokio::spawn(serve_plain(listener, |request| {
+            std::future::ready(server::live(&request))
+        }));
         for _ in 0..PLAIN_CONNECTIONS * 2 {
             let mut probe = TcpStream::connect(address).await.unwrap();
             probe
