@@ -48,7 +48,7 @@ MESSAGE = {
     ],
 }
 
-# gateway.yaml's models for Lemonade's other engines, served at the finance label, by route.
+# engines.yaml's models for Lemonade's other engines, served at the finance label, by route.
 ENGINES = {
     "embeddings": "nomic-embed-text-v1-GGUF",
     "rerank": "jina-reranker-v1-tiny-en-GGUF",
@@ -57,6 +57,9 @@ ENGINES = {
 }
 
 SPOKEN = "The quick brown fox jumps over the lazy dog."
+
+# Kokoro reading SPOKEN, as a 16 kHz, 16-bit WAV, for jobs that don't run Kokoro.
+RECORDING = pathlib.Path(__file__).with_name("speech.wav")
 
 # Seconds for a first request, which may start an engine.
 FIRST_USE = 600
@@ -623,11 +626,19 @@ def test_no_engine_changes_its_label_or_service_in_place(gateway, kind, spec, re
 
 
 def test_the_model_list_shows_what_the_key_may_use(gateway, model, keys):
+    values = json.loads(
+        subprocess.run(
+            ["helm", "-n", "lemonade", "get", "values", "lemonade", "-o", "json"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+    )
+    served = {e["model"] for e in values["engines"] if e["tags"] == ["finance"]}
     status, models, _ = gateway.call("/v1/models", key=keys["finance"])
     assert status == 200, models
-    assert sorted(m["id"] for m in models["data"]) == sorted(
-        [model, *ENGINES.values()]
-    ), models
+    assert model in served, served
+    assert sorted(m["id"] for m in models["data"]) == sorted(served), models
     assert models["data"][0]["created"] > 0, models
     status, models, _ = gateway.call("/v1/models", key=keys["legal"])
     assert status == 200, models
@@ -927,14 +938,23 @@ def test_the_reranker_puts_the_relevant_document_first(gateway, keys):
     assert best["index"] == 1, body
 
 
+@pytest.mark.kokoro
 def test_text_to_speech_reads_the_sentence_aloud(spoken):
     with wave.open(io.BytesIO(spoken)) as reader:
         seconds = reader.getnframes() / reader.getframerate()
     assert 1.5 < seconds < 10, seconds
 
 
-def test_speech_to_text_writes_down_what_was_said(gateway, keys, spoken):
-    data, content_type = form({"model": ENGINES["audio/transcriptions"]}, spoken)
+@pytest.mark.parametrize(
+    "source", ["recording", pytest.param("kokoro", marks=pytest.mark.kokoro)]
+)
+def test_speech_to_text_writes_down_what_was_said(request, gateway, keys, source):
+    wav = (
+        RECORDING.read_bytes()
+        if source == "recording"
+        else request.getfixturevalue("spoken")
+    )
+    data, content_type = form({"model": ENGINES["audio/transcriptions"]}, wav)
     request = gateway.request(
         "/v1/audio/transcriptions",
         data=data,

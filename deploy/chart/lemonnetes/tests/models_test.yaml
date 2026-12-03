@@ -343,6 +343,46 @@ tests:
       - failedTemplate:
           errorPattern: "'../../etc/passwd' does not match pattern"
 
+  - it: pins a hidden file, as a kokoro index may name one
+    template: download.yaml
+    documentIndex: 0
+    set:
+      models:
+        - name: kokoro-v1
+          recipe: kokoro
+          checkpoints:
+            main:
+              checkpoint: mikkoph/kokoro-onnx
+              files:
+                index.json: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                .voices.bin: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+                onnx/.model.onnx: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+    asserts:
+      - equal:
+          path: data["model-0-main.sha256"]
+          value: |
+            bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  .voices.bin
+            aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  index.json
+            cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc  onnx/.model.onnx
+
+  - it: refuses a file path with a part that is . or starts with ..
+    template: configmap.yaml
+    set:
+      models:
+        - name: Qwen3-0.6B
+          recipe: llamacpp
+          checkpoints:
+            main:
+              checkpoint: unsloth/Qwen3-0.6B-GGUF:Q4_0
+              files:
+                onnx/./model.onnx: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+                ..hidden: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+    asserts:
+      - failedTemplate:
+          errorPattern: "'onnx/./model.onnx' does not match pattern"
+      - failedTemplate:
+          errorPattern: "'..hidden' does not match pattern"
+
   - it: refuses a name with a space
     template: configmap.yaml
     set:

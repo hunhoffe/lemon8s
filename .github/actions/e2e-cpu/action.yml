@@ -9,7 +9,7 @@ inputs:
     description: The cluster cluster.sh started, for loading the gateway's image into it.
     default: ""
   gateway:
-    description: Build the gateway, install it with two engines, and test through it with keys from the CLI.
+    description: Build the gateway, install it with the engines in tests/e2e/engines.json, and test through it with keys from the CLI.
     default: "true"
   install-as:
     description: Who installs the chart, cluster-admin or namespace-admin, after a cluster admin applies the cluster-scoped objects as the playbook says.
@@ -20,6 +20,9 @@ inputs:
   slow:
     description: Also run the tests marked slow, which download more than 1 GB.
     default: "false"
+  engines:
+    description: The engines in tests/e2e/engines.json to install, by name, separated by spaces, or empty for all. Without Kokoro, the tests marked kokoro are skipped.
+    default: ""
 
 runs:
   using: composite
@@ -39,6 +42,7 @@ runs:
         FLAVOR: ${{ inputs.flavor }}
         LOAD_BALANCER: ${{ inputs.load-balancer }}
         INSTALL_AS: ${{ inputs.install-as }}
+        ENGINES: ${{ inputs.engines }}
       run: |
         # On Windows, the job has already loaded the image and the CLI that a Linux job built.
         if [ "$RUNNER_OS" != Windows ]; then
@@ -60,6 +64,23 @@ runs:
             echo "tls: {dnsNames: [localhost]}"
           fi
         } > "$RUNNER_TEMP/gateway.yaml"
+        # The engines asked for, with only the models they serve; Helm replaces lists, so both are written whole.
+        python - > "$RUNNER_TEMP/engines.json" <<'EOF'
+        import json
+        import os
+
+        with open("tests/e2e/engines.json", encoding="utf-8") as file:
+            values = json.load(file)
+        keep = os.environ["ENGINES"].split()
+        unknown = set(keep) - {engine["name"] for engine in values["engines"]}
+        if unknown:
+            raise SystemExit(f"tests/e2e/engines.json has no engines {sorted(unknown)}")
+        if keep:
+            values["engines"] = [e for e in values["engines"] if e["name"] in keep]
+            served = {engine["model"] for engine in values["engines"]}
+            values["models"] = [m for m in values["models"] if m["name"] in served]
+        print(json.dumps(values))
+        EOF
 
     - name: Install agent-sandbox, which the gateway's tools need, as the playbook does
       if: inputs.gateway == 'true'
@@ -88,7 +109,7 @@ runs:
         kubectl label namespace lemonade pod-security.kubernetes.io/enforce=restricted
         values=(-f tests/e2e/models.yaml)
         if [ -z "$UPGRADE_FROM" ] && [ "$GATEWAY" = true ]; then
-          values+=(-f tests/e2e/gateway.yaml -f "$RUNNER_TEMP/gateway.yaml")
+          values+=(-f tests/e2e/gateway.yaml -f "$RUNNER_TEMP/engines.json" -f "$RUNNER_TEMP/gateway.yaml")
         else
           values+=(--set gateway.enabled=false)
         fi
@@ -127,7 +148,7 @@ runs:
         # Helm installs crds/ only on a first install, so an upgrade applies them as the playbook says.
         kubectl apply --server-side --force-conflicts --field-manager=helm -f deploy/chart/lemonnetes/crds/
         helm -n lemonade upgrade lemonade deploy/chart/lemonnetes --reset-then-reuse-values --set "devices.amd\.com/gpu=0" --set backend=cpu -f tests/e2e/models.yaml \
-          -f tests/e2e/gateway.yaml -f "$RUNNER_TEMP/gateway.yaml"
+          -f tests/e2e/gateway.yaml -f "$RUNNER_TEMP/engines.json" -f "$RUNNER_TEMP/gateway.yaml"
         kubectl -n lemonade rollout status deploy/lemonade-gateway --timeout=5m
         [ -z "$(kubectl -n lemonade get deploy lemonade -o jsonpath='{.spec.template.spec.containers[0].resources.limits}')" ]
         kubectl -n lemonade rollout status deploy/lemonade --timeout=15m
@@ -286,6 +307,7 @@ runs:
         kubectl -n lemonade wait --for=delete "session/$expired" --timeout=2m
         kubectl -n lemonade get modeldeployments
         if [ "$SLOW" = true ]; then markers=""; else markers="not slow"; fi
+        grep -q '"recipe": "kokoro"' "$RUNNER_TEMP/engines.json" || markers="${markers:+$markers and }not kokoro"
         python -m pytest tests/e2e/test_gateway.py tests/e2e/test_tools.py --backend cpu --model Qwen3-0.6B --gateway "$url" --upgrades -m "$markers"
 
     - name: The download Job, which takes turns with Lemonade; a wrong pin fails the upgrade, and an added model downloads before Lemonade serves it

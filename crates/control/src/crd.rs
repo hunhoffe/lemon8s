@@ -231,8 +231,8 @@ impl JsonSchema for Files {
             "maxProperties": 64,
             "additionalProperties": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
             "x-kubernetes-validations": [{
-                "rule": "self.all(path, path.size() <= 512 && path.matches('^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$'))",
-                "message": "a file is a relative path, and no part of it starts with a dot",
+                "rule": "self.all(path, path.size() <= 512 && path.matches('^[.]?[A-Za-z0-9_-][A-Za-z0-9._-]*(/[.]?[A-Za-z0-9_-][A-Za-z0-9._-]*)*$'))",
+                "message": "a file is a relative path, and no part of it is . or starts with ..",
             }],
         })
     }
