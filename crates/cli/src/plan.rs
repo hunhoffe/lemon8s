@@ -7,7 +7,7 @@ use std::io::ErrorKind;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use aws_lc_rs::digest::{SHA256, digest};
 use k8s_openapi::api::apps::v1::Deployment;
@@ -34,6 +34,8 @@ pub struct Run {
     pub stdin_sha256: Option<&'static str>,
     /// Replaced only once the command succeeds, by a file only you may read.
     pub stdout: Option<PathBuf>,
+    /// How long the command may run before l8s stops it, and says `stuck` of it.
+    pub deadline: Option<(Duration, &'static str)>,
 }
 
 impl Run {
@@ -44,6 +46,7 @@ impl Run {
             stdin: None,
             stdin_sha256: None,
             stdout: None,
+            deadline: None,
         }
     }
 
@@ -100,7 +103,24 @@ impl Run {
                         .write_all(bytes)
                         .map_err(|e| format!("{program}: {e}"))?;
                 }
-                child.wait().map_err(|e| format!("{program}: {e}"))
+                let Some((limit, stuck)) = self.deadline else {
+                    return child.wait().map_err(|e| format!("{program}: {e}"));
+                };
+                let started = Instant::now();
+                loop {
+                    if let Some(status) = child.try_wait().map_err(|e| format!("{program}: {e}"))? {
+                        return Ok(status);
+                    }
+                    if started.elapsed() >= limit {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err(format!(
+                            "{program} didn't return within {}; {stuck}",
+                            spoken(limit)
+                        ));
+                    }
+                    std::thread::sleep(Duration::from_millis(200));
+                }
             });
         match (ran, &self.stdout, partial) {
             (Ok(status), Some(path), Some(partial)) if status.success() => {
@@ -210,7 +230,7 @@ impl fmt::Display for Kube {
             Kube::WaitNode => write!(
                 f,
                 "wait for a Node to be Ready, for at most {}",
-                minutes(NODE_TIMEOUT)
+                spoken(NODE_TIMEOUT)
             ),
             Kube::Namespace(name) => write!(
                 f,
@@ -222,14 +242,17 @@ impl fmt::Display for Kube {
             } => write!(
                 f,
                 "wait for Deployment {namespace}/{deployment} to roll out, for at most {}",
-                minutes(ROLLOUT_TIMEOUT)
+                spoken(ROLLOUT_TIMEOUT)
             ),
         }
     }
 }
 
-fn minutes(duration: Duration) -> String {
-    format!("{} min", duration.as_secs() / 60)
+fn spoken(duration: Duration) -> String {
+    match duration.as_secs() {
+        seconds if seconds % 60 == 0 => format!("{} min", seconds / 60),
+        seconds => format!("{seconds} s"),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -255,7 +278,10 @@ impl Step {
 impl fmt::Display for Step {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Step::Run(run) | Step::Helm(run) => write!(f, "{run}"),
+            Step::Run(run) | Step::Helm(run) => match run.deadline {
+                Some((limit, _)) => write!(f, "{run}, stopped after {}", spoken(limit)),
+                None => write!(f, "{run}"),
+            },
             Step::Write { path, file } => write!(
                 f,
                 "{}: {}",
@@ -339,7 +365,7 @@ impl Kube {
                 };
                 tokio::time::timeout(NODE_TIMEOUT, ready)
                     .await
-                    .map_err(|_| format!("no Node was Ready after {}", minutes(NODE_TIMEOUT)))
+                    .map_err(|_| format!("no Node was Ready after {}", spoken(NODE_TIMEOUT)))
             }
             Kube::Namespace(name) => {
                 let namespace = Namespace {
@@ -379,7 +405,7 @@ impl Kube {
                     Ok(Err(e)) => Err(format!("watching Deployment {deployment}: {e}")),
                     Err(_) => Err(format!(
                         "Deployment {deployment} didn't roll out in {}; l8s status says why",
-                        minutes(ROLLOUT_TIMEOUT)
+                        spoken(ROLLOUT_TIMEOUT)
                     )),
                 }
             }
@@ -492,6 +518,22 @@ mod tests {
         );
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_past_its_deadline_is_stopped_and_says_what_to_do() {
+        let mut hangs = Run::new(["sleep", "30"]);
+        hangs.deadline = Some((Duration::from_secs(1), "quit it, and try again"));
+        let started = Instant::now();
+        assert_eq!(
+            hangs.run().unwrap_err(),
+            "sleep didn't return within 1 s; quit it, and try again"
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let mut quick = Run::new(["true"]);
+        quick.deadline = Some((Duration::from_secs(10), "quit it, and try again"));
+        quick.run().unwrap();
     }
 
     #[cfg(unix)]

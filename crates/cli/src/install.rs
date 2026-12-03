@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use serde_json::json;
 
@@ -19,6 +20,8 @@ pub const K3S_KUBECONFIG: &str = "/etc/rancher/k3s/k3s.yaml";
 /// The Kubernetes Rancher Desktop runs, as CI tests it.
 pub const RANCHER_DESKTOP_KUBERNETES: &str = "1.37.1";
 pub const RANCHER_DESKTOP_CONTEXT: &str = "rancher-desktop";
+/// How long Rancher Desktop may take to start, as CI allows it; its start can hang on Windows.
+pub const RANCHER_DESKTOP_START: Duration = Duration::from_mins(6);
 const DEVICE_PLUGIN_REPO: &str = "https://rocm.github.io/k8s-device-plugin";
 const DEVICE_PLUGIN_VERSION: &str = "0.22.0";
 const DEVICE_PLUGIN_IMAGE_TAG: &str =
@@ -165,7 +168,7 @@ pub fn plan(
         file.context = None;
     }
     if rancher_desktop {
-        steps.push(Step::Run(Run::new([
+        let mut start = Run::new([
             "rdctl".to_owned(),
             "start".to_owned(),
             "--no-modal-dialogs".to_owned(),
@@ -173,7 +176,18 @@ pub fn plan(
             format!("--kubernetes.version={RANCHER_DESKTOP_KUBERNETES}"),
             "--container-engine.name=containerd".to_owned(),
             "--wait".to_owned(),
-        ])));
+            format!(
+                "--wait-timeout={}s",
+                RANCHER_DESKTOP_START
+                    .saturating_sub(Duration::from_secs(30))
+                    .as_secs()
+            ),
+        ]);
+        start.deadline = Some((
+            RANCHER_DESKTOP_START,
+            "Rancher Desktop may be stuck starting: quit it, run wsl --shutdown, and run l8s install again",
+        ));
+        steps.push(Step::Run(start));
         file.context = Some(RANCHER_DESKTOP_CONTEXT.to_owned());
     }
     steps.push(Step::Write {
