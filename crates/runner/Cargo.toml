@@ -31,3 +31,4 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["f
 
 [dev-dependencies]
 http-body-util = "0.1"
+tokio = { version = "1", features = ["test-util"] }
