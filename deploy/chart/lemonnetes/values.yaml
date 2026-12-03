@@ -121,7 +121,7 @@ tools:
       limits:
         memory: 256Mi
     sandbox:
-      # An image with python3 and sh: its readiness check runs python3.
+      # An image with python3, sh, and cat: its readiness check runs python3.
       image: docker.io/library/python:3.14-slim-trixie@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604
       # Cluster DNS's Service address, which a new sandbox must fail to reach before it takes a
       # program. Empty: read at install from kube-system's Service labeled k8s-app: kube-dns; set it

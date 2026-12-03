@@ -347,3 +347,21 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "set tools.codeRunner.sandbox.dnsServiceIP"
+
+  - it: keeps the sandbox namespace's default name within 63 characters for a long release namespace
+    template: cluster.yaml
+    release:
+      namespace: a-team-namespace-whose-name-takes-most-of-the-sixty-three-chars
+    documentSelector: {path: kind, value: Namespace}
+    asserts:
+      - matchRegex:
+          path: metadata.name
+          pattern: "^a-team-namespace-whose-name-takes-most-of-th-[0-9a-f]{8}-sandboxes$"
+
+  - it: keeps a sandbox's /tmp in memory, so its size limit holds
+    template: cluster.yaml
+    documentSelector: {path: kind, value: SandboxTemplate}
+    asserts:
+      - equal:
+          path: spec.podTemplate.spec.volumes[0].emptyDir
+          value: {medium: Memory, sizeLimit: 64Mi}

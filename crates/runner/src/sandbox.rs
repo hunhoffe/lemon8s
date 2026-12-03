@@ -55,12 +55,22 @@ impl Language {
         }
     }
 
-    /// The command that runs a program read from stdin. Python writes as it goes, as a terminal
-    /// shows it, so a run out of time returns what it printed.
+    /// The command that runs a program read from stdin. It saves the whole program first: an exec
+    /// whose process exits with more stdin unread than the node buffers never sends its status.
+    /// Python writes as it goes, as a terminal shows it, so a run out of time returns what it
+    /// printed.
     fn command(self) -> &'static [&'static str] {
         match self {
-            Self::Python => &["python3", "-u", "-"],
-            Self::Shell => &["sh", "-s"],
+            Self::Python => &[
+                "sh",
+                "-c",
+                "cat > /tmp/program.py && exec python3 -u /tmp/program.py",
+            ],
+            Self::Shell => &[
+                "sh",
+                "-c",
+                "cat > /tmp/program.sh && exec sh /tmp/program.sh",
+            ],
         }
     }
 }
@@ -309,9 +319,6 @@ impl Sandboxes {
         let program = code.as_bytes().to_vec();
         let mut kept_out = Output::default();
         let mut kept_err = Output::default();
-        // The write runs beside the reads, so a program that writes before it has read all its
-        // input never waits on it. One that exits without reading it all breaks the write, and
-        // its status still says how it ended.
         let finished = tokio::time::timeout(self.limit, async {
             let (_, read_out, read_err, status) = tokio::join!(
                 async move {
@@ -552,15 +559,9 @@ mod tests {
     }
 
     #[test]
-    fn languages_are_python_and_shell_read_from_stdin() {
-        assert_eq!(
-            Language::parse("python").map(Language::command),
-            Some(&["python3", "-u", "-"][..])
-        );
-        assert_eq!(
-            Language::parse("shell").map(Language::command),
-            Some(&["sh", "-s"][..])
-        );
+    fn languages_are_python_and_shell() {
+        assert_eq!(Language::parse("python"), Some(Language::Python));
+        assert_eq!(Language::parse("shell"), Some(Language::Shell));
         assert_eq!(Language::parse("node"), None);
     }
 }

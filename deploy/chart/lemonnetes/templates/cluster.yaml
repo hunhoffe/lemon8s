@@ -201,7 +201,10 @@ spec:
               mountPath: /tmp
       volumes:
         - name: tmp
+          # In memory, so the limit holds and counts against the sandbox's memory: on disk it's only
+          # a threshold the kubelet evicts past, after a program has written beyond it.
           emptyDir:
+            medium: Memory
             sizeLimit: 64Mi
 ---
 # Started ahead, so a sandbox's NetworkPolicy applies before a call claims it; each claim takes a pod no

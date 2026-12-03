@@ -110,7 +110,7 @@ models:
 
 The file holds the key, so only you should read it. `caBundlePath` adds the certificate to the public CAs for this model's requests only; Continue's other models and connections don't trust it. Without it, the chat fails with "Connection error.", since Continue can't verify the gateway's certificate.
 
-Chat works through the gateway's `/v1/chat/completions`, and so do edits and applies, which use chat. Autocomplete and codebase indexing don't yet: they need `/v1/completions` and embeddings, which the gateway doesn't serve ([More routes](../../ROADMAP.md#more-routes)).
+Chat works through the gateway's `/v1/chat/completions`, and so do edits and applies, which use chat. Autocomplete doesn't yet: it needs `/v1/completions`, which the gateway doesn't serve ([More routes](../../ROADMAP.md#more-routes)). Codebase indexing needs embeddings, which the gateway serves from an engine of an embedding model; it hasn't been tried with Continue.
 
 ## n8n
 

@@ -9,7 +9,7 @@ inputs:
     description: The cluster cluster.sh started, for loading the gateway's image into it.
     default: ""
   gateway:
-    description: Build the gateway, install it with two engines, and test through it with keys from the CLI.
+    description: Build the gateway, install it with the engines in tests/e2e/engines.json, and test through it with keys from the CLI.
     default: "true"
   install-as:
     description: Who installs the chart, cluster-admin or namespace-admin, after a cluster admin applies the cluster-scoped objects as the playbook says.
@@ -20,6 +20,9 @@ inputs:
   slow:
     description: Also run the tests marked slow, which download more than 1 GB.
     default: "false"
+  engines:
+    description: The engines in tests/e2e/engines.json to install, by name, separated by spaces, or empty for all. Without Kokoro, the tests marked kokoro are skipped.
+    default: ""
 
 runs:
   using: composite
@@ -39,6 +42,7 @@ runs:
         FLAVOR: ${{ inputs.flavor }}
         LOAD_BALANCER: ${{ inputs.load-balancer }}
         INSTALL_AS: ${{ inputs.install-as }}
+        ENGINES: ${{ inputs.engines }}
       run: |
         # On Windows, the job has already loaded the images and the CLI that a Linux job built.
         if [ "$RUNNER_OS" != Windows ]; then
@@ -63,6 +67,23 @@ runs:
             echo "tls: {dnsNames: [localhost]}"
           fi
         } > "$RUNNER_TEMP/gateway.yaml"
+        # The engines asked for, with only the models they serve; Helm replaces lists, so both are written whole.
+        python - > "$RUNNER_TEMP/engines.json" <<'EOF'
+        import json
+        import os
+
+        with open("tests/e2e/engines.json", encoding="utf-8") as file:
+            values = json.load(file)
+        keep = os.environ["ENGINES"].split()
+        unknown = set(keep) - {engine["name"] for engine in values["engines"]}
+        if unknown:
+            raise SystemExit(f"tests/e2e/engines.json has no engines {sorted(unknown)}")
+        if keep:
+            values["engines"] = [e for e in values["engines"] if e["name"] in keep]
+            served = {engine["model"] for engine in values["engines"]}
+            values["models"] = [m for m in values["models"] if m["name"] in served]
+        print(json.dumps(values))
+        EOF
 
     - name: Install agent-sandbox, which the gateway's tools need, as the playbook does
       if: inputs.gateway == 'true'
@@ -91,7 +112,7 @@ runs:
         kubectl label namespace lemonade pod-security.kubernetes.io/enforce=restricted
         values=(-f tests/e2e/models.yaml)
         if [ -z "$UPGRADE_FROM" ] && [ "$GATEWAY" = true ]; then
-          values+=(-f tests/e2e/gateway.yaml -f "$RUNNER_TEMP/gateway.yaml")
+          values+=(-f tests/e2e/gateway.yaml -f "$RUNNER_TEMP/engines.json" -f "$RUNNER_TEMP/gateway.yaml")
         else
           values+=(--set gateway.enabled=false)
         fi
@@ -130,7 +151,7 @@ runs:
         # Helm installs crds/ only on a first install, so an upgrade applies them as the playbook says.
         kubectl apply --server-side --force-conflicts --field-manager=helm -f deploy/chart/lemonnetes/crds/
         helm -n lemonade upgrade lemonade deploy/chart/lemonnetes --reset-then-reuse-values --set "devices.amd\.com/gpu=0" --set backend=cpu -f tests/e2e/models.yaml \
-          -f tests/e2e/gateway.yaml -f "$RUNNER_TEMP/gateway.yaml"
+          -f tests/e2e/gateway.yaml -f "$RUNNER_TEMP/engines.json" -f "$RUNNER_TEMP/gateway.yaml"
         kubectl -n lemonade rollout status deploy/lemonade-gateway --timeout=5m
         [ -z "$(kubectl -n lemonade get deploy lemonade -o jsonpath='{.spec.template.spec.containers[0].resources.limits}')" ]
         kubectl -n lemonade rollout status deploy/lemonade --timeout=15m
@@ -237,6 +258,8 @@ runs:
         export PATH="$RUNNER_TEMP/bin:$PATH"
         l8s user add ana --clearance finance,legal
         l8s user add lee --clearance legal
+        # Four people at one label, who share its engine's slots. On a runner's CPU, eight can wait past the gateway's 30 s for a slot.
+        for n in $(seq 4); do l8s user add "teller-$n" --clearance finance; done
         l8s user list
         # Keys are issued as a member of l8s:operators, as the admission policy requires.
         export L8S_AS=ci-operator L8S_AS_GROUPS=l8s:operators
@@ -246,6 +269,7 @@ runs:
         KEY_LEGAL=$(l8s key create --user lee --label legal --expires 1h)
         KEY_CLOSED=$(l8s key create --user lee --label legal --expires 1h)
         printf '%s' "$KEY_CLOSED" | l8s key close
+        KEYS_TELLERS=$(for n in $(seq 4); do l8s key create --user "teller-$n" --label finance --expires 1h; done)
         # A key past its expiry, made as an operator could, without the CLI's margin.
         KEY_EXPIRED=l8s-$(openssl rand -hex 32)
         expired=$(printf '%s' "$KEY_EXPIRED" | sha256sum | cut -d' ' -f1)
@@ -270,7 +294,7 @@ runs:
           exit 1
         fi
         grep -F 'no User nobody in lemonade: l8s user add nobody makes one' <<< "$missing"
-        export KEY_PUBLIC KEY_FINANCE KEY_FINANCE_LEGAL KEY_LEGAL KEY_CLOSED KEY_EXPIRED
+        export KEY_PUBLIC KEY_FINANCE KEY_FINANCE_LEGAL KEY_LEGAL KEY_CLOSED KEY_EXPIRED KEYS_TELLERS
         if [ "$LOAD_BALANCER" = true ]; then
           kubectl -n lemonade wait --for=jsonpath='{.status.loadBalancer.ingress}' svc/lemonade --timeout=2m
           eval "$(l8s env --shell sh)"
@@ -287,6 +311,7 @@ runs:
         kubectl -n lemonade wait --for=delete "session/$expired" --timeout=2m
         kubectl -n lemonade get modeldeployments
         if [ "$SLOW" = true ]; then markers=""; else markers="not slow"; fi
+        grep -q '"recipe": "kokoro"' "$RUNNER_TEMP/engines.json" || markers="${markers:+$markers and }not kokoro"
         python -m pytest tests/e2e/test_gateway.py tests/e2e/test_tools.py --backend cpu --model Qwen3-0.6B --gateway "$url" --upgrades -m "$markers"
 
     - name: The download Job, which takes turns with Lemonade; a wrong pin fails the upgrade, and an added model downloads before Lemonade serves it
