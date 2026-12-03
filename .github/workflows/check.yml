@@ -588,6 +588,61 @@ jobs:
           K0S: docker exec -i k0s k0s
         run: bash deploy/coder/demo.sh --distribution "$FLAVOR" --workspace tests/e2e/workspace --gateway-image l8s-gateway:ci --release lemonade
 
+      - name: On kind, the Connect apps playbook's Open WebUI as written, an answer through its API, and what its pod reaches
+        if: matrix.flavor == 'kind'
+        timeout-minutes: 20
+        run: |
+          script=$RUNNER_TEMP/open-webui.sh
+          awk '/^## /{on = $0 == "## Open WebUI"} on && /^   ```$/{code = 0} on && code{print substr($0, 4)} on && /^   ```bash$/{code = 1}' docs/playbooks/connect-apps.md > "$script"
+          grep -qF 'helm install open-webui ' "$script" ||
+            { echo "::error::Connect apps no longer installs Open WebUI as this job expects; update the job with it"; exit 1; }
+          cp "$RUNNER_TEMP/bin/l8s" .
+          export L8S_AS=ci-operator L8S_AS_GROUPS=l8s:operators
+          bash -euo pipefail "$script"
+          # Open WebUI's model connections (aiohttp) and its MCP client (httpx2) each trust only the gateway's CA, and the MCP client verifies the gateway.
+          # The probe imports Open WebUI's settings, which need a secret key; the server's own stays in its process.
+          trust=$(kubectl -n open-webui exec -i open-webui-0 -c open-webui -- env WEBUI_SECRET_KEY=ci PYTHONPATH=/app/backend python3 - <<'EOF'
+          import asyncio
+          import ssl
+
+          from open_webui import env
+          from open_webui.utils.mcp.client import create_httpx_client
+
+          gateway = ssl.create_default_context(cafile="/etc/l8s/ca.crt").get_ca_certs()
+
+
+          async def mcp():
+              async with create_httpx_client() as client:
+                  trusted = client._transport._pool._ssl_context.get_ca_certs()
+                  return trusted, (await client.get("https://lemonade.lemonade.svc:13308/readyz")).status_code
+
+
+          trusted, status = asyncio.run(mcp())
+          models = env.AIOHTTP_CLIENT_SESSION_SSL.get_ca_certs() == gateway
+          print(f"models trust only the gateway's CA: {models}; MCP trusts only the gateway's CA: {trusted == gateway}; MCP to the gateway: {status}")
+          EOF
+          )
+          echo "$trust"
+          grep -qxF "models trust only the gateway's CA: True; MCP trusts only the gateway's CA: True; MCP to the gateway: 200" <<< "$trust"
+          curl -sf --retry 30 --retry-delay 2 --retry-all-errors -o /dev/null http://localhost:8080/health
+          # The first account administers Open WebUI, as a person makes it in the browser.
+          token=$(curl -sf -H 'Content-Type: application/json' -d '{"name": "Ana", "email": "ana@example.com", "password": "ci-password"}' \
+            http://localhost:8080/api/v1/auths/signup | jq -e -r .token)
+          curl -sfN -H "Authorization: Bearer $token" -H 'Content-Type: application/json' http://localhost:8080/api/chat/completions \
+            -d '{"model": "Qwen3-0.6B", "stream": true, "messages": [{"role": "user", "content": "What is 7 times 6? Answer with the number only."}]}' > "$RUNNER_TEMP/open-webui.sse"
+          answer=$(sed -n 's/^data: //p' "$RUNNER_TEMP/open-webui.sse" | grep -vxF '[DONE]' | jq -j '.choices[0].delta.content // empty')
+          echo "Open WebUI's answer, streamed through the gateway: $answer"
+          grep -q 42 <<< "$answer"
+          lemonade=$(kubectl -n lemonade get pod -l app.kubernetes.io/component=lemonade -o jsonpath='{.items[0].status.podIP}')
+          reach() {
+            kubectl -n open-webui exec open-webui-0 -c open-webui -- curl -s -m 5 -o /dev/null -w '%{http_code}' "$@" || true
+          }
+          gateway=$(reach --cacert /etc/l8s/ca.crt https://lemonade.lemonade.svc:13308/readyz)
+          internet=$(reach https://github.com)
+          direct=$(reach "http://$lemonade:13305/live")
+          echo "From Open WebUI's pod, the gateway answers $gateway, the internet $internet, and Lemonade's pod $direct, where 000 is no answer."
+          [ "$gateway" = 200 ] && [ "$internet" = 000 ] && [ "$direct" = 000 ]
+
       - name: Cluster state
         if: ${{ !success() }}
         run: bash .github/scripts/cluster-state.sh "$FLAVOR"
