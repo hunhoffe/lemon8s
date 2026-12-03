@@ -132,7 +132,10 @@ def kubectl(*args: str) -> str:
         Its standard output.
     """
     return subprocess.run(
-        ["kubectl", "-n", "lemonade", *args], check=True, capture_output=True, text=True
+        ["kubectl", "-n", "lemonade", *args],
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
     ).stdout
 
 
@@ -173,8 +176,48 @@ def pytest_configure(config: pytest.Config) -> None:
     )
     config.addinivalue_line(
         "markers",
-        "kokoro: needs the Kokoro engine, which the Windows job doesn't install",
+        "engines(*names): needs these engines; deselected where the install lacks any of them",
     )
+
+
+def declared_engines() -> set[str] | None:
+    """The engines the install declares in its values.
+
+    Returns:
+        Their names, or `None` if Helm can't read the install.
+    """
+    read = subprocess.run(
+        ["helm", "-n", "lemonade", "get", "values", "lemonade", "-o", "json"],
+        check=False,
+        capture_output=True,
+        encoding="utf-8",
+    )
+    if read.returncode != 0:
+        return None
+    return {engine["name"] for engine in json.loads(read.stdout).get("engines") or []}
+
+
+def pytest_collection_modifyitems(
+    config: pytest.Config, items: list[pytest.Item]
+) -> None:
+    # A hung test fails with its name and its threads' stacks, in time for the job to report it;
+    # a thread, unlike a signal, also ends one on Windows.
+    for item in items:
+        if item.get_closest_marker("timeout") is None:
+            item.add_marker(pytest.mark.timeout(600, method="thread"))
+    needing = [item for item in items if item.get_closest_marker("engines")]
+    declared = declared_engines() if needing else None
+    if declared is None:
+        return
+    missing = [
+        item
+        for item in needing
+        if not {name for m in item.iter_markers("engines") for name in m.args}
+        <= declared
+    ]
+    if missing:
+        config.hook.pytest_deselected(items=missing)
+        items[:] = [item for item in items if item not in missing]
 
 
 @pytest.fixture(scope="session")

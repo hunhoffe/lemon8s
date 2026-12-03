@@ -24,7 +24,7 @@ inputs:
     description: Also run the tests marked slow, which download more than 1 GB.
     default: "false"
   engines:
-    description: The engines in tests/e2e/engines.json to install, by name, separated by spaces, or empty for all. Without Kokoro, the tests marked kokoro are skipped.
+    description: The engines in tests/e2e/engines.json to install, by name, separated by spaces, or empty for all; with hosts, only those whose recipe is llamacpp. A test marked with engines the install doesn't declare is deselected.
     default: ""
 
 runs:
@@ -46,6 +46,7 @@ runs:
         LOAD_BALANCER: ${{ inputs.load-balancer }}
         INSTALL_AS: ${{ inputs.install-as }}
         ENGINES: ${{ inputs.engines }}
+        HOSTS: ${{ inputs.hosts }}
       run: |
         # On Windows, the job has already loaded the image and the CLI that a Linux job built.
         if [ "$RUNNER_OS" != Windows ]; then
@@ -74,14 +75,18 @@ runs:
 
         with open("tests/e2e/engines.json", encoding="utf-8") as file:
             values = json.load(file)
-        keep = os.environ["ENGINES"].split()
-        unknown = set(keep) - {engine["name"] for engine in values["engines"]}
+        engines = {engine["name"]: engine for engine in values["engines"]}
+        keep = os.environ["ENGINES"].split() or list(engines)
+        unknown = set(keep) - set(engines)
         if unknown:
             raise SystemExit(f"tests/e2e/engines.json has no engines {sorted(unknown)}")
-        if keep:
-            values["engines"] = [e for e in values["engines"] if e["name"] in keep]
-            served = {engine["model"] for engine in values["engines"]}
-            values["models"] = [m for m in values["models"] if m["name"] in served]
+        if os.environ["HOSTS"] == "true":
+            # Hosts serve llamacpp models only, for now, and hosts.yaml places their engines.
+            recipes = {model["name"]: model["recipe"] for model in values["models"]}
+            keep = [name for name in keep if recipes[engines[name]["model"]] == "llamacpp"]
+        values["engines"] = [engine for engine in values["engines"] if engine["name"] in keep]
+        served = {engine["model"] for engine in values["engines"]}
+        values["models"] = [model for model in values["models"] if model["name"] in served]
         print(json.dumps(values))
         EOF
 
@@ -345,7 +350,6 @@ runs:
         kubectl -n lemonade wait --for=delete "session/$expired" --timeout=2m
         kubectl -n lemonade get modeldeployments
         if [ "$SLOW" = true ]; then markers=""; else markers="not slow"; fi
-        grep -q '"recipe": "kokoro"' "$RUNNER_TEMP/engines.json" || markers="${markers:+$markers and }not kokoro"
         if [ "$HOSTS" = true ]; then
           export REGISTRY_CA=$RUNNER_TEMP/registry/ca.crt
           python -m pytest tests/e2e/test_gateway.py tests/e2e/test_hosts.py tests/e2e/test_tools.py --backend cpu --model Qwen3-0.6B --gateway "$url" --hosts -m "$markers"
