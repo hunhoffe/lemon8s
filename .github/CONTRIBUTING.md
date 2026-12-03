@@ -145,18 +145,20 @@ export OPENAI_API_KEY
 kill "$forward"
 ```
 
-Then issue keys as a member of `l8s:operators`, one closed and one expired, and run the gateway's tests, then the download Job's; both upgrade the install, so they run only with `--upgrades`. Control deletes the expired Session after every one made before it, so once it's gone, the gateway knows every key:
+Then issue keys as a member of `l8s:operators`, one closed, one expired, and one to each of four people who share the finance engine (`KEYS_TELLERS`), and run the gateway's tests, then the download Job's; both upgrade the install, so they run only with `--upgrades`. Control deletes the expired Session after every one made before it, so once it's gone, the gateway knows every key:
 
 ```bash
 export PATH=/tmp/l8s-bin:$PATH
 l8s user add ana --clearance finance,legal
 l8s user add lee --clearance legal
+for n in $(seq 4); do l8s user add "teller-$n" --clearance finance; done
 export L8S_AS=ci-operator L8S_AS_GROUPS=l8s:operators
 KEY_FINANCE=$(l8s key create --user ana --label finance --expires 1h)
 KEY_FINANCE_LEGAL=$(l8s key create --user ana --label finance,legal --expires 1h)
 KEY_LEGAL=$(l8s key create --user lee --label legal --expires 1h)
 KEY_CLOSED=$(l8s key create --user lee --label legal --expires 1h)
 printf '%s' "$KEY_CLOSED" | l8s key close
+KEYS_TELLERS=$(for n in $(seq 4); do l8s key create --user "teller-$n" --label finance --expires 1h; done)
 KEY_EXPIRED=l8s-$(openssl rand -hex 32)
 expired=$(printf '%s' "$KEY_EXPIRED" | sha256sum | cut -d' ' -f1)
 uid=$(kubectl -n lemonade get user lee -o jsonpath='{.metadata.uid}')
@@ -164,7 +166,7 @@ kubectl -n lemonade create --as ci-operator --as-group l8s:operators -f - <<EOF
 {apiVersion: l8s.io/v1alpha1, kind: Session, spec: {label: [legal], expiresAt: "2026-01-01T00:00:00Z"},
  metadata: {name: $expired, ownerReferences: [{apiVersion: l8s.io/v1alpha1, kind: User, name: lee, uid: $uid}]}}
 EOF
-export KEY_FINANCE KEY_FINANCE_LEGAL KEY_LEGAL KEY_CLOSED KEY_EXPIRED
+export KEY_FINANCE KEY_FINANCE_LEGAL KEY_LEGAL KEY_CLOSED KEY_EXPIRED KEYS_TELLERS
 l8s forward >/tmp/l8s-e2e/port-forward-gateway.log 2>&1 &
 eval "$(l8s env --shell sh --gateway-url https://localhost:13308/v1)"
 export GATEWAY_CA=$L8S_CA

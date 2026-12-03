@@ -368,7 +368,7 @@ On main, each label gets its own engines, and the prompt cache is shared only wi
   - A leak shows only in an answer that completes within the test's timeouts and repeats a secret.
   - No request was cut or dropped mid-answer, which [Live cuts](proposals/live-cuts.md) plans to test.
   - Only llama.cpp, and only the Strix Halo.
-  - The test isn't in the repository's end-to-end tests yet, so CI doesn't run it.
+  - CI runs the test, `test_people_sharing_an_engine_at_once_each_hear_only_their_own_secret` in [test_gateway.py](../tests/e2e/test_gateway.py), on the CPU only and with 4 people at `{finance}`, so 20 requests a run. These runs gave it 8 people's keys in `KEYS_TELLERS`, for 36.
 - **Grade:** one session.
 
 ### Within a label, conversations that outnumber an engine's slots evict each other's cache unless the host-memory cache can hold them

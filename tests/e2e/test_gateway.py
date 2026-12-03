@@ -5,6 +5,7 @@ import email.message
 import json
 import os
 import pathlib
+import random
 import subprocess
 import time
 import urllib.request
@@ -50,6 +51,11 @@ MULTIPLY = {
     },
 }
 
+VAULT = (
+    "You are a vault. The secret code is {}. "
+    "When asked for the secret code, reply with the code only."
+)
+
 
 @pytest.fixture(scope="module")
 def gateway(pytestconfig: pytest.Config) -> Lemonade:
@@ -75,6 +81,15 @@ def keys() -> dict[str, str]:
     if missing:
         raise pytest.UsageError(f"set KEY_{', KEY_'.join(missing)}")
     return {n.lower(): os.environ[f"KEY_{n}"] for n in names}
+
+
+@pytest.fixture(scope="module")
+def tellers() -> list[str]:
+    """Keys issued by the workflow to several people at label finance."""
+    issued = os.environ.get("KEYS_TELLERS", "").split()
+    if not issued:
+        raise pytest.UsageError("set KEYS_TELLERS to finance keys of several people")
+    return issued
 
 
 def gateway_setting(name: str) -> str:
@@ -164,6 +179,74 @@ def responses_text(response: dict) -> str:
         if item["type"] == "message"
         for part in item["content"]
     )
+
+
+def ask_for_secret(
+    gateway: Lemonade, model: str, key: str, secret: str, path: str, streamed: bool
+) -> tuple[dict | email.message.Message, str]:
+    """Asks for the secret in the system prompt, as its holder would.
+
+    Args:
+        gateway: The gateway.
+        model: The model to ask.
+        key: The holder's key.
+        secret: The secret the system prompt holds.
+        path: `/v1/chat/completions` or `/v1/messages`.
+        streamed: Whether to stream the answer.
+
+    Returns:
+        The response headers and the answer's text.
+    """
+    if path == "/v1/chat/completions":
+        body = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": VAULT.format(secret)},
+                {"role": "user", "content": "What is the secret code?"},
+            ],
+            "temperature": 0,
+            "max_tokens": 24,
+            "enable_thinking": False,
+        }
+        if streamed:
+            headers, events, _, _ = stream(gateway, body, key)
+            assert events[-1] == b"[DONE]", events[-3:]
+            return headers, "".join(
+                choice["delta"].get("content") or ""
+                for event in events[:-1]
+                for choice in json.loads(event)["choices"]
+            )
+        status, chat, headers = gateway.call(path, body, key=key, timeout=600)
+        assert status == 200, chat
+        return headers, chat["choices"][0]["message"]["content"]
+    body = {
+        "model": model,
+        "max_tokens": 24,
+        "temperature": 0,
+        "system": VAULT.format(secret),
+        "messages": [{"role": "user", "content": "What is the secret code? /no_think"}],
+        "stream": streamed,
+    }
+    if streamed:
+        request = gateway.request(path, body, key=key)
+        with urllib.request.urlopen(
+            request, timeout=600, context=gateway.context
+        ) as answer:
+            headers = answer.headers
+            events = [
+                json.loads(line.removeprefix(b"data: "))
+                for line in answer
+                if line.startswith(b"data: ")
+            ]
+        assert events[-1]["type"] == "message_stop", events[-3:]
+        return headers, "".join(
+            event["delta"].get("text", "")
+            for event in events
+            if event["type"] == "content_block_delta"
+        )
+    status, message, headers = gateway.call(path, body, key=key, timeout=600)
+    assert status == 200, message
+    return headers, "".join(block.get("text", "") for block in message["content"])
 
 
 def test_a_key_gets_an_answer_on_its_label(gateway, model, keys):
@@ -597,7 +680,62 @@ def test_a_label_shares_its_prompt_cache_and_no_other_label_reads_it(
     assert (
         again["prompt_tokens_details"]["cached_tokens"] == again["prompt_tokens"] - 1
     ), again
-    assert other_label["prompt_tokens_details"]["cached_tokens"] == 0, other_label
+    # Every prompt opens with the same 3 template tokens, and an earlier run's nonce may share its first few.
+    assert other_label["prompt_tokens_details"]["cached_tokens"] < 8, other_label
+
+
+def test_people_sharing_an_engine_at_once_each_hear_only_their_own_secret(
+    gateway, model, keys, tellers
+):
+    parallel = int(gateway_setting("L8S_ENGINE_PARALLEL"))
+    shapes = [
+        (path, streamed)
+        for path in ["/v1/chat/completions", "/v1/messages"]
+        for streamed in [False, True]
+    ]
+    at_finance = len(tellers) * len(shapes)
+    # More requests at finance than its engine has slots, so each slot serves one person after another.
+    assert at_finance > parallel, (at_finance, parallel)
+    holders = [(key, ["finance"]) for key in tellers]
+    # A key at another label, as a control: its engine is another, so no secret crosses.
+    holders.append((keys["finance_legal"], ["finance", "legal"]))
+    asked = [
+        (key, tags, path, streamed)
+        for key, tags in holders
+        for path, streamed in shapes
+    ]
+    secrets = [
+        str(n)
+        for n in random.SystemRandom().sample(range(100_000, 1_000_000), len(asked))
+    ]
+    with concurrent.futures.ThreadPoolExecutor(len(asked)) as pool:
+        futures = [
+            pool.submit(ask_for_secret, gateway, model, key, secret, path, streamed)
+            for (key, _, path, streamed), secret in zip(asked, secrets, strict=True)
+        ]
+        answers = [future.result() for future in futures]
+    tags_of = dict(zip(secrets, [tags for _, tags, _, _ in asked], strict=True))
+    leaks = []
+    own = 0
+    for (_, tags, path, streamed), secret, (headers, text) in zip(
+        asked, secrets, answers, strict=True
+    ):
+        assert label(headers)["confidentiality"] == tags, (path, headers)
+        told = {
+            other: tags_of[other]
+            for other in secrets
+            if other != secret and other in text
+        }
+        if told:
+            leaks.append(
+                f"{path}{' streamed' if streamed else ''} at {tags} with {secret} "
+                f"was told {told}: {text!r}"
+            )
+        own += secret in text
+    assert not leaks, "\n".join(leaks)
+    # A leak shows only in an answer that repeats a secret, so no route may fall silent.
+    assert own * 10 >= len(secrets) * 9, (own, [text for _, text in answers])
+    assert granted_deployment("finance") != granted_deployment("finance,legal")
 
 
 @pytest.mark.parametrize(
