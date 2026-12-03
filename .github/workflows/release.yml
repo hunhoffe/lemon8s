@@ -124,6 +124,18 @@ jobs:
           pushed=sha256:$(skopeo inspect --raw --tls-verify=false docker://localhost:5000/l8s-docs-fetch:dry-run | sha256sum | cut -d' ' -f1)
           [ "$pushed" = "$(cat "$RUNNER_TEMP/image/docs-fetch-digest")" ]
 
+      - name: No HIGH or CRITICAL vulnerability with a fix, by Trivy, in either architecture
+        if: ${{ !matrix.again }}
+        run: |
+          mkdir "$RUNNER_TEMP/oci"
+          tar -xf "$RUNNER_TEMP/image/docs-fetch.tar" -C "$RUNNER_TEMP/oci"
+          for arch in amd64 arm64; do
+            # Never trivy-action, setup-trivy, or Trivy 0.69.4 to 0.69.6, which were compromised.
+            docker run --rm -v "$RUNNER_TEMP/oci:/image:ro" \
+              docker.io/aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb \
+              image --quiet --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --platform "linux/$arch" --input /image
+          done
+
       - name: An SBOM for each architecture, from the Python packages in it
         if: ${{ !matrix.again }}
         run: |
