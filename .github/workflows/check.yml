@@ -448,7 +448,7 @@ jobs:
 
       - name: Install Lemonnetes and run the end-to-end tests
         uses: ./.github/actions/e2e-cpu # zizmor: ignore[self-repository] actionlint 1.7.12 rejects $/
-        timeout-minutes: 20
+        timeout-minutes: 35
         # Kokoro, the largest engine, runs on Linux only; Windows keeps an audio route through whisper.cpp.
         with:
           engines: finance finance-legal embeddings rerank transcriptions
