@@ -559,11 +559,13 @@ impl Gateway {
             ));
         }
         let succeeded = parts.status.is_success();
-        let streamed = parts
+        let media = parts
             .headers
             .get(CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.starts_with("text/event-stream"));
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let streamed = media.starts_with("text/event-stream");
         let mut out = if streamed {
             let end: End = Box::new(move |whole| {
                 let _held = (admitted, running);
@@ -598,7 +600,12 @@ impl Gateway {
                 )
             })?
             .to_bytes();
-            let answer = fields::with_model(&answer, &requested).map_or(answer, Bytes::from);
+            // Only JSON names a model: a plain-text transcript, or audio, goes on byte for byte.
+            let answer = if media.starts_with("application/json") {
+                fields::with_model(&answer, &requested).map_or(answer, Bytes::from)
+            } else {
+                answer
+            };
             drop((admitted, running));
             // Nothing is sent yet, so an answer whose request no longer passes is withheld.
             if succeeded {
@@ -1309,6 +1316,15 @@ mod tests {
                 "application/json",
                 br#"{"text":"hi"}"#,
                 br#"{"text":"hi"}"#,
+            ),
+            (
+                "/v1/audio/transcriptions",
+                "multipart/form-data; boundary=b0",
+                form.as_bytes(),
+                b"--b0\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nuser.engine-finance\r\n--b0\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\nContent-Type: application/octet-stream\r\n\r\nRIFF\r\n--b0--\r\n",
+                "text/plain",
+                br#"{"model": "user.engine-finance", "text": "a transcript that reads as JSON"}"#,
+                br#"{"model": "user.engine-finance", "text": "a transcript that reads as JSON"}"#,
             ),
             (
                 "/v1/audio/speech",

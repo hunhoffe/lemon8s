@@ -104,6 +104,10 @@ const SD_CPP_CONTROL: &str = "sd_cpp_extra_args";
 /// Characters of text one speech request may read: `OpenAI`'s limit, which its clients keep to.
 const MAX_SPEECH_CHARS: usize = 4096;
 
+/// Speaking speeds a speech request may ask for: `OpenAI`'s range. Kokoro's audio, and the work to
+/// make it, grow as the speed falls: at 0.01, one sentence took 49 s and 16.8 MB.
+const SPEECH_SPEEDS: std::ops::RangeInclusive<f64> = 0.25..=4.0;
+
 /// A checked body, and the model it names.
 pub struct Checked<'a> {
     route: Route,
@@ -325,12 +329,27 @@ fn within_bounds(route: Route, fields: &[(String, &RawValue)]) -> Result<(), Ref
                 None
             }
         }
-        Route::Speech => raw("input")
-            .filter(|input| {
+        Route::Speech => {
+            if raw("input").is_some_and(|input| {
                 !serde_json::from_str::<String>(input)
                     .is_ok_and(|text| text.chars().count() <= MAX_SPEECH_CHARS)
-            })
-            .map(|_| format!("input is text of at most {MAX_SPEECH_CHARS} characters")),
+            }) {
+                Some(format!(
+                    "input is text of at most {MAX_SPEECH_CHARS} characters"
+                ))
+            } else if raw("speed").is_some_and(|speed| {
+                !serde_json::from_str::<f64>(speed)
+                    .is_ok_and(|speed| SPEECH_SPEEDS.contains(&speed))
+            }) {
+                Some(format!(
+                    "speed is a number from {} to {}",
+                    SPEECH_SPEEDS.start(),
+                    SPEECH_SPEEDS.end()
+                ))
+            } else {
+                None
+            }
+        }
         _ => None,
     };
     match beyond {
@@ -816,6 +835,18 @@ mod tests {
         let within = r#"{"model": "m", "prompt": "p", "n": 1, "size": "1024x1024", "steps": 50}"#;
         assert_eq!(refused(Route::ImageGenerations, within), "");
         let speech = |chars: usize| json!({"model": "m", "input": "é".repeat(chars)}).to_string();
+        for speed in ["0", "0.01", "0.24", "4.01", "-1", "\"1\"", "[1]"] {
+            let body = format!(r#"{{"model": "m", "input": "hi", "speed": {speed}}}"#);
+            assert_eq!(
+                refused(Route::Speech, &body),
+                "field_out_of_range",
+                "{speed}"
+            );
+        }
+        for speed in ["0.25", "1", "4.0"] {
+            let body = format!(r#"{{"model": "m", "input": "hi", "speed": {speed}}}"#);
+            assert_eq!(refused(Route::Speech, &body), "", "{speed}");
+        }
         assert_eq!(refused(Route::Speech, &speech(MAX_SPEECH_CHARS)), "");
         assert_eq!(
             refused(Route::Speech, &speech(MAX_SPEECH_CHARS + 1)),

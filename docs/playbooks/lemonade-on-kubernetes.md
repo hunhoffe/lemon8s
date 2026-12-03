@@ -86,7 +86,7 @@ helm -n lemonade upgrade lemonade deploy/chart/lemonnetes --reset-then-reuse-val
 - **Fields:** `recipe`, `checkpoints`, `labels`, `recipeOptions`, and `source` mean what they mean in Lemonade's [custom models](https://github.com/lemonade-sdk/lemonade/blob/main/docs/guide/configuration/custom-models.md). `recipe` is one of the recipes Lemonade serves on Linux without a container of its own: for chat, `llamacpp`, `llamacpp-hrx`, `vllm`, or `flm`; for embeddings and reranking, `llamacpp`, with Lemonade's `embeddings` or `reranking` label; for speech to text, `whispercpp`; for text to speech, `kokoro`; and for images, `sd-cpp`. A vision model adds an `mmproj` role beside `main`. On the CPU only, set `whispercpp_backend: cpu` or `sd-cpp_backend: cpu` in a `whispercpp` or `sd-cpp` model's `recipeOptions`: otherwise Lemonade picks their Vulkan build.
 - **Every model is pinned but `vllm` and `flm` ones:** Lemonade lists a vLLM model's files as one snapshot directory, and FastFlowLM keeps its own downloads, so a `vllm` or `flm` model has no `files`. Approving one approves a name, not fixed files: whenever Lemonade downloads it again, as onto a new volume, it fetches whatever the repository holds then. An `flm` model runs on the NPU, so give the pod the NPU through `devices`, as [Change a setting](#change-a-setting) shows for another device; CI doesn't test `flm`. An engine's slots and cache settings, under the gateway's engines, apply to `llamacpp` and `llamacpp-hrx` engines only.
 - **Engine builds:** the Job installs each recipe's build with Lemonade's own `lemonade backends install`, for the backend Lemonade picks with the Job's devices, which are Lemonade's: the llama.cpp build `backend` names, or with `auto`, a build already on the volume, otherwise Vulkan's. With the GPU or NPU in the Job's pod, ROCm's runtime for the GPU's architecture, vLLM's build, and FastFlowLM's resolve as they do for Lemonade. Lemonade runs each build as it is; a newer chart's image pins newer builds, and its Job installs them.
-- **Pins:** each file is named by its path in the repository. Pin every file a role loads, including each shard of a split GGUF: the Job refuses a role whose files differ from the list. A `kokoro` model is its whole repository, so pin every file in it but git's own, such as `.gitattributes`.
+- **Pins:** each file is named by its path in the repository. Pin every file a role loads, including each shard of a split GGUF: the Job refuses a role whose files differ from the list. For a `kokoro` model, pin its `index.json` and the two files the index names as `model` and `voices`.
   - A file's pin is the SHA-256 Hugging Face lists as its `lfs.oid`, as in `curl -s "https://huggingface.co/api/models/unsloth/Qwen3-0.6B-GGUF/tree/main?recursive=true"`.
   - A file with no `lfs` entry isn't in LFS, so pin it with `sha256sum` on a downloaded copy.
   - Quote each pin, so that YAML reads it as text.
@@ -108,13 +108,14 @@ Through the gateway, apps use a person's key. [Without the gateway](#run-it-with
 | Anthropic's Messages, `/v1/messages` | Yes | Yes |
 | Model list, `/v1/models` | Yes: the models an engine serves for the key's tags | Yes |
 | Text completions, `/v1/completions` | No | Yes |
-| Embeddings and rerank, `/v1/embeddings` and `/v1/rerank` | No | Yes, with a `llamacpp` model labeled `embeddings` or `reranking` |
+| Embeddings and rerank, `/v1/embeddings` and `/v1/rerank` | Yes, with a `llamacpp` model labeled `embeddings` or `reranking` | Yes, with the same models |
 | Ollama's API, `/api/chat` and others | No | Yes, from an app that sends the key |
 | MCP, `/mcp` | No: not served through the gateway | Yes |
 | Load and unload, `lemonade load` | No: Lemonade loads an engine at its first request | Yes; backend arguments need the `admin-api-key`, which `l8s models load` uses |
 | Pull and update, `lemonade pull` | No | No: Lemonade runs offline, so [declare models](#declare-models) instead |
 | Delete, `lemonade delete` | No | No: Lemonade's pod can't write the volume, so remove the model from `models` and upgrade |
-| Audio transcription, speech, realtime, images, and video | No | No: their recipes, such as `whispercpp`, `kokoro`, and `sd-cpp`, aren't among those the chart declares |
+| Speech to text, text to speech, and images, `/v1/audio/transcriptions`, `/v1/audio/speech`, and `/v1/images/generations` | Yes, with a `whispercpp`, `kokoro`, or `sd-cpp` model, uploads only, and with bounds on each request's work | Yes, with the same models |
+| Realtime transcription, image edits, and video | No | Not tried |
 
 To configure Lemonade:
 
@@ -395,7 +396,7 @@ Without the Prometheus Operator, admit your scraper with a NetworkPolicy like th
 | 403 | `unknown_deployment`, `deployment_serves_other_label`, `deployment_serves_other_model`, `request_cut` | The engine was deleted, replaced, or given other tags before or while the request ran, as an upgrade that changes `engines` does; an answer that isn't streamed is then withheld. Send the request again |
 | 400 | `operator_field`, `stored_state`, `unsupported_input`, `missing_model`, `invalid_model`, `invalid_json`, `invalid_body`, `duplicate_field`, `too_many_fields` | Fix the field the message names; a body has each field once, and at most 128 |
 | 400 | `field_not_served`, `invalid_form` | On `/v1/embeddings`, `/v1/rerank`, `/v1/audio/transcriptions`, `/v1/audio/speech`, and `/v1/images/generations`, send only the fields the message lists for the route. Send speech to text as a `multipart/form-data` form with the audio uploaded as its `file` |
-| 400 | `field_out_of_range` | Ask for one image a request, of a size the message lists, in 1 to 50 steps, or send at most 4,096 characters to speak at once, each field as the number or text it is |
+| 400 | `field_out_of_range` | Ask for one image a request, of a size the message lists, in 1 to 50 steps, or send at most 4,096 characters to speak at once, at a speed from 0.25 to 4, each field as the number or text it is |
 | 400 | `prompt_control` | Take `sd_cpp_extra_args` out of the image's prompt: it would set stable-diffusion.cpp's settings past the gateway's bounds |
 | 400 | `system_role` | On `/v1/messages`, put system text in the top-level `system` field, not in a `messages` entry; Claude Code does this itself when it retries |
 | 404 | `route_not_served` | The gateway doesn't serve that path; the message lists the paths it does |

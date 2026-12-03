@@ -13,7 +13,7 @@ settings: {}
 # (images). Lemonade runs offline and reaches nothing, so at each install, upgrade, and rollback,
 # Jobs stop Lemonade, download the models with the engine builds their recipes need, holding
 # Lemonade's devices, and start it again. A model pins every file each role loads by its SHA-256,
-# and a kokoro model every file in its repository but git's own; vLLM and FastFlowLM models can't
+# and a kokoro model its index.json and the files the index names; vLLM and FastFlowLM models can't
 # be pinned. The playbook's "Declare models" section shows how. A model's approvedFor lists the
 # tags it may receive data of; by default, the tags of its engines.
 models: []

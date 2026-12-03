@@ -63,7 +63,6 @@ models:
         files:
           index.json: "c2fb8a8173680fed91dba2b15d835e5b90630ded75953f40d23f9cefe76ceb75"
           kokoro-v1.0.onnx: "7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5"
-          README.md: "ad613e1cf4524288cf3a8219bfe6d290a5bc29759b4c1517dd23d4d2d7c7f6cf"
           voices-v1.0.bin: "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d"
 # Short enough that a long prefill outlasts it, so the tests show heartbeats, Lemonade's or the
 # gateway's, hold a stream open.

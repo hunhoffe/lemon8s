@@ -42,6 +42,24 @@ variable "gateway" {
 data "coder_workspace" "me" {}
 data "coder_workspace_owner" "me" {}
 
+data "coder_parameter" "git_name" {
+  name         = "git_name"
+  display_name = "Git name"
+  description  = "The name on the agent's commits."
+  type         = "string"
+  mutable      = true
+  default      = coalesce(data.coder_workspace_owner.me.full_name, data.coder_workspace_owner.me.name)
+}
+
+data "coder_parameter" "git_email" {
+  name         = "git_email"
+  display_name = "Git email"
+  description  = "The email on the agent's commits."
+  type         = "string"
+  mutable      = true
+  default      = data.coder_workspace_owner.me.email
+}
+
 locals {
   name = "coder-${data.coder_workspace.me.id}"
   labels = {
@@ -70,6 +88,12 @@ resource "coder_agent" "main" {
   dir  = "/home/coder"
   # The agent's token is in the environment the AI agent runs in, so it mustn't reach the person's Git keys or tokens.
   api_key_scope = "no_user_data"
+  env = {
+    GIT_AUTHOR_NAME     = data.coder_parameter.git_name.value
+    GIT_AUTHOR_EMAIL    = data.coder_parameter.git_email.value
+    GIT_COMMITTER_NAME  = data.coder_parameter.git_name.value
+    GIT_COMMITTER_EMAIL = data.coder_parameter.git_email.value
+  }
 }
 
 resource "coder_app" "claude" {
