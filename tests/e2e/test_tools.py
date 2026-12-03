@@ -260,7 +260,16 @@ def test_a_sandbox_carries_the_callers_kind_from_the_gateway_never_the_client(
 
 
 def test_a_call_whose_client_leaves_has_its_sandbox_deleted_at_once(gateway, keys):
+    runs_for = int(
+        kubectl(
+            "get",
+            "deploy/lemonade-code-runner",
+            "-o",
+            'jsonpath={.spec.template.spec.containers[0].env[?(@.name=="L8S_RUN_SECONDS")].value}',
+        )
+    )
     mcp = Mcp(gateway, keys["finance"]).start()
+    started = time.monotonic()
     with pytest.raises(TimeoutError):
         mcp.post(
             {
@@ -269,15 +278,20 @@ def test_a_call_whose_client_leaves_has_its_sandbox_deleted_at_once(gateway, key
                 "method": "tools/call",
                 "params": {
                     "name": RUN,
-                    "arguments": {"language": "shell", "code": "sleep 25"},
+                    "arguments": {
+                        "language": "shell",
+                        "code": f"sleep {runs_for + 20}",
+                    },
                 },
             },
-            timeout=5,
+            timeout=2,
         )
-    deadline = time.monotonic() + 15
+    # Sooner than the program could run out of time, so only the client's leaving explains it.
+    deadline = started + runs_for - 1
+    assert deadline > time.monotonic() + 2, runs_for
     while kubectl("-n", SANDBOXES, "get", "sandboxclaims", "-o", "name").strip():
         assert time.monotonic() < deadline, "a left call's sandbox ran on"
-        time.sleep(1)
+        time.sleep(0.5)
 
 
 def test_a_key_runs_at_most_two_tool_calls_at_once(gateway, keys):
@@ -341,6 +355,17 @@ def test_a_program_out_of_time_returns_what_it_wrote_until_then(
     assert result["isError"], result
     assert result["structuredContent"]["timedOut"], result
     assert result["structuredContent"]["stdout"] == "started\n", result
+
+
+def test_a_sandbox_cant_write_past_its_64_mib_tmp(gateway, keys):
+    result = ran(
+        Mcp(gateway, keys["finance"])
+        .start()
+        .run("shell", "dd if=/dev/zero of=/tmp/fill bs=1M count=100")
+    )
+
+    assert result["exitCode"] != 0, result
+    assert "No space left on device" in result["stderr"], result
 
 
 def test_output_is_cut_to_its_first_64_kib_and_counted(gateway, keys):
