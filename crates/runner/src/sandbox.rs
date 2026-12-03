@@ -1,6 +1,7 @@
 //! One sandbox per call: claimed from agent-sandbox's warm pool, which hands each claim a pod no
 //! call has used; run once through the API server's exec; deleted.
 
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
@@ -13,6 +14,7 @@ use kube::{Api, Client, ResourceExt};
 use policy::CallerKind;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
@@ -27,6 +29,9 @@ const _: () = assert!(
 /// How long past its run a claim lives if the runner stops before deleting it: agent-sandbox
 /// deletes it then.
 const CLAIM_MARGIN: Duration = Duration::from_secs(60);
+/// How long one call to the API server may take: kube's client sets no read timeout of its own,
+/// so a stalled call would hold a run's place.
+const API_TIMEOUT: Duration = Duration::from_secs(10);
 /// Tries at deleting a claim, a second apart, before its shutdown time is left to delete it.
 const DELETE_ATTEMPTS: u32 = 3;
 const DELETE_RETRY: Duration = Duration::from_secs(1);
@@ -107,6 +112,9 @@ pub struct Sandboxes {
     pods: Api<Pod>,
     pool: String,
     limit: Duration,
+    /// Cluster DNS, which a sandbox is ready only once it can't reach: it must answer here, or a
+    /// sandbox failing to reach it shows nothing.
+    cluster_dns: SocketAddr,
 }
 
 /// The exit code a finished exec's status reports.
@@ -128,8 +136,15 @@ fn exit_code(status: &Status) -> Option<i32> {
 }
 
 impl Sandboxes {
-    /// Sandboxes in `namespace`, claimed from warm pool `pool`, each running for at most `limit`.
-    pub fn new(client: Client, namespace: &str, pool: String, limit: Duration) -> Self {
+    /// Sandboxes in `namespace`, claimed from warm pool `pool`, each running for at most `limit`,
+    /// each ready once it can't reach `cluster_dns`, cluster DNS's Service.
+    pub fn new(
+        client: Client,
+        namespace: &str,
+        pool: String,
+        limit: Duration,
+        cluster_dns: IpAddr,
+    ) -> Self {
         let resource = |kind: &str| {
             ApiResource::from_gvk(&GroupVersionKind::gvk(
                 if kind == "Sandbox" {
@@ -147,6 +162,7 @@ impl Sandboxes {
             pods: Api::namespaced(client, namespace),
             pool,
             limit,
+            cluster_dns: SocketAddr::new(cluster_dns, 53),
         }
     }
 
@@ -159,6 +175,15 @@ impl Sandboxes {
         caller: CallerKind,
         cancelled: &CancellationToken,
     ) -> Result<Ran, Failed> {
+        // A ready sandbox is one that can't reach cluster DNS, which shows its NetworkPolicy
+        // applies only while cluster DNS answers.
+        let answers = tokio::time::timeout(API_TIMEOUT, TcpStream::connect(self.cluster_dns)).await;
+        if !matches!(answers, Ok(Ok(_))) {
+            return Err(Failed(
+                "cluster DNS doesn't answer, so a sandbox can't show it's cut off; nothing ran"
+                    .to_owned(),
+            ));
+        }
         let mut suffix = [0u8; 8];
         SystemRandom::new()
             .fill(&mut suffix)
@@ -184,10 +209,13 @@ impl Sandboxes {
             name,
         };
         let claimed = Instant::now();
-        self.claims
-            .create(&PostParams::default(), &object)
-            .await
-            .map_err(|e| Failed(format!("claiming a sandbox failed: {}", api_failure(&e))))?;
+        tokio::time::timeout(
+            API_TIMEOUT,
+            self.claims.create(&PostParams::default(), &object),
+        )
+        .await
+        .map_err(|_| Failed("claiming a sandbox took too long".to_owned()))?
+        .map_err(|e| Failed(format!("claiming a sandbox failed: {}", api_failure(&e))))?;
         let ran = tokio::select! {
             ran = Box::pin(self.run_claimed(&claim.name, claimed, language, code)) => ran,
             () = cancelled.cancelled() => Err(Failed("the call was cancelled".to_owned())),
@@ -213,7 +241,8 @@ impl Sandboxes {
         .await
         else {
             // agent-sandbox says why in the claim's Ready condition, such as a label it refuses.
-            let why = self.claims.get(name).await.ok().and_then(|claim| {
+            let read = tokio::time::timeout(API_TIMEOUT, self.claims.get(name)).await;
+            let why = read.ok().and_then(Result::ok).and_then(|claim| {
                 claim
                     .data
                     .pointer("/status/conditions")?
@@ -237,10 +266,9 @@ impl Sandboxes {
             .pointer("/status/sandbox/name")
             .and_then(Value::as_str)
             .ok_or_else(|| Failed("the claim names no sandbox".to_owned()))?;
-        let sandbox = self
-            .backing
-            .get(sandbox)
+        let sandbox = tokio::time::timeout(API_TIMEOUT, self.backing.get(sandbox))
             .await
+            .map_err(|_| Failed("reading the sandbox took too long".to_owned()))?
             .map_err(|e| Failed(format!("reading the sandbox failed: {}", api_failure(&e))))?;
         let pod = sandbox
             .annotations()
@@ -259,17 +287,16 @@ impl Sandboxes {
     ) -> Result<Ran, Failed> {
         let pod = self.ready_pod(name).await?;
         let started_in = claimed.elapsed();
-        let mut process = self
+        let attach = AttachParams::default()
+            .stdin(true)
+            .stdout(true)
+            .stderr(true);
+        let started = self
             .pods
-            .exec(
-                &pod,
-                language.command().iter().copied(),
-                &AttachParams::default()
-                    .stdin(true)
-                    .stdout(true)
-                    .stderr(true),
-            )
+            .exec(&pod, language.command().iter().copied(), &attach);
+        let mut process = tokio::time::timeout(API_TIMEOUT, started)
             .await
+            .map_err(|_| Failed("starting the program took too long".to_owned()))?
             .map_err(|e| Failed(format!("starting the program failed: {}", api_failure(&e))))?;
         let (Some(mut stdin), Some(stdout), Some(stderr), Some(status)) = (
             process.stdin(),
@@ -328,19 +355,25 @@ struct Claim {
 impl Claim {
     async fn delete(&mut self) {
         for attempt in 1..=DELETE_ATTEMPTS {
-            match self
-                .claims
-                .delete(&self.name, &DeleteParams::default())
-                .await
-            {
-                Ok(_) => break,
-                Err(kube::Error::Api(status)) if status.code == 404 => break,
-                Err(error) if attempt == DELETE_ATTEMPTS => tracing::warn!(
+            let deleted = tokio::time::timeout(
+                API_TIMEOUT,
+                self.claims.delete(&self.name, &DeleteParams::default()),
+            )
+            .await;
+            let failure = match deleted {
+                Ok(Ok(_)) => break,
+                Ok(Err(kube::Error::Api(status))) if status.code == 404 => break,
+                Ok(Err(error)) => api_failure(&error),
+                Err(_) => format!("no answer within {} s", API_TIMEOUT.as_secs()),
+            };
+            if attempt == DELETE_ATTEMPTS {
+                tracing::warn!(
                     claim = self.name,
-                    error = api_failure(&error),
+                    error = failure,
                     "deleting a sandbox failed; agent-sandbox deletes it at its shutdown time"
-                ),
-                Err(_) => tokio::time::sleep(DELETE_RETRY).await,
+                );
+            } else {
+                tokio::time::sleep(DELETE_RETRY).await;
             }
         }
         self.name.clear();
@@ -468,6 +501,38 @@ mod tests {
             assert_eq!(served.load(Ordering::SeqCst), tries);
             assert!(claim.name.is_empty(), "disarmed once done");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_delete_the_api_server_never_answers_gives_up_in_bounded_time() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            loop {
+                held.push(listener.accept().await.unwrap());
+            }
+        });
+        let client = Client::try_from(kube::Config::new(url.parse().unwrap())).unwrap();
+        let resource = ApiResource::from_gvk(&GroupVersionKind::gvk(
+            "extensions.agents.x-k8s.io",
+            "v1beta1",
+            "SandboxClaim",
+        ));
+        let mut claim = Claim {
+            claims: Api::namespaced_with(client, "sandboxes", &resource),
+            name: "run-1".to_owned(),
+        };
+        let started = Instant::now();
+        claim.delete().await;
+        let took = started.elapsed();
+
+        assert_eq!(claim.name, "");
+        assert!(
+            took >= API_TIMEOUT * DELETE_ATTEMPTS
+                && took < (API_TIMEOUT + DELETE_RETRY) * DELETE_ATTEMPTS + Duration::from_secs(5),
+            "{took:?}"
+        );
     }
 
     #[tokio::test]

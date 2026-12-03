@@ -247,9 +247,10 @@ Without the gateway, a namespace admin installs with `--skip-crds --set gateway.
 kubectl apply --server-side -f deploy/chart/lemonnetes/crds/
 helm template lemonade deploy/chart/lemonnetes -n lemonade <values> --dry-run=server --show-only templates/cluster.yaml | kubectl apply -f -
 kubectl get endpointslice -n default kubernetes -o jsonpath='{.endpoints[*].addresses[*]} {.ports[*].port}'
+kubectl -n kube-system get service -l k8s-app=kube-dns -o jsonpath='{.items[0].spec.clusterIP}'
 ```
 
-The namespace admin then installs with `--skip-crds --set clusterResources=false`, sets `gateway.apiServer.cidrs` and `gateway.apiServer.ports` to the addresses, each with `/32`, and the ports the last command printed, and sets `node`, from `kubectl get nodes`, and the addresses apps use, in `tls.ipAddresses` or `tls.dnsNames`, since Helm can't read Nodes for them. To remove the cluster-scoped objects after an uninstall, the cluster admin runs the same `helm template` command into `kubectl delete -f -`.
+The namespace admin then installs with `--skip-crds --set clusterResources=false`, sets `gateway.apiServer.cidrs` and `gateway.apiServer.ports` to the addresses, each with `/32`, and the ports the third command printed, sets `tools.codeRunner.sandbox.dnsServiceIP` with tools on, to cluster DNS's address, which the last command printed, and sets `node`, from `kubectl get nodes`, and the addresses apps use, in `tls.ipAddresses` or `tls.dnsNames`, since Helm can't read Nodes for them. To remove the cluster-scoped objects after an uninstall, the cluster admin runs the same `helm template` command into `kubectl delete -f -`.
 
 ## Give keys shared tools
 

@@ -104,7 +104,8 @@ runs:
           kubectl -n lemonade create rolebinding ci-namespace-admin --clusterrole=admin --user=ci-namespace-admin
           cidrs=$(kubectl -n default get endpointslice kubernetes -o jsonpath='{range .endpoints[*].addresses[*]}{@}/32,{end}')
           ports=$(kubectl -n default get endpointslice kubernetes -o jsonpath='{range .ports[*]}{.port},{end}')
-          values+=(--skip-crds --set clusterResources=false --set "gateway.apiServer.cidrs={${cidrs%,}}" --set "gateway.apiServer.ports={${ports%,}}" --kube-as-user ci-namespace-admin)
+          dns=$(kubectl -n kube-system get service -l k8s-app=kube-dns -o jsonpath='{.items[0].spec.clusterIP}')
+          values+=(--skip-crds --set clusterResources=false --set "gateway.apiServer.cidrs={${cidrs%,}}" --set "gateway.apiServer.ports={${ports%,}}" --set "tools.codeRunner.sandbox.dnsServiceIP=$dns" --kube-as-user ci-namespace-admin)
         fi
         helm install lemonade "$CHART" --namespace lemonade "${values[@]}"
         if [ "$INSTALL_AS" = namespace-admin ]; then

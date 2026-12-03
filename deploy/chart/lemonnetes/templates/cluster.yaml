@@ -217,6 +217,9 @@ spec:
   replicas: {{ .Values.tools.codeRunner.warmSandboxes }}
   sandboxTemplateRef:
     name: code-runner
+  # A changed template, such as a new image, replaces the waiting sandboxes at once, not as each is claimed.
+  updateStrategy:
+    type: Recreate
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role

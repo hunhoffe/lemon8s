@@ -16,7 +16,7 @@
 
 mod sandbox;
 
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -194,12 +194,15 @@ async fn run() -> Result<(), String> {
     let runs: usize = setting("L8S_RUNS")?
         .parse()
         .map_err(|e| format!("L8S_RUNS: {e}"))?;
+    let cluster_dns: IpAddr = setting("L8S_CLUSTER_DNS")?
+        .parse()
+        .map_err(|e| format!("L8S_CLUSTER_DNS: {e}"))?;
     let client = kube::Client::try_default()
         .await
         .map_err(|e| e.to_string())?;
     let limit = Duration::from_secs(limit);
     let runner = Runner {
-        sandboxes: Arc::new(Sandboxes::new(client, &namespace, pool, limit)),
+        sandboxes: Arc::new(Sandboxes::new(client, &namespace, pool, limit, cluster_dns)),
         runs: Arc::new(Semaphore::new(runs)),
         limit,
     };
