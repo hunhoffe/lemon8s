@@ -303,12 +303,22 @@ With tools on, the gateway serves MCP at `/mcp`, and each key sees and calls onl
        hosts: [kubernetes.io, helm.sh, docs.github.com]
    ```
 
-   Build the docs fetcher's image and load it as you did the gateway's, then upgrade. In Rancher Desktop, build it with `nerdctl --namespace k8s.io build -t l8s-docs-fetch:dev deploy/docs-fetch`, as [Run it on Windows](#run-it-on-windows) builds the gateway's.
+   Build the docs fetcher's image, hand it to your cluster, and upgrade. On K3s, as `l8s install` set it up:
 
    ```bash
    docker build -t l8s-docs-fetch:dev deploy/docs-fetch
+   docker save l8s-docs-fetch:dev | sudo k3s ctr images import -
    helm -n lemonade upgrade lemonade deploy/chart/lemonnetes --reset-then-reuse-values -f docs-fetch.yaml
    ```
+
+   On kind, run `kind load docker-image l8s-docs-fetch:dev` in place of the second line, and on other distributions, the command for yours in [step 1's table](#give-each-person-a-key). On Windows, in PowerShell, `nerdctl` builds the image where Rancher Desktop's Kubernetes finds it, so nothing needs loading; an image built elsewhere loads with `nerdctl --namespace k8s.io load -i <archive>`:
+
+   ```powershell
+   nerdctl --namespace k8s.io build -t l8s-docs-fetch:dev deploy/docs-fetch
+   helm -n lemonade upgrade lemonade deploy/chart/lemonnetes --reset-then-reuse-values -f docs-fetch.yaml
+   ```
+
+   An imported image is on its host alone, and nothing in Lemonnetes serves images between hosts, so on a cluster of several hosts, import it on each host where the docs fetcher's pod may run.
 
    Its tool is `docs-fetch_fetch`, and its description names the listed sites, so a model knows where it may look. It returns a page as Markdown, 5,000 characters at a time. It fetches over HTTPS only, through a proxy that connects only to the listed hosts, and keys with tags neither list nor call it. It honors each site's robots.txt, so a page that a site's robots.txt disallows comes back as an error. On kubernetes.io and helm.sh, the Markdown keeps no links, so a model reaches another page only by a URL it already knows, or through the tool's `raw` argument, which returns the page's HTML. It searches nothing itself, but docs.github.com's own search answers a fetch, in JSON, such as `https://docs.github.com/api/search/v1?query=workflow%20syntax&version=free-pro-team@latest&language=en&client_name=lemonnetes`; kubernetes.io's and helm.sh's search run in the browser, so a fetch of them finds nothing.
 
