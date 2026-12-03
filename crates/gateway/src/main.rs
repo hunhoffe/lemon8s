@@ -56,8 +56,6 @@ const METRICS: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::UNSPE
 const PLAIN_CONNECTIONS: usize = 4;
 const CERTIFICATE: &str = "/etc/l8s/tls/tls.crt";
 const KEY: &str = "/etc/l8s/tls/tls.key";
-/// Lemonade's port, which the chart's engine Service exposes.
-const LEMONADE_PORT: u16 = 13305;
 const MAX_CONNECTIONS: usize = 512;
 /// Connections one address may hold, before any key is checked, unless the chart sets another.
 const CONNECTIONS_PER_SOURCE: usize = 64;
@@ -149,7 +147,6 @@ async fn run() -> Result<(), String> {
     let gateway = Arc::new(Gateway::new(
         control,
         lemonade_key,
-        Box::new(move |service| format!("http://{service}.{namespace}.svc:{LEMONADE_PORT}")),
         BODY_BUDGET,
         Duration::from_secs(idle_seconds),
         engine_parallel,

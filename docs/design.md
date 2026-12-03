@@ -62,7 +62,7 @@ The trial didn't test the gateway, per-person keys, a model large enough for rea
 
 ## The host and the cluster
 
-Everything runs on one host: Lemonade, the gateway, Coder, and the workspaces. Several hosts behind one gateway are on the [roadmap](../ROADMAP.md).
+By default, everything runs on one host: Lemonade, the gateway, Coder, and the workspaces. With the chart's `hosts`, several hosts form one K3s cluster behind one gateway, each with a Lemonade of its own, and get their models as images from a registry on the server and from each other; the playbook's [Run it on several hosts](playbooks/lemonade-on-kubernetes.md#run-it-on-several-hosts) sets it up. Joining and leaving with one command, trust and owner labels, and conformance checks are on the [roadmap](../ROADMAP.md#several-hosts). A ROCm host's GPUs must all be of one family, since its llama.cpp build carries ROCm's runtime for one family, and its pod stops before Lemonade starts if it gets a GPU of another; telling a host's GPUs apart is on the [roadmap](../ROADMAP.md#several-kinds-of-hosts-in-one-cluster).
 
 ### Any Kubernetes distribution in CI (on main)
 
@@ -198,7 +198,7 @@ Control defines four custom resources:
 
 - a **User**: a person and the tags they're cleared for;
 - a **Session**: one key, stored as its SHA-256, with its person, its label, and its expiry;
-- a **Model**: Lemonade's definition of a model, with each file's pin;
+- a **Model**: Lemonade's definition of a model, with each file's pin, and with several hosts, an `Available` condition that says whether the registry holds every image of it;
 - a **ModelDeployment**: an engine, a model served for one label.
 
 The API server refuses any change to a ModelDeployment, and to a Model's source, checkpoints, or approvals, so no engine's label changes while it holds a prompt cache: a new label is a new engine.
@@ -249,7 +249,7 @@ Checked instead:
 
 ### Routing by the key's exact label (on main)
 
-For each request, control lists the ready engines whose label equals the key's label exactly and that serve the model asked for. The gateway sends the request to one of them, through the engine's Service name, and rewrites `model` to that engine's per-label name in Lemonade; the answer, and each event of a streamed one, gets back the name the client asked for. Nothing a client sends changes the label. An engine counts as ready only when every ready endpoint of its Service, in any of its EndpointSlices, is on the engine's node; with several hosts, a pod that becomes ready on another node in the moment before control's watch sees it could still take one request, so connecting to the [verified endpoint's address](../ROADMAP.md#connect-to-the-verified-engine-endpoint) comes with several hosts.
+For each request, control lists the ready engines whose label equals the key's label exactly and that serve the model asked for. The gateway sends the request to one of them and rewrites `model` to that engine's per-label name in Lemonade; the answer, and each event of a streamed one, gets back the name the client asked for. Nothing a client sends changes the label. An engine counts as ready only when every ready endpoint of its Service, in any of its EndpointSlices, is on the engine's node, and the gateway connects to that endpoint's address, never the Service's name, so a pod that becomes ready on another node before control's watch sees it takes no request. With engines of one label on several hosts, the gateway keeps each key's requests on the engine it last used while that engine has room, so the key's prompt cache holds, and otherwise takes the engine with the most free slots. It takes the request's place in that engine's admission as it chooses, and when another request took the last place first, chooses again among the rest; a shuttle test runs requests racing for the last places under thousands of schedules.
 
 ### The routes (on main)
 

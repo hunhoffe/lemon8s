@@ -12,7 +12,7 @@ use common::{
 };
 use control::crd::{ServiceRef, Session, User};
 use control::{Control, DEFAULT_MAX_SESSION_LIFETIME, ErrorCode, STALE_AFTER};
-use k8s_openapi::api::discovery::v1::EndpointSlice;
+use k8s_openapi::api::discovery::v1::{EndpointPort, EndpointSlice};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
 use k8s_openapi::jiff::{SignedDuration, Timestamp};
 use kube::runtime::watcher;
@@ -485,9 +485,69 @@ async fn an_engine_takes_work_only_with_a_ready_endpoint_on_its_own_node() {
         .unwrap()
         .candidates
         .into_iter()
-        .map(|c| (c.deployment, c.engine_service))
+        .map(|c| (c.deployment, c.endpoint))
         .collect();
-    assert_eq!(candidates, [(DEPLOYMENT.to_owned(), DEPLOYMENT.to_owned())]);
+    assert_eq!(
+        candidates,
+        [(DEPLOYMENT.to_owned(), "10.42.0.17:13305".to_owned())]
+    );
+}
+
+#[tokio::test]
+async fn the_gateway_dials_the_endpoints_port_named_http_or_its_only_port() {
+    let mut world = World::new();
+    let endpoint = |world: &World| {
+        world
+            .control
+            .open_request(&key_hash("key-a"), None)
+            .unwrap()
+            .candidates
+            .into_iter()
+            .find(|c| c.deployment == DEPLOYMENT)
+            .map(|c| c.endpoint)
+    };
+    let port = |name: Option<&str>, port| EndpointPort {
+        name: name.map(str::to_owned),
+        port: Some(port),
+        ..EndpointPort::default()
+    };
+    let cases = [
+        (
+            vec![port(Some("metrics"), 9090), port(Some("http"), 13305)],
+            "IPv4",
+            "10.42.0.17",
+            Some("10.42.0.17:13305"),
+        ),
+        (
+            vec![port(None, 8080)],
+            "IPv4",
+            "10.42.0.17",
+            Some("10.42.0.17:8080"),
+        ),
+        (
+            vec![port(Some("http"), 13305)],
+            "IPv6",
+            "fd00::17",
+            Some("[fd00::17]:13305"),
+        ),
+        (
+            vec![port(Some("a"), 1), port(Some("b"), 2)],
+            "IPv4",
+            "10.42.0.17",
+            None,
+        ),
+        (vec![], "IPv4", "10.42.0.17", None),
+    ];
+    for (ports, family, address, expected) in cases {
+        let mut slice = endpoint_slice(DEPLOYMENT, NODE, true);
+        slice.ports = Some(ports);
+        slice.address_type = family.to_owned();
+        for e in slice.endpoints.iter_mut().flatten() {
+            e.addresses = vec![address.to_owned()];
+        }
+        put(&mut world.endpoint_slices, slice);
+        assert_eq!(endpoint(&world).as_deref(), expected, "{family} {address}");
+    }
 }
 
 #[tokio::test]
@@ -549,7 +609,7 @@ async fn an_endpoint_whose_readiness_is_unset_counts_as_ready() {
 }
 
 #[tokio::test]
-async fn dispatch_returns_the_engine_service_it_authorized_not_the_one_seen_at_opening() {
+async fn dispatch_returns_the_endpoint_it_authorized_not_the_one_seen_at_opening() {
     let mut world = World::new();
     let opened = world
         .control
@@ -559,7 +619,7 @@ async fn dispatch_returns_the_engine_service_it_authorized_not_the_one_seen_at_o
         .candidates
         .iter()
         .find(|c| c.deployment == DEPLOYMENT);
-    assert_eq!(seen.unwrap().engine_service, DEPLOYMENT);
+    assert_eq!(seen.unwrap().endpoint, "10.42.0.17:13305");
 
     let mut moved = deployment(DEPLOYMENT, NODE, &["finance"]);
     moved.metadata.uid = Some("uid-engine-test-again".to_owned());
@@ -567,16 +627,17 @@ async fn dispatch_returns_the_engine_service_it_authorized_not_the_one_seen_at_o
         name: "engine-moved".to_owned(),
     });
     put(&mut world.deployments, moved);
-    put(
-        &mut world.endpoint_slices,
-        endpoint_slice("engine-moved", NODE, true),
-    );
+    let mut slice = endpoint_slice("engine-moved", NODE, true);
+    for e in slice.endpoints.iter_mut().flatten() {
+        e.addresses = vec!["10.42.1.9".to_owned()];
+    }
+    put(&mut world.endpoint_slices, slice);
 
     let authorized = world
         .control
         .dispatch(&key_hash("key-a"), opened.request, &name(DEPLOYMENT))
         .unwrap();
-    assert_eq!(authorized.engine_service, "engine-moved");
+    assert_eq!(authorized.endpoint, "10.42.1.9:13305");
 }
 
 #[tokio::test]

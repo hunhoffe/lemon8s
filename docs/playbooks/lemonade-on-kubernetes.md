@@ -1,6 +1,6 @@
 # Run Lemonade on Kubernetes
 
-Lemonnetes runs Lemonade's server on Kubernetes, on one host. Install it with the README's [Try it](../../README.md#try-it) steps.
+Lemonnetes runs Lemonade's server on Kubernetes, on one host or [several](#run-it-on-several-hosts). Install it with the README's [Try it](../../README.md#try-it) steps.
 
 `l8s install` keeps K3s's kubeconfig in `~/.config/l8s/kubeconfig`, for kubectl and Helm, and its settings, such as the namespace and release, `lemonade` by default, in `config.json` beside it, or in `%APPDATA%\l8s` on Windows; flags and `L8S_` variables override them, as `l8s --help` says.
 
@@ -34,6 +34,114 @@ flowchart TB
 ## Run it on other distributions
 
 The chart supports Kubernetes 1.35 to 1.37, and should run on any distribution with a default storage class. To use a GPU, it needs the GPU vendor's device plugin, and to keep other pods out, a network plugin that enforces NetworkPolicy; with Cilium, set its `policyCIDRMatchMode` to `nodes`, so the gateway's NetworkPolicy can let it reach the API server. Every pull request tests it on the CPU, on Linux in K3s, kind, k0s, minikube, RKE2, and upstream Kubernetes set up by kubeadm with Cilium, and on Windows in Rancher Desktop. [Give each person a key](#give-each-person-a-key) says how each distribution loads the gateway's image and provides a LoadBalancer.
+
+## Run it on several hosts
+
+Several hosts form one K3s cluster behind one gateway. Each host runs a Lemonade of its own, for the engines that name it, and mounts its models and its llama.cpp build read-only from a registry, [zot](https://zotregistry.dev), on the server. The download Job, on the server, downloads each model once, checks it against its pins, packs it as an image, and pushes it to zot. Hosts pull from each other first, through K3s's embedded registry, then from zot, and each host's Lemonade checks every file against its pin again before it starts.
+
+This needs K3s v1.36.2 or later, since hosts mount models as image volumes; CI tests v1.37.2. Hosts serve `llamacpp` models from Hugging Face, each host with the `vulkan`, `cpu`, or `rocm` backend, and on the server's CPU architecture. The download Job installs Vulkan and CPU builds on the server, without the hosts' GPUs. Each build's image is named for Lemonade's version and any llama.cpp release that `settings.llamacpp.<backend>_bin` names, so that setting takes a release, such as `b6500`, or `builtin`, not `latest` or a path. Lemonade installs a ROCm build only where it sees the GPU, and the build holds ROCm's runtime for one GPU family, so each `rocm` host also names its GPU's family, such as `gfx1100` for a Radeon Pro W7900, and a Job builds it on the first host of each family, from the stable channel's TheRock tarball, which the chart sets in `rocm_install_method`. That Job stops only that host's Lemonade, and only when no host of the family runs the build for this Lemonade version yet, so about once per upgrade; it needs about 26 GB of the host's disk while it runs, for TheRock's runtime unpacked and packed, and if the family in values is wrong, it stops and names the one Lemonade sees. A family's image is large, 13.1 GB for `gfx1100`, 11 GB of it TheRock's runtime, so its first pull to each ROCm host takes minutes: 129 s over 1 GbE, against 24 s for a 2.5 GB model from another host. A ROCm host's GPUs must all be of one family: AMD's device plugin offers every GPU on a host as `amd.com/gpu`, so on a host with a discrete GPU and an integrated one of another family, it may give Lemonade's pod either, and the pod then stops before Lemonade starts, naming the family it got. The device plugin from v1.31.0.12 can offer each GPU under its product's name instead, with `--resource_naming_strategy=product`, so that host's `devices` can name the one GPU to use, such as `amd.com/amd-radeon-pro-w7900`; Lemonnetes hasn't tested that yet. Otherwise, turn the other GPU off in the host's firmware. A Windows host can't join with a GPU, since WSL2 gives pods none. Between the hosts, open TCP ports 6443 (the API server), 10250 (the kubelet), 5001 (the embedded registry), and 30500 (zot), and UDP port 51820 (WireGuard, which encrypts what crosses the LAN, prompts included).
+
+1. On a computer of your own, make the registry's CA and certificate, for the server's name, which every host resolves, or its address. Keep `ca.key` there, off the cluster: only you need it, to sign the next certificate before this one expires in 825 days.
+
+   ```bash
+   server=server.example.lan
+   case $server in *[!0-9.]*) name=DNS:$server ;; *) name=IP:$server ;; esac
+   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 -subj "/CN=Lemonnetes registry CA" -keyout ca.key -out ca.crt
+   openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=$server" -keyout tls.key -out tls.csr
+   printf 'subjectAltName=%s,DNS:l8s-registry.lemonade.svc\nextendedKeyUsage=serverAuth\n' "$name" > tls.ext
+   openssl x509 -req -in tls.csr -CA ca.crt -CAkey ca.key -days 825 -extfile tls.ext -out tls.crt
+   ```
+
+2. On every host, the server first, before installing K3s, copy `ca.crt` there and name the registry for K3s. The `mirrors` entries let each host pull from the others before zot:
+
+   ```bash
+   server=server.example.lan
+   sudo install -D -m 644 ca.crt /etc/rancher/k3s/l8s-registry-ca.crt
+   sudo tee /etc/rancher/k3s/registries.yaml >/dev/null <<EOF
+   mirrors:
+     "*":
+     "$server:30500":
+   configs:
+     "$server:30500":
+       tls:
+         ca_file: /etc/rancher/k3s/l8s-registry-ca.crt
+   EOF
+   ```
+
+3. On the server, in the clone where you built the `l8s` CLI and `gateway.tar` as in the README's [Try it](../../README.md#try-it) step 1, install K3s with its embedded registry and WireGuard, with the gateway's image for K3s to import as it starts. `l8s install` installs one host, so these steps do what it does with the server's own flags: keep the gateway's address on the server, as K3s's load balancer otherwise publishes it on every host, copy K3s's kubeconfig for kubectl, Helm, and `l8s`, install AMD's GPU device plugin, which runs on every host, and make a join token that expires in 30 minutes:
+
+   ```bash
+   sudo install -D -m 600 gateway.tar /var/lib/rancher/k3s/agent/images/l8s-gateway.tar
+   curl -sfL https://raw.githubusercontent.com/k3s-io/k3s/v1.37.2+k3s1/install.sh |
+     INSTALL_K3S_VERSION=v1.37.2+k3s1 INSTALL_K3S_EXEC="--disable=traefik --embedded-registry --flannel-backend=wireguard-native" sh -
+   (umask 077 && mkdir -p ~/.config/l8s && sudo cat /etc/rancher/k3s/k3s.yaml > ~/.config/l8s/kubeconfig)
+   export KUBECONFIG=~/.config/l8s/kubeconfig
+   kubectl label node "$(hostname)" svccontroller.k3s.cattle.io/enablelb=true
+   helm upgrade --install amd-gpu amd-gpu --repo https://rocm.github.io/k8s-device-plugin --version 0.22.0 --namespace kube-system \
+     --set dp.image.tag=1.31.0.9@sha256:26212c665aab415019cfca7a7f1a5c495a306c1e1e03c88f67dfcfda8e81b6e5
+   sudo k3s token create --ttl 30m
+   ```
+
+4. On each other host, save the token where only root reads it, and join. K3s reads the file at every start and waits until it exists, so leave it there; once the host has joined, it uses credentials of its own, and the token expires harmlessly:
+
+   ```bash
+   server=server.example.lan
+   sudo install -m 600 /dev/null /etc/rancher/k3s/join-token
+   sudo tee /etc/rancher/k3s/join-token >/dev/null  # paste the token, then press Ctrl-D
+   curl -sfL https://raw.githubusercontent.com/k3s-io/k3s/v1.37.2+k3s1/install.sh |
+     INSTALL_K3S_VERSION=v1.37.2+k3s1 K3S_URL="https://$server:6443" K3S_TOKEN_FILE=/etc/rancher/k3s/join-token sh -
+   ```
+
+   On the server, `kubectl get nodes` lists the host once it has joined.
+
+5. Write the hosts into values, such as `hosts.yaml`: the server's node, where the gateway, zot, and the download Job run; each host's node, backend, devices, and render group, from `getent group render | cut -d: -f3` on that host; and each engine's host. A label served on two hosts takes an engine on each, and the gateway sends each key's requests to the same one while it has room, so its prompt cache holds:
+
+   ```yaml
+   node: server
+   registry:
+     address: server.example.lan:30500
+     clients: [192.168.1.0/24]  # the hosts' addresses
+   zot:
+     enabled: true
+     nodeSelector:
+       kubernetes.io/hostname: server
+   hosts:
+     - node: workstation-1
+       backend: vulkan
+       devices: {amd.com/gpu: 1}
+       deviceGroups: [992]
+     - node: workstation-2
+       backend: rocm
+       family: gfx1100
+       devices: {amd.com/gpu: 1}
+       deviceGroups: [993]
+   models: [Qwen3-4B-Instruct-2507]
+   engines:
+     - {name: qwen-1, model: Qwen3-4B-Instruct-2507, tags: [], ctxSize: 8192, host: workstation-1}
+     - {name: qwen-2, model: Qwen3-4B-Instruct-2507, tags: [], ctxSize: 8192, host: workstation-2}
+   ```
+
+6. Give zot its key and certificate in a Secret, from the computer that holds them, then delete `tls.key` there, and install the chart with the values:
+
+   ```bash
+   kubectl create namespace lemonade
+   kubectl label namespace lemonade pod-security.kubernetes.io/enforce=restricted
+   kubectl -n lemonade create secret generic l8s-registry-tls --from-file=tls.crt --from-file=tls.key --from-file=ca.crt
+   rm tls.key tls.csr
+   helm install lemonade deploy/chart/lemonnetes --namespace lemonade -f hosts.yaml --set gateway.image=l8s-gateway:dev --timeout 30m
+   ```
+
+   Anyone in `registry.clients` may pull from zot, and only the download and ROCm build Jobs push, with a password the chart makes, or the one in `registry.existingSecret`. `l8s status` shows each host's engines, and people get keys with `l8s user add` and `l8s key create`, and connect apps with `l8s env`, as in the README's [Try it](../../README.md#try-it) step 3; apps reach the gateway at the server's address.
+
+   After each install and upgrade, `kubectl -n lemonade get l8smodel` shows whether zot holds every image of each served model, in its `Available` condition: `True` with reason `InRegistry`, or `False` with reason `NotInRegistry`, whose message names the images zot lacks. kube-state-metrics' custom-resource configuration can export the condition to a dashboard.
+
+Install and upgrade several hosts with the Helm CLI. The chart reads the cluster as it renders, for the registry's push password, which it makes once and keeps, and for whether a ROCm host already runs its family's build. A tool that renders without the cluster, as GitOps tools do, would make a new password at every render and build every ROCm family at every sync, stopping its host each time. With such a tool, make the password yourself, in a Secret with `password` and `htpasswd`, as `htpasswd -nbB l8s-push <password>` prints it, name it in `registry.existingSecret` and in place of `l8s-registry-htpasswd` in `zot.externalSecrets`, and leave ROCm hosts out.
+
+An install on one host can't become one on several hosts by an upgrade, since the download Job runs before the registry exists, and the chart refuses it. Uninstall it with `helm -n lemonade uninstall lemonade`, which keeps its models' volume, `lemonade-models`, for the download Job to use again, and the custom resource definitions. Helm doesn't update those on an install, and a Model's `Available` condition needs this chart's, so apply them with `kubectl apply --server-side --force-conflicts --field-manager=helm -f deploy/chart/lemonnetes/crds/`, then install as above.
+
+Each host's Lemonade starts from values every time its pod starts, so a setting changed through a host's Lemonade lasts only until that pod restarts. Set settings in values instead, as [Change a setting](#change-a-setting) shows.
+
+If a host's Lemonade stops with "differs from its pins", the copy on that host is damaged. Scale its Deployment, `lemonade-<node>`, to 0, remove the image on the host with `sudo k3s crictl rmi <image>`, as `kubectl -n lemonade describe pod` names it, and scale it back to 1 once containerd has removed the copy, in a few seconds; the host pulls it again.
 
 ## Change a setting
 
@@ -324,7 +432,7 @@ Without the Prometheus Operator, admit your scraper with a NetworkPolicy like th
 
 ## Uninstall
 
-`helm -n lemonade uninstall lemonade` removes Lemonnetes and its keys but keeps the models' volume, so a reinstall doesn't download them again. `kubectl -n lemonade delete pvc lemonade-models` removes the volume, and `kubectl -n lemonade delete networkpolicy lemonade-metrics` removes the policy that admits Prometheus, if you made it. Helm doesn't remove its hooks' objects either: the download Job, its ConfigMap and NetworkPolicy, and the ServiceAccount, Role, RoleBinding, and NetworkPolicy of the Jobs that stop and start Lemonade. `kubectl -n lemonade delete job,configmap,networkpolicy,serviceaccount,role,rolebinding -l 'app.kubernetes.io/component in (download,scale)'` removes them. With the gateway, the custom resource definitions, and the Users and keys made from them, stay; `kubectl delete -f deploy/chart/lemonnetes/crds/` removes them all. The certificate apps trust stays too, so they keep working after a reinstall: with cert-manager, the install's CA, which `kubectl -n lemonade delete secret lemonade-gateway-ca` removes; without it, the chart's own certificate, which `kubectl -n lemonade delete secret lemonade-gateway-tls` removes. K3s has its own [uninstall script](https://docs.k3s.io/installation/uninstall), which also deletes every volume on K3s's default storage, the models' included.
+`helm -n lemonade uninstall lemonade` removes Lemonnetes and its keys but keeps the models' volume, so a reinstall doesn't download them again. `kubectl -n lemonade delete pvc lemonade-models` removes the volume, and `kubectl -n lemonade delete networkpolicy lemonade-metrics` removes the policy that admits Prometheus, if you made it. Helm doesn't remove its hooks' objects either: the download Job, its ConfigMap and NetworkPolicy, and the ServiceAccount, Role, RoleBinding, and NetworkPolicy of the Jobs that stop and start Lemonade. `kubectl -n lemonade delete job,configmap,networkpolicy,serviceaccount,role,rolebinding -l 'app.kubernetes.io/component in (download,scale)'` removes them. With hosts, Helm also leaves zot's volume, the ROCm build Jobs, which the same command removes, the registry-status Job and its ServiceAccount, Role, RoleBinding, and NetworkPolicy, the Secret `l8s-registry-tls` you made, and each host's copies of the images: `kubectl -n lemonade delete pvc lemonade-pvc-l8s-registry-0`, `kubectl -n lemonade delete job,networkpolicy,serviceaccount,role,rolebinding -l app.kubernetes.io/component=registry-status`, and `kubectl -n lemonade delete secret l8s-registry-tls` remove those, and on each host, `sudo k3s crictl rmi` each image that `sudo k3s crictl images` lists under the registry's address. With the gateway, the custom resource definitions, and the Users and keys made from them, stay; `kubectl delete -f deploy/chart/lemonnetes/crds/` removes them all. The certificate apps trust stays too, so they keep working after a reinstall: with cert-manager, the install's CA, which `kubectl -n lemonade delete secret lemonade-gateway-ca` removes; without it, the chart's own certificate, which `kubectl -n lemonade delete secret lemonade-gateway-tls` removes. K3s has its own [uninstall script](https://docs.k3s.io/installation/uninstall), which also deletes every volume on K3s's default storage, the models' included.
 
 ## Troubleshooting
 
@@ -397,4 +505,4 @@ To make that the default for every model, set `settings.ctx_size=8192` in an upg
 
 **Does it work with other GPUs, or with NPUs?** The chart requests any device a device plugin offers, through `devices`, but only AMD's GPU device plugin on a Strix Halo has been tested. NPUs are planned.
 
-**Why Kubernetes instead of Lemonade on its own?** Without the gateway, Lemonnetes gives apps on one host, and on other computers through SSH, one Lemonade server with an API key, managed by Kubernetes. For one person on one host, Lemonade on its own does that with fewer steps. With the gateway, it adds HTTPS, a key per person, and an engine per set of data tags, and Kubernetes is the base for what's planned, such as more hosts behind one URL.
+**Why Kubernetes instead of Lemonade on its own?** Without the gateway, Lemonnetes gives apps on one host, and on other computers through SSH, one Lemonade server with an API key, managed by Kubernetes. For one person on one host, Lemonade on its own does that with fewer steps. With the gateway, it adds HTTPS, a key per person, an engine per set of data tags, and several hosts behind one URL.

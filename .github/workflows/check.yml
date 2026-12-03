@@ -67,6 +67,7 @@ jobs:
           every=deploy/chart/lemonnetes/tests/all-values.yaml
           helm lint --strict deploy/chart/lemonnetes --set "deviceGroups={992}" --set gateway.enabled=false
           helm lint --strict deploy/chart/lemonnetes -f "$every"
+          helm lint --strict deploy/chart/lemonnetes -f deploy/chart/lemonnetes/tests/hosts-values.yaml --kube-version "${K3S_VERSION%%+*}"
           # Catalog entries join models after the schema checks values, so each goes through it here.
           catalog=$(docker run --rm -i docker.io/mikefarah/yq:4.54.3@sha256:7834187596ad56fd5a81436114e0b0b9dd54c91bb43946d1f7145b2be5f9c3d2 -o=json -I=0 .models < deploy/chart/lemonnetes/catalog.yaml)
           helm lint --strict deploy/chart/lemonnetes --set gateway.enabled=false --set "deviceGroups={992}" \
@@ -75,6 +76,8 @@ jobs:
             helm template lemonade deploy/chart/lemonnetes --set "deviceGroups={992}" --set gateway.enabled=false
             echo ---
             helm template lemonade deploy/chart/lemonnetes -f "$every" | tee "$RUNNER_TEMP/every.yaml"
+            echo ---
+            helm template lemonade deploy/chart/lemonnetes -f deploy/chart/lemonnetes/tests/hosts-values.yaml --kube-version "${K3S_VERSION%%+*}"
           } > "$RUNNER_TEMP/chart.yaml"
           # With apiKey.existingSecret set, as GitOps tools need it, a second render matches the first.
           helm template lemonade deploy/chart/lemonnetes -f "$every" | diff "$RUNNER_TEMP/every.yaml" -
@@ -210,12 +213,13 @@ jobs:
       - name: Lints
         run: |
           cargo clippy --workspace --all-targets --locked -- -D warnings
-          cargo clippy -p control --all-targets --features shuttle --locked -- -D warnings
+          cargo clippy -p control -p gateway --all-targets --features shuttle --locked -- -D warnings
 
       - name: Tests
         run: |
           cargo test --workspace --locked
           cargo test -p control --features shuttle --lib --locked
+          cargo test -p gateway --features shuttle --bins --locked
 
       - name: The chart's custom resource definitions are control's
         run: cargo run -q --locked -p cli -- crds | diff - ../deploy/chart/lemonnetes/crds/l8s.yaml
@@ -679,10 +683,61 @@ jobs:
         if: ${{ !success() }}
         run: bash .github/scripts/cluster-state.sh "$FLAVOR"
 
+  e2e-hosts:
+    name: End-to-end across hosts, on k3d
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: The registry's certificate and each host's registries.yaml, with the playbook's own commands
+        run: |
+          section='## Run it on several hosts'
+          block() {
+            awk -v section="$section" -v want="$1" '/^## /{on = $0 == section} on && /^   ```$/{code = 0} on && code == want{print substr($0, 4)} on && /^   ```bash$/{code = ++n}' docs/playbooks/lemonade-on-kubernetes.md
+          }
+          mkdir "$RUNNER_TEMP/registry"
+          block 1 > "$RUNNER_TEMP/certificate.sh"
+          block 2 > "$RUNNER_TEMP/registries.sh"
+          # The server is k3d's, by the name every node resolves, and the hosts' files go where cluster.sh mounts them.
+          for script in certificate registries; do
+            grep -qx 'server=server.example.lan' "$RUNNER_TEMP/$script.sh"
+            sed -i 's/^server=server.example.lan$/server=k3d-l8s-server-0/' "$RUNNER_TEMP/$script.sh"
+          done
+          grep -qx 'sudo install -D -m 644 ca.crt /etc/rancher/k3s/l8s-registry-ca.crt' "$RUNNER_TEMP/registries.sh"
+          grep -qx 'sudo tee /etc/rancher/k3s/registries.yaml >/dev/null <<EOF' "$RUNNER_TEMP/registries.sh"
+          sed -i -e '/^sudo install /d' -e 's#^sudo tee /etc/rancher/k3s/registries.yaml#tee registries.yaml#' "$RUNNER_TEMP/registries.sh"
+          (cd "$RUNNER_TEMP/registry" && bash -euo pipefail "$RUNNER_TEMP/certificate.sh" && bash -euo pipefail "$RUNNER_TEMP/registries.sh")
+          cat "$RUNNER_TEMP/registry/registries.yaml"
+          openssl verify -CAfile "$RUNNER_TEMP/registry/ca.crt" "$RUNNER_TEMP/registry/tls.crt"
+
+      - name: k3d, a server and two agents, each with the registry's CA and registries.yaml before K3s starts
+        timeout-minutes: 15
+        run: REGISTRIES_YAML="$RUNNER_TEMP/registry/registries.yaml" REGISTRY_CA="$RUNNER_TEMP/registry/ca.crt" bash .github/scripts/cluster.sh k3d
+
+      - name: Install Lemonnetes across the agents and run the end-to-end tests
+        uses: ./.github/actions/e2e-cpu # zizmor: ignore[self-repository] actionlint 1.7.12 rejects $/
+        timeout-minutes: 40
+        with:
+          flavor: k3d
+          hosts: "true"
+          # K3s's built-in ServiceLB serves the gateway at its node's address.
+          load-balancer: "true"
+
+      - name: The agents playbook's demo, with CI's own workspace in place of Claude Code's, its engine on one of the hosts
+        timeout-minutes: 20
+        run: bash deploy/coder/demo.sh --distribution k3d --workspace tests/e2e/workspace --gateway-image l8s-gateway:ci --release lemonade
+
+      - name: Cluster state
+        if: ${{ !success() }}
+        run: bash .github/scripts/cluster-state.sh k3d
+
   checks:
     name: Checks
     if: always()
-    needs: [lint, rust, cli-windows, helm3, comment-slop, release-version, e2e-cpu, readme, windows-builds, e2e-windows, readme-windows, e2e-flavors]
+    needs: [lint, rust, cli-windows, helm3, comment-slop, release-version, e2e-cpu, readme, windows-builds, e2e-windows, readme-windows, e2e-flavors, e2e-hosts]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

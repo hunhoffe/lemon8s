@@ -1,6 +1,6 @@
 # Proposal: several hosts
 
-Status: on the [roadmap](../../ROADMAP.md#several-hosts), not built.
+Status: partly built. The chart's `hosts` serves from several hosts in one K3s cluster behind one gateway: each host runs a Lemonade of its own, gets its models and llama.cpp build as images from a registry on the server and from other hosts, and the gateway connects to the endpoint control verified and keeps each key on its engine ([design.md](../design.md#the-host-and-the-cluster), and the playbook's [Run it on several hosts](../playbooks/lemonade-on-kubernetes.md#run-it-on-several-hosts)). The rest, below, is on the [roadmap](../../ROADMAP.md#several-hosts): joining and leaving with one command, labels only an admin can set, the owner's clearance, conformance, and pausing.
 
 ## The problem
 
@@ -74,7 +74,7 @@ For a Strix Halo, the expected values start from AMD's ROCm 7.2 documentation: k
 - **Agents and the download Job** run only on always-on hosts, never on a workstation, and off the control-plane host once there are two always-on hosts.
 - **A Lemonade key per trust group,** in its own Secret, rotated when a host leaves the group.
 
-The gateway dials the address of the engine endpoint that control verified, on the engine's host, never the engine's Service name, which could reach a pod that became ready on another node before control's watch saw it. A stream to a host that slept ends through the stream's read deadline: on chat completions and the Responses API, Lemonade sends a comment every second while a response is open, so 10 seconds with no bytes ends the stream as truncated, and on the Messages API, which Lemonade leaves silent while the engine reads the prompt, 10 minutes do ([live cuts](live-cuts.md#honest-endings)). The gateway opens a new connection for each request, so no idle connection waits on a host that slept, and `TCP_USER_TIMEOUT` bounds a request whose bytes the host never acknowledges. The gateway answers a label with no ready engine with a 503 that says why: every trusted host asleep, a host still pulling, or none trusted.
+A stream to a host that slept ends through the stream's read deadline: on chat completions and the Responses API, Lemonade sends a comment every second while a response is open, so 10 seconds with no bytes ends the stream as truncated, and on the Messages API, which Lemonade leaves silent while the engine reads the prompt, 10 minutes do ([live cuts](live-cuts.md#honest-endings)). The gateway opens a new connection for each request, so no idle connection waits on a host that slept, and `TCP_USER_TIMEOUT` bounds a request whose bytes the host never acknowledges. The gateway answers a label with no ready engine with a 503 that says why: every trusted host asleep, a host still pulling, or none trusted.
 
 ### The front door on a LAN
 
@@ -84,17 +84,9 @@ The ports to open between hosts: TCP 6443, 10250, 2379–2380, and 5001 (Spegel)
 
 ### Models as images
 
-In the first release, a download Job fetches models and engine builds into Lemonade's volume on the one host, and Lemonade runs offline ([design.md](../design.md#lemonade-never-reaches-the-internet-on-main)). With several hosts, the same Job packs each file as one uncompressed layer at Hugging Face's cache layout (GNU tar and the ORAS CLI, an estimated 40 lines of shell), and pushes the image to zot, a registry on the control-plane host. Hosts mount models, and the llama.cpp build, as read-only image volumes kept in containerd, and pull them from LAN peers through Spegel, then from zot. Each pod still checks every file against its pin before Lemonade starts, which also catches a mount that came up empty.
+Built: the download Job packs each file as one uncompressed, reproducible layer at Hugging Face's cache layout and pushes it to zot on the server, ahead of the pod templates that name it, and hosts mount models and llama.cpp builds as read-only image volumes, from other hosts through Spegel, then from zot ([design.md](../design.md#the-host-and-the-cluster)). The layer is uncompressed because gzip cost more to decompress than it saved on a 1 GbE LAN ([the evidence](#the-evidence)), and ModelPack and KitOps artifacts don't fit: containerd mounts a pure OCI artifact, the kind an ORAS push makes by default, empty ([containerd issue 11381](https://github.com/containerd/containerd/issues/11381), open).
 
-Packs are reproducible (GNU tar with sorted names, a zero mtime, and numeric root ownership), and the Job and the tag are named by the hash of the pins. The layer is uncompressed because gzip cost more to decompress than it saved on a 1 GbE LAN ([the evidence](#the-evidence)). An image costs about twice the model's size on a host's disk: Spegel's blob plus the unpacked snapshot (inferred).
-
-A new model changes Lemonade's pod template, so every host's Lemonade restarts at once and waits in image-pull backoff until the image is in zot. So the Job pushes before values reference the model, and exits early when the tag exists.
-
-Only the Job reaches the internet, as in the first release. The registry's egress is capped with the `kubernetes.io/egress-bandwidth` annotation, so a late joiner's pull doesn't crowd prompts off the control-plane host's network link. Dragonfly takes over near 30 hosts.
-
-ModelPack and KitOps artifacts don't fit: containerd mounts a pure OCI artifact, the kind an ORAS push makes by default, empty ([containerd issue 11381](https://github.com/containerd/containerd/issues/11381), open).
-
-Image volumes are GA in Kubernetes 1.36, so the chart's minimum moves to 1.36, and on K3s to v1.36.2: K3s v1.36.1 mounts image volumes empty, and a K3s maintainer believes v1.36.2, with containerd 2.3.2, supports them, which isn't tested ([k3s issue 14323](https://github.com/k3s-io/k3s/issues/14323)).
+Still planned: the registry's egress capped with the `kubernetes.io/egress-bandwidth` annotation, so a late joiner's pull doesn't crowd prompts off the control-plane host's network link, and Dragonfly near 30 hosts.
 
 ### The control-plane host
 
@@ -123,7 +115,7 @@ The join, `k3s check-config`, and the server's flags are K3s's. The pieces that 
 
 A CI job runs a K3s server and two K3s agents in containers, joined with a real token:
 
-- each host pulls only its trust group's images, first from zot, then from a peer, and a second pack gives the same digest;
+- each host pulls only its trust group's images;
 - keys reach engines on both hosts; a host that labels itself gets no engine; a tag label its owner isn't cleared for is refused;
 - the Job reaches the internet on 443, and Lemonade doesn't; a pod other than the gateway can't reach Lemonade on another host;
 - pausing one host keeps a label served on two hosts working, and a label on one host gets the descriptive 503, then recovers;
@@ -166,7 +158,6 @@ Spegel didn't advertise images imported before a host joined, so a late joiner g
 - How the join asks the owner's consent again when an upgrade adds a privileged component.
 - Spegel "assumes an equal level of privilege and trust between all cluster members": an image one host pulled is readable from every host, and every host learns which images each host holds. That conflicts with each host pulling only its trust group's images.
 - How to catch a clock corrected after join: WireGuard drops handshakes whose timestamp isn't newer than the last, so a host whose clock ran ahead stalls for up to that offset while its kubelet stays Ready.
-- Where the registry's certificate comes from, since the gateway's CA is constrained to the gateway's names; a separate long-lived CA under the control-plane host's stable name is the leading option.
 - Whether zot accepts mTLS reads and password writes in one configuration, and whether its images are signed.
 - Whether a node's own credential may cordon its Node and evict its pods; NodeRestriction already refuses a node changing its own taints.
 - Whether image volumes work on Rancher Desktop's containerd.

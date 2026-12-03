@@ -136,6 +136,11 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         help="the gateway's URL, such as https://localhost:13308, to test it too",
     )
     parser.addoption(
+        "--hosts",
+        action="store_true",
+        help="test several hosts, against the k3d install of tests/e2e/hosts.yaml",
+    )
+    parser.addoption(
         "--upgrades",
         action="store_true",
         help="upgrade the install and roll it back, to test what an upgrade changes",
