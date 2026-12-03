@@ -15,6 +15,10 @@ use kube::api::{ListParams, LogParams};
 use kube::{Api, Client, ResourceExt};
 use tokio::net::TcpListener;
 
+use rustls_pki_types::pem::PemObject;
+use rustls_pki_types::{CertificateDer, ServerName};
+use webpki::EndEntityCert;
+
 use crate::config::Settings;
 use crate::install::Os;
 use crate::people::table;
@@ -321,28 +325,71 @@ pub fn service_port(service: &Service) -> u16 {
         .unwrap_or(13308)
 }
 
-/// The gateway's URL: the load balancer's address where the cluster gives one, else localhost,
-/// where `l8s forward` serves it.
-pub fn gateway_url(service: &Service, os: Os) -> String {
-    let port = service_port(service);
-    let address = service
+/// The addresses the gateway's load balancer gives, as the Service's status lists them.
+pub fn ingress_addresses(service: &Service) -> Vec<String> {
+    service
         .status
         .as_ref()
         .and_then(|s| s.load_balancer.as_ref())
         .and_then(|lb| lb.ingress.as_ref())
-        .and_then(|i| i.first())
-        .and_then(|i| i.ip.clone().or_else(|| i.hostname.clone()))
-        .filter(|_| os != Os::Windows)
-        .unwrap_or_else(|| "localhost".to_owned());
+        .into_iter()
+        .flatten()
+        .filter_map(|i| i.ip.clone().or_else(|| i.hostname.clone()))
+        .collect()
+}
+
+/// The first of `addresses` that the certificate `leaf`, in PEM, names.
+pub fn certified_address(leaf: &[u8], addresses: &[String]) -> Result<String, String> {
+    let der = CertificateDer::pem_slice_iter(leaf)
+        .next()
+        .ok_or("the gateway's Secret holds no certificate")?
+        .map_err(|e| format!("the gateway's certificate: {e:?}"))?;
+    let certificate =
+        EndEntityCert::try_from(&der).map_err(|e| format!("the gateway's certificate: {e}"))?;
+    let mut named = Vec::new();
+    for address in addresses {
+        let Ok(name) = ServerName::try_from(address.as_str()) else {
+            continue;
+        };
+        match certificate.verify_is_valid_for_subject_name(&name) {
+            Ok(()) => return Ok(address.clone()),
+            Err(webpki::Error::CertNotValidForName(context)) => {
+                // webpki presents each name as its Debug form, such as DnsName("localhost").
+                named = context
+                    .presented
+                    .iter()
+                    .map(|n| {
+                        n.strip_prefix("DnsName(\"")
+                            .and_then(|n| n.strip_suffix("\")"))
+                            .or_else(|| n.strip_prefix("IpAddress(")?.strip_suffix(')'))
+                            .unwrap_or(n)
+                            .to_owned()
+                    })
+                    .collect();
+            }
+            Err(e) => return Err(format!("the gateway's certificate: {e}")),
+        }
+    }
+    Err(format!(
+        "the gateway's certificate names {}, but none of its load balancer's addresses, {}; pass --gateway-url with an address it names",
+        named.join(", "),
+        addresses.join(", ")
+    ))
+}
+
+/// The gateway's URL at `address`, an IP address or host name, and `port`.
+pub fn gateway_url(address: &str, port: u16) -> String {
     match address.parse::<IpAddr>() {
         Ok(IpAddr::V6(v6)) => format!("https://[{v6}]:{port}/v1"),
         _ => format!("https://{address}:{port}/v1"),
     }
 }
 
-/// The certificate apps trust, the gateway's `ca.crt`, saved in l8s's directory unless
-/// `dry_run`.
-async fn save_ca(client: Client, settings: &Settings, dry_run: bool) -> Result<PathBuf, String> {
+/// The gateway's Secret's `ca.crt`, the certificate apps trust, and `tls.crt`, the gateway's own.
+async fn gateway_certificates(
+    client: Client,
+    settings: &Settings,
+) -> Result<(Vec<u8>, Vec<u8>), String> {
     let namespace = &settings.namespace;
     let gateway = format!("{}-gateway", settings.release);
     let deployment = Api::<Deployment>::namespaced(client.clone(), namespace)
@@ -362,20 +409,28 @@ async fn save_ca(client: Client, settings: &Settings, dry_run: bool) -> Result<P
         .get(&secret_name)
         .await
         .map_err(|e| format!("reading the gateway's certificate from Secret {secret_name}: {e}; ask your admin for it, and pass it with --ca"))?;
-    let ca = secret
-        .data
-        .as_ref()
-        .and_then(|d| d.get("ca.crt"))
-        .ok_or_else(|| format!("Secret {secret_name} has no ca.crt"))?;
-    let path = settings
-        .dirs
-        .config
-        .join(format!("ca-{namespace}-{}.pem", settings.release));
+    let data = secret.data.unwrap_or_default();
+    let field = |name: &str| {
+        data.get(name)
+            .map(|b| b.0.clone())
+            .ok_or_else(|| format!("Secret {secret_name} has no {name}"))
+    };
+    Ok((field("ca.crt")?, field("tls.crt")?))
+}
+
+/// The certificate apps trust, the gateway's `ca.crt`, saved in l8s's directory unless
+/// `dry_run`.
+async fn save_ca(client: Client, settings: &Settings, dry_run: bool) -> Result<PathBuf, String> {
+    let (ca, _) = gateway_certificates(client, settings).await?;
+    let path = settings.dirs.config.join(format!(
+        "ca-{}-{}.pem",
+        settings.namespace, settings.release
+    ));
     if dry_run {
         eprintln!("l8s: would save the certificate in {}", path.display());
         return Ok(path);
     }
-    write_private(&path, &ca.0)?;
+    write_private(&path, &ca)?;
     Ok(path)
 }
 
@@ -389,12 +444,19 @@ pub async fn env(
     let url = if let Some(url) = &settings.gateway_url {
         url.clone()
     } else {
-        let service =
-            Api::<Service>::namespaced(settings.client(false).await?, &settings.namespace)
-                .get(&settings.release)
-                .await
-                .map_err(|e| format!("reading Service {}: {e}", settings.release))?;
-        gateway_url(&service, Os::this())
+        let client = settings.client(false).await?;
+        let service = Api::<Service>::namespaced(client.clone(), &settings.namespace)
+            .get(&settings.release)
+            .await
+            .map_err(|e| format!("reading Service {}: {e}", settings.release))?;
+        let addresses = ingress_addresses(&service);
+        let address = if addresses.is_empty() || Os::this() == Os::Windows {
+            "localhost".to_owned()
+        } else {
+            let (_, leaf) = gateway_certificates(client, settings).await?;
+            certified_address(&leaf, &addresses)?
+        };
+        gateway_url(&address, service_port(&service))
     };
     let ca = match &settings.ca {
         Some(ca) => ca.clone(),
@@ -549,46 +611,54 @@ mod tests {
     }
 
     #[test]
-    fn apps_reach_the_load_balancer_or_else_localhost() {
+    fn apps_reach_each_address_the_load_balancer_gives_on_the_service_s_port() {
         let balanced = service(serde_json::json!({
             "metadata": {"name": "lemonade"},
-            "spec": {"type": "LoadBalancer", "ports": [{"name": "https", "port": 13308}]},
-            "status": {"loadBalancer": {"ingress": [{"ip": "192.0.2.10", "ipMode": "VIP"}]}}
+            "spec": {"type": "LoadBalancer", "ports": [{"name": "https", "port": 13310}]},
+            "status": {"loadBalancer": {"ingress": [
+                {"ip": "192.0.2.11", "ipMode": "VIP"}, {"ip": "2001:db8::10"}, {"hostname": "ai.example.com"}
+            ]}}
         }));
+        assert_eq!(service_port(&balanced), 13310);
         assert_eq!(
-            gateway_url(&balanced, Os::Linux),
-            "https://192.0.2.10:13308/v1"
-        );
-        assert_eq!(
-            gateway_url(&balanced, Os::Windows),
-            "https://localhost:13308/v1"
+            ingress_addresses(&balanced),
+            ["192.0.2.11", "2001:db8::10", "ai.example.com"]
         );
         let pending = service(serde_json::json!({
             "metadata": {"name": "lemonade"},
-            "spec": {"type": "ClusterIP", "ports": [{"port": 13310}]},
+            "spec": {"type": "LoadBalancer", "ports": [{"port": 13308}]},
             "status": {"loadBalancer": {}}
         }));
+        assert_eq!(ingress_addresses(&pending), Vec::<String>::new());
         assert_eq!(
-            gateway_url(&pending, Os::Linux),
-            "https://localhost:13310/v1"
+            gateway_url("192.0.2.10", 13308),
+            "https://192.0.2.10:13308/v1"
         );
-        let ipv6 = service(serde_json::json!({
-            "metadata": {"name": "lemonade"},
-            "spec": {"type": "LoadBalancer", "ports": [{"port": 13308}]},
-            "status": {"loadBalancer": {"ingress": [{"ip": "2001:db8::10"}]}}
-        }));
         assert_eq!(
-            gateway_url(&ipv6, Os::Linux),
+            gateway_url("2001:db8::10", 13308),
             "https://[2001:db8::10]:13308/v1"
         );
-        let named = service(serde_json::json!({
-            "metadata": {"name": "lemonade"},
-            "spec": {"type": "LoadBalancer", "ports": [{"port": 13308}]},
-            "status": {"loadBalancer": {"ingress": [{"hostname": "ai.example.com"}]}}
-        }));
         assert_eq!(
-            gateway_url(&named, Os::Linux),
+            gateway_url("ai.example.com", 13308),
             "https://ai.example.com:13308/v1"
+        );
+    }
+
+    #[test]
+    fn apps_reach_an_address_the_gateway_s_certificate_names() {
+        let leaf = include_bytes!("../tests/fixtures/gateway.pem");
+        let given = |a: &[&str]| a.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            certified_address(leaf, &given(&["192.0.2.11", "192.0.2.10"])).unwrap(),
+            "192.0.2.10"
+        );
+        assert_eq!(
+            certified_address(leaf, &given(&["lemonade"])).unwrap(),
+            "lemonade"
+        );
+        assert_eq!(
+            certified_address(leaf, &given(&["192.0.2.11", "198.51.100.7"])).unwrap_err(),
+            "the gateway's certificate names lemonade, localhost, 127.0.0.1, 192.0.2.10, but none of its load balancer's addresses, 192.0.2.11, 198.51.100.7; pass --gateway-url with an address it names"
         );
     }
 
