@@ -12,7 +12,7 @@ use k8s_openapi::api::apps::v1::Deployment;
 use k8s_openapi::api::batch::v1::Job;
 use k8s_openapi::api::core::v1::{Node, Pod, Secret, Service};
 use kube::api::{ListParams, LogParams};
-use kube::{Api, Client};
+use kube::{Api, Client, ResourceExt};
 use tokio::net::TcpListener;
 
 use crate::config::Settings;
@@ -131,29 +131,47 @@ async fn parts(client: Client, settings: &Settings) -> Result<(String, bool), St
     let deployments: Api<Deployment> = Api::namespaced(client.clone(), namespace);
     let pods: Api<Pod> = Api::namespaced(client.clone(), namespace);
     let mut rows = vec![["PART", "READY", "WHY NOT"].map(str::to_owned)];
-    for (part, component, name) in [
-        ("Lemonade", "lemonade", settings.release.clone()),
-        (
-            "Gateway",
-            "gateway",
-            format!("{}-gateway", settings.release),
-        ),
-    ] {
-        let Some(deployment) = deployments
-            .get_opt(&name)
-            .await
-            .map_err(|e| format!("reading Deployment {name}: {e}"))?
-        else {
-            if component == "lemonade" {
-                ready = false;
-                rows.push([
-                    part.to_owned(),
-                    "no".to_owned(),
-                    format!("not installed in {namespace}; l8s install installs it"),
-                ]);
-            }
-            continue;
-        };
+    // One Lemonade, or with several hosts, one per host, each selecting its pods by its host.
+    let lemonade = selector(settings, "lemonade");
+    let mut parts: Vec<(String, Deployment, String)> = deployments
+        .list(&ListParams::default().labels(&lemonade))
+        .await
+        .map_err(|e| format!("listing Deployments: {e}"))?
+        .items
+        .into_iter()
+        .map(
+            |deployment| match deployment.labels().get("l8s.io/host").cloned() {
+                Some(host) => (
+                    format!("Lemonade on {host}"),
+                    deployment,
+                    format!("{lemonade},l8s.io/host={host}"),
+                ),
+                None => ("Lemonade".to_owned(), deployment, lemonade.clone()),
+            },
+        )
+        .collect();
+    parts.sort_by(|a, b| a.0.cmp(&b.0));
+    if parts.is_empty() {
+        ready = false;
+        rows.push([
+            "Lemonade".to_owned(),
+            "no".to_owned(),
+            format!("not installed in {namespace}; l8s install installs it"),
+        ]);
+    }
+    let gateway = format!("{}-gateway", settings.release);
+    if let Some(deployment) = deployments
+        .get_opt(&gateway)
+        .await
+        .map_err(|e| format!("reading Deployment {gateway}: {e}"))?
+    {
+        parts.push((
+            "Gateway".to_owned(),
+            deployment,
+            selector(settings, "gateway"),
+        ));
+    }
+    for (part, deployment, pods_selector) in parts {
         let want = deployment.spec.replicas.unwrap_or(1);
         let have = deployment
             .status
@@ -164,7 +182,7 @@ async fn parts(client: Client, settings: &Settings) -> Result<(String, bool), St
         if have < want {
             ready = false;
             let listed = pods
-                .list(&ListParams::default().labels(&selector(settings, component)))
+                .list(&ListParams::default().labels(&pods_selector))
                 .await
                 .map_err(|e| format!("listing pods: {e}"))?;
             why = listed.iter().find_map(why_not_ready).unwrap_or_else(|| {
@@ -175,7 +193,7 @@ async fn parts(client: Client, settings: &Settings) -> Result<(String, bool), St
                 }
             });
         }
-        rows.push([part.to_owned(), format!("{have}/{want}"), why]);
+        rows.push([part, format!("{have}/{want}"), why]);
     }
     let download = format!("{}-download", settings.release);
     if let Some(job) = Api::<Job>::namespaced(client, namespace)

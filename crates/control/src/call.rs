@@ -65,8 +65,8 @@ pub struct Candidate {
     /// When the `Model` it serves was created.
     pub model_created: Option<Timestamp>,
     pub node: String,
-    /// The deployment's `engineService`, in control's namespace.
-    pub engine_service: String,
+    /// The address and port of the ready endpoint, on `node`, of the deployment's `engineService`.
+    pub endpoint: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

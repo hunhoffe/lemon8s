@@ -1,0 +1,20 @@
+suite: zot's configuration
+templates:
+  - charts/zot/templates/configmap.yaml
+release:
+  name: lemonade
+  namespace: lemonade
+capabilities:
+  majorVersion: "1"
+  minorVersion: "37"
+values:
+  - hosts-values.yaml
+tests:
+  - it: gives a push or a pull of a layer tens of GB an hour, where zot ends one after a minute by default
+    asserts:
+      - matchRegex:
+          path: data["config.json"]
+          pattern: '"readTimeout": "1h",\s+"writeTimeout": "1h"'
+      - matchRegex:
+          path: data["config.json"]
+          pattern: '"anonymousPolicy": \["read"\]'

@@ -1,9 +1,20 @@
-{{- $files := include "l8s.files" . | fromJson }}
+{{- range $i, $lemonade := include "l8s.lemonades" . | fromJsonArray }}
+{{- $only := ternary nil (list) (not $lemonade.host) }}
+{{- if $lemonade.host }}
+{{- range $lemonade.engines }}
+{{- $only = append $only .model }}
+{{- end }}
+{{- end }}
+{{- $files := include "l8s.files" (dict "root" $ "engines" $lemonade.engines "only" $only "backend" $lemonade.backend) | fromJson }}
+{{- if $i }}
+---
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ .Release.Name }}-defaults
+  name: {{ $lemonade.config }}
   labels:
-    {{- include "l8s.labels" . | nindent 4 }}
+    {{- include "l8s.labels" $ | nindent 4 }}
 data:
   {{- omit $files "download.json" | toYaml | nindent 2 }}
+{{- end }}

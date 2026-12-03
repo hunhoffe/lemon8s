@@ -17,6 +17,7 @@ Lemonnetes targets Strix Halo hosts, hosts with discrete GPUs, hosts with NPUs, 
 6. [Does a workstation's owner notice?](#6-does-a-workstations-owner-notice)
 7. [What do real chat and agent workloads look like?](#7-what-do-real-chat-and-agent-workloads-look-like)
 8. [What does Lemonnetes add, or cost, compared with running Lemonade alone?](#8-what-does-lemonnetes-add-or-cost-compared-with-running-lemonade-alone)
+9. [What does serving from several hosts take?](#9-what-does-serving-from-several-hosts-take)
 
 Then [What we haven't measured](#what-we-havent-measured).
 
@@ -36,7 +37,9 @@ Then [What we haven't measured](#what-we-havent-measured).
 - **The Strix Halo's GPU:** a Ryzen AI Max+ 395 with a Radeon 8060S integrated GPU (gfx1151) and 128 GB of unified memory, 125 GiB of it visible to Linux. Most findings come from it.
 - **The Strix Halo's CPU:** the same chip's 16 cores and 32 threads, with no GPU in use.
 - **The Strix Halo's NPU:** the same chip's XDNA 2 NPU, in one functional test.
-- **The W7900 host:** a Ryzen 7 8700G with 60 GB of memory and a Radeon Pro W7900 (gfx1100, 48 GB of VRAM), in one prototype install.
+- **The W7900 host:** a Ryzen 7 8700G with 60 GB of memory and a Radeon Pro W7900 (gfx1100, 48 GB of VRAM), in one prototype install, and as a ROCm host of a several-hosts install. Its CPU's Radeon 780M (gfx1103) is a second GPU that the device plugin also offers.
+- **The 860M host:** a Ryzen AI 7 350 with a Radeon 860M integrated GPU (gfx1152) and 93 GB of memory, as a Vulkan host of a several-hosts install.
+- **The 890M host:** a Ryzen AI 9 HX 370 with a Radeon 890M integrated GPU (gfx1150) and 27 GB of memory, as a Vulkan host of a several-hosts install.
 
 **Common conditions.** Unless a finding says otherwise:
 
@@ -807,6 +810,60 @@ On main, each label gets its own engines, and the prompt cache is shared only wi
   - These are proxies with a plugin, not Lemonnetes's own gateway.
   - CPU only, with a 0.5B model.
 - **Grade:** prototype.
+
+## 9. What does serving from several hosts take?
+
+These come from one several-hosts install, on 2026-12-02: a K3s v1.37.2+k3s1 server and three agents, the W7900, 860M, and 890M hosts, joined over 1 GbE, with Lemonade v2026.49.0, zot v2.1.23 on the server, and Qwen3-4B-Instruct-2507 Q4_K_M. The server ran zot, the gateway, and the download Job, and its own GPU served nothing.
+
+### Over 1 GbE, a 2.5 GB model reached three hosts in 66 s at once from the registry, and a host in 24 s from another host
+
+- **Device:** the three hosts' container runtimes and the server's registry; no GPU involved.
+- **Evidence:**
+  - The model's image, 2,497,301,447 bytes, pulled to the three hosts at once from zot in 66.1, 66.2, and 66.3 s, by the kubelet's count, about 113 MB/s in all (derived).
+  - After its copy was removed, one host pulled the same image again in 23.8 s, about 105 MB/s (derived). zot logged no request from that host, so the image came from another host, through K3s's embedded registry.
+  - The Vulkan build's image, 104 MB, pulled in 3.8 s.
+  - The download Job on the server downloaded, checked, packed, and pushed the model and the Vulkan build in about 45 s.
+- **Conditions:** each image layer one uncompressed file; every host's `registries.yaml` naming the registry under `mirrors`, so the embedded registry is tried first.
+- **Limits:**
+  - One run each, on one LAN.
+  - The concurrent pulls shared the server's one link, so each took about three times a single pull.
+- **Grade:** one session.
+
+### A ROCm build for gfx1100 is a 13.1 GB image, 11 GB of it ROCm's runtime, and took 125 s to install, 115 s to push, and 129 s to pull
+
+- **Device:** the W7900 host's Radeon Pro W7900 (gfx1100).
+- **Evidence:**
+  - With the W7900, `lemonade backends install llamacpp:rocm` downloaded 3.0 GB in 125 s, and wrote llama.cpp b12644 (1.7 GB) and TheRock's ROCm 10.2.0 for gfx1100 (11 GB).
+  - The build Job packed both as a 13,130,578,893-byte image in 2 layers and pushed it to zot in 115 s. Its first push failed after exactly 60 s, at zot's default timeout, before the chart gave zot an hour.
+  - The host's Lemonade pod pulled the image from zot in 129.4 s, about 101 MB/s (derived).
+  - On a host with no GPU in the pod, Lemonade refused the same install: "Cannot install llamacpp:rocm on this system: Unsupported GPU". The CPU and Vulkan builds installed there.
+- **Conditions:** the build Job held one GPU of the W7900 host, with the host's Lemonade stopped.
+- **Limits:**
+  - One family; another family's runtime may differ in size.
+  - One run each.
+- **Grade:** one session.
+
+### On a host with a W7900 and a 780M, the device plugin gave a pod the 780M once in five times
+
+- **Device:** the W7900 host, whose device plugin offers both GPUs as `amd.com/gpu`.
+- **Evidence:**
+  - Five pods requesting one GPU got the W7900, the W7900, the W7900, the 780M, and the W7900, by Lemonade's system info in each pod.
+  - The pod that got the 780M mounted a ROCm build whose runtime is for gfx1100; the chart now stops such a pod before Lemonade starts, naming the family it got. With the host's family set to gfx1103 in values, a pod that got the W7900 stopped the same way.
+- **Limits:** five assignments, in one session.
+- **Grade:** one session.
+
+### Twelve sessions on three hosts each stayed on their own host, with 97% of each later prompt read from the cache
+
+- **Device:** the W7900 host's W7900 on ROCm, and the 860M and 890M hosts' GPUs on Vulkan, an engine each for keys with no tags.
+- **Evidence:**
+  - Three sessions sent a first request at once, and each landed on a different host. Each session's next request went to its own host, which had cached all but 1 of its prompt's 429 or 430 tokens: prefill took 13, 39, and 33 ms, against 243, 1,367, and 811 ms the first time, on the W7900, 860M, and 890M.
+  - Twelve sessions sent requests at once, for three rounds of a growing conversation. The first round put 4 on each host, filling each engine's 4 slots. All 12 stayed on their first host for all three rounds, and in rounds 2 and 3, 97.2% to 97.6% of each prompt was cached (median 97.6%, n = 24); the rest was the new turn. A round took 9.1 s, then 3.7 and 3.6 s.
+  - Decode at 128 tokens, one request each: 137.9 tok/s on the W7900 with ROCm, 28.5 on the 860M and 33.6 on the 890M with Vulkan.
+- **Conditions:** a prompt of about 430 tokens; 64 tokens an answer in the twelve-session run; temperature 0; the gateway sends a session elsewhere only when its engine admits no more, 4 running and 32 waiting.
+- **Limits:**
+  - No load reached the point where a session moves.
+  - One run; the three GPUs differ, so their numbers aren't a comparison of hosts in general.
+- **Grade:** one session.
 
 ## What we haven't measured
 

@@ -1,0 +1,297 @@
+suite: several hosts' refusals
+templates:
+  - deployment.yaml
+release:
+  name: lemonade
+  namespace: lemonade
+capabilities:
+  majorVersion: "1"
+  minorVersion: "37"
+values:
+  - hosts-values.yaml
+tests:
+  - it: refuses an engine with no host
+    template: deployment.yaml
+    set:
+      engines:
+        - {name: qwen-a, model: Qwen3-0.6B, tags: [], ctxSize: 4096}
+    asserts:
+      - failedTemplate:
+          errorPattern: "engine qwen-a needs a host, one of hosts' nodes"
+
+  - it: refuses an engine on a host not in hosts
+    template: deployment.yaml
+    set:
+      engines:
+        - {name: qwen-a, model: Qwen3-0.6B, tags: [], ctxSize: 4096, host: host-c}
+    asserts:
+      - failedTemplate:
+          errorPattern: "engine qwen-a's host host-c isn't in hosts"
+
+  - it: refuses an engine that names a host without hosts
+    template: deployment.yaml
+    set:
+      hosts: []
+      node: node-a
+      deviceGroups: [992]
+    asserts:
+      - failedTemplate:
+          errorPattern: "engine qwen-a names a host, so list it in hosts"
+
+  - it: refuses a host listed twice
+    template: deployment.yaml
+    set:
+      hosts:
+        - {node: host-a, devices: null}
+        - {node: host-a, devices: null}
+    asserts:
+      - failedTemplate:
+          errorPattern: hosts lists host-a twice
+
+  - it: refuses a backend hosts don't take
+    set:
+      backend: cuda
+      hosts:
+        - {node: host-a, devices: null}
+        - {node: host-b, devices: null}
+    asserts:
+      - failedTemplate:
+          errorPattern: "host host-a's backend is cuda: hosts take vulkan, cpu, or rocm"
+
+  - it: refuses a model that sets its own llama.cpp backend
+    template: deployment.yaml
+    set:
+      models:
+        - name: Qwen3-0.6B
+          recipe: llamacpp
+          recipeOptions: {llamacpp_backend: rocm}
+          checkpoints:
+            main:
+              checkpoint: unsloth/Qwen3-0.6B-GGUF:Q4_0
+              files:
+                Qwen3-0.6B-Q4_0.gguf: 33bcc57074ec7b6eada5a90651ee546ec0c2b271002c22baf9f1b2dd1e8f75cb
+      engines:
+        - {name: qwen-a, model: Qwen3-0.6B, tags: [], ctxSize: 4096, host: host-a}
+    asserts:
+      - failedTemplate:
+          errorPattern: "model Qwen3-0.6B sets llamacpp_backend, but with hosts each host's backend sets it"
+
+  - it: refuses a host's devices without its groups
+    template: deployment.yaml
+    set:
+      hosts:
+        - {node: host-a, devices: {amd.com/gpu: 1}}
+        - {node: host-b, devices: null}
+    asserts:
+      - failedTemplate:
+          errorPattern: "set host host-a's deviceGroups"
+
+  - it: refuses a recipe other than llamacpp
+    template: deployment.yaml
+    set:
+      models:
+        - name: Qwen3-0.6B
+          recipe: vllm
+          checkpoints:
+            main:
+              checkpoint: Qwen/Qwen3-0.6B
+      engines:
+        - {name: qwen-a, model: Qwen3-0.6B, tags: [], ctxSize: 4096, host: host-a}
+    asserts:
+      - failedTemplate:
+          errorPattern: "model Qwen3-0.6B's recipe is vllm, but hosts serve llamacpp models only"
+
+  - it: refuses hosts without the registry's address
+    template: deployment.yaml
+    set:
+      registry.address: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: "with hosts, set registry.address"
+
+  - it: refuses hosts without the server's node
+    template: deployment.yaml
+    set:
+      node: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: "with hosts, set node to the server's Node"
+
+  - it: refuses hosts without the gateway
+    template: deployment.yaml
+    set:
+      gateway.enabled: false
+    asserts:
+      - failedTemplate:
+          errorPattern: "hosts needs the gateway"
+
+  - it: refuses hosts on Kubernetes 1.35, which has no image volumes by default
+    template: deployment.yaml
+    capabilities:
+      majorVersion: "1"
+      minorVersion: "35"
+    asserts:
+      - failedTemplate:
+          errorPattern: "image volumes, which need Kubernetes 1.36 or later"
+
+  - it: refuses hosts without zot, where the download Job pushes
+    set:
+      zot.enabled: false
+    asserts:
+      - failedTemplate:
+          errorPattern: "with hosts, set zot.enabled=true"
+
+  - it: refuses a ROCm host without its GPU's family
+    set:
+      hosts:
+        - {node: host-a, backend: rocm, devices: null}
+        - {node: host-b, devices: null}
+    asserts:
+      - failedTemplate:
+          errorPattern: "set host host-a's family to its GPU's"
+
+  - it: refuses a family on a host that isn't ROCm
+    set:
+      hosts:
+        - {node: host-a, family: gfx1100, devices: null}
+        - {node: host-b, devices: null}
+    asserts:
+      - failedTemplate:
+          errorPattern: "host host-a sets family, which only a rocm host takes"
+
+  - it: refuses to turn a one-host install into several hosts by upgrade
+    release:
+      upgrade: true
+    kubernetesProvider:
+      scheme:
+        "apps/v1/Deployment":
+          gvr: {group: apps, version: v1, resource: deployments}
+          namespaced: true
+      objects:
+        - apiVersion: apps/v1
+          kind: Deployment
+          metadata: {name: lemonade, namespace: lemonade}
+    asserts:
+      - failedTemplate:
+          errorPattern: "this install runs on one host, and an upgrade can't add hosts"
+
+  - it: refuses two hosts whose Node names make the same object names
+    set:
+      hosts:
+        - {node: host.a, devices: null}
+        - {node: host-a, devices: null}
+      engines:
+        - {name: qwen-a, model: Qwen3-0.6B, tags: [], ctxSize: 4096, host: host-a}
+    asserts:
+      - failedTemplate:
+          errorPattern: "hosts host.a and host-a would share the name host-a"
+
+  - it: refuses a host whose Node name would give its Lemonade the gateway's name
+    set:
+      hosts:
+        - {node: Gateway, devices: null}
+        - {node: host-b, devices: null}
+      engines:
+        - {name: qwen-a, model: Qwen3-0.6B, tags: [], ctxSize: 4096, host: host-b}
+    asserts:
+      - failedTemplate:
+          errorPattern: "host Gateway would name its Lemonade lemonade-gateway, the gateway's own name"
+
+  - it: refuses a model from ModelScope
+    set:
+      models:
+        - name: Qwen3-0.6B
+          recipe: llamacpp
+          source: modelscope
+          checkpoints:
+            main:
+              checkpoint: unsloth/Qwen3-0.6B-GGUF:Q4_0
+              files:
+                Qwen3-0.6B-Q4_0.gguf: 33bcc57074ec7b6eada5a90651ee546ec0c2b271002c22baf9f1b2dd1e8f75cb
+      engines:
+        - {name: qwen-a, model: Qwen3-0.6B, tags: [], ctxSize: 4096, host: host-a}
+    asserts:
+      - failedTemplate:
+          errorPattern: "model Qwen3-0.6B's source is modelscope, but hosts get models from Hugging Face only, for now"
+
+  - it: refuses ModelScope as the default source
+    set:
+      settings: {default_model_source: modelscope}
+    asserts:
+      - failedTemplate:
+          errorPattern: "settings.default_model_source is modelscope, but hosts get models from Hugging Face only, for now"
+
+  - it: refuses the latest llama.cpp release, which no tag can name
+    set:
+      settings: {llamacpp: {vulkan_bin: latest}}
+    asserts:
+      - failedTemplate:
+          errorPattern: "settings.llamacpp.vulkan_bin is latest, but with hosts each build's image is tagged by the version it holds"
+
+  - it: refuses a llama.cpp build at a path on one machine
+    set:
+      settings: {llamacpp: {cpu_bin: /opt/llama.cpp/build/bin}}
+    asserts:
+      - failedTemplate:
+          errorPattern: "settings.llamacpp.cpu_bin is /opt/llama.cpp/build/bin, but with hosts"
+
+  - it: refuses ROCm's nightly channel, which has no TheRock runtime to pack
+    set:
+      settings: {rocm_channel: nightly}
+      hosts:
+        - {node: host-c, backend: rocm, family: gfx1100, devices: {amd.com/gpu: 1}, deviceGroups: [44]}
+      engines:
+        - {name: qwen-c, model: Qwen3-0.6B, tags: [], ctxSize: 4096, host: host-c}
+    asserts:
+      - failedTemplate:
+          errorPattern: "settings.rocm_channel is nightly, but a ROCm host's build comes from the stable channel"
+
+  - it: refuses ROCm's wheel install, which hosts don't mount
+    set:
+      settings: {rocm_install_method: wheel}
+      hosts:
+        - {node: host-c, backend: rocm, family: gfx1100, devices: {amd.com/gpu: 1}, deviceGroups: [44]}
+      engines:
+        - {name: qwen-c, model: Qwen3-0.6B, tags: [], ctxSize: 4096, host: host-c}
+    asserts:
+      - failedTemplate:
+          errorPattern: "settings.rocm_install_method is wheel, but a ROCm host's build holds TheRock's tarball install"
+
+  - it: refuses a host of another architecture than the server's, where builds are installed
+    kubernetesProvider:
+      scheme:
+        "v1/Node":
+          gvr: {version: v1, resource: nodes}
+          namespaced: false
+      objects:
+        - apiVersion: v1
+          kind: Node
+          metadata: {name: server-a, labels: {kubernetes.io/arch: amd64}}
+        - apiVersion: v1
+          kind: Node
+          metadata: {name: host-a, labels: {kubernetes.io/arch: amd64}}
+        - apiVersion: v1
+          kind: Node
+          metadata: {name: host-b, labels: {kubernetes.io/arch: arm64}}
+    asserts:
+      - failedTemplate:
+          errorPattern: "host host-b is arm64, but the server, server-a, is amd64, and builds are installed there"
+
+  - it: takes hosts of the server's architecture
+    kubernetesProvider:
+      scheme:
+        "v1/Node":
+          gvr: {version: v1, resource: nodes}
+          namespaced: false
+      objects:
+        - apiVersion: v1
+          kind: Node
+          metadata: {name: server-a, labels: {kubernetes.io/arch: arm64}}
+        - apiVersion: v1
+          kind: Node
+          metadata: {name: host-a, labels: {kubernetes.io/arch: arm64}}
+        - apiVersion: v1
+          kind: Node
+          metadata: {name: host-b, labels: {kubernetes.io/arch: arm64}}
+    asserts:
+      - notFailedTemplate: {}

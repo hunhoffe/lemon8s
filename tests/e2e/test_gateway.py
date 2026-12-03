@@ -1065,6 +1065,7 @@ def spoken(gateway: Lemonade, keys: dict[str, str]) -> bytes:
     return wav.getvalue()
 
 
+@pytest.mark.engines("embeddings")
 def test_similar_sentences_embed_closer_than_unrelated_ones(gateway, keys):
     status, body, headers = gateway.call(
         "/v1/embeddings",
@@ -1086,6 +1087,7 @@ def test_similar_sentences_embed_closer_than_unrelated_ones(gateway, keys):
     assert math.dist(cat, kitten) < math.dist(cat, revenue)
 
 
+@pytest.mark.engines("rerank")
 def test_the_reranker_puts_the_relevant_document_first(gateway, keys):
     status, body, _ = gateway.call(
         "/v1/rerank",
@@ -1106,15 +1108,16 @@ def test_the_reranker_puts_the_relevant_document_first(gateway, keys):
     assert best["index"] == 1, body
 
 
-@pytest.mark.kokoro
+@pytest.mark.engines("speech")
 def test_text_to_speech_reads_the_sentence_aloud(spoken):
     with wave.open(io.BytesIO(spoken)) as reader:
         seconds = reader.getnframes() / reader.getframerate()
     assert 1.5 < seconds < 10, seconds
 
 
+@pytest.mark.engines("transcriptions")
 @pytest.mark.parametrize(
-    "source", ["recording", pytest.param("kokoro", marks=pytest.mark.kokoro)]
+    "source", ["recording", pytest.param("kokoro", marks=pytest.mark.engines("speech"))]
 )
 def test_speech_to_text_writes_down_what_was_said(request, gateway, keys, source):
     wav = (
@@ -1206,6 +1209,7 @@ def test_an_image_prompt_holding_stable_diffusions_settings_is_refused(gateway, 
     assert refused["error"]["code"] == "prompt_control", refused
 
 
+@pytest.mark.engines("embeddings")
 def test_no_engine_of_another_engines_model_for_the_label_is_forbidden(gateway, keys):
     status, body, _ = gateway.call(
         "/v1/embeddings",

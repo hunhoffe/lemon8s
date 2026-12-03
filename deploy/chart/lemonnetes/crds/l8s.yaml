@@ -217,7 +217,7 @@
                 "description": "An engine serving one model on one node, to sessions of exactly one label, named by\n`metadata.name`.",
                 "properties": {
                   "engineService": {
-                    "description": "The Service in front of the engine pod, in this namespace: the engine is ready when its\n`EndpointSlices`, whoever keeps them, list ready endpoints on `node` and on no other Node,\nsince the gateway reaches the engine through the Service. Without one, control has no\nreadiness signal and never places work on the engine.",
+                    "description": "The Service in front of the engine pod, in this namespace: the engine is ready when its\n`EndpointSlices`, whoever keeps them, list ready endpoints on `node` and on no other Node,\nand the gateway connects to one of them, at its port named `http` or the slice's only\nport. Without one, control has no readiness signal and never places work on the engine.",
                     "nullable": true,
                     "properties": {
                       "name": {
@@ -272,7 +272,7 @@
                 ]
               },
               "status": {
-                "description": "What control made of a `ModelDeployment`, in the Kubernetes condition convention: `Accepted`\n(its `Model` exists, or why not) and `Ready` (the engine can take work).",
+                "description": "Conditions in the Kubernetes convention. On a `ModelDeployment`, control's `Accepted` (its\n`Model` exists, or why not) and `Ready` (the engine can take work). On a `Model`, with several\nhosts, the chart's `Available`: reason `InRegistry` when the registry holds every image of it,\nor `NotInRegistry`, naming those it lacks.",
                 "nullable": true,
                 "properties": {
                   "conditions": {
@@ -377,6 +377,11 @@
           {
             "jsonPath": ".spec.approvedFor",
             "name": "Approved",
+            "type": "string"
+          },
+          {
+            "jsonPath": ".status.conditions[?(@.type==\"Available\")].status",
+            "name": "Available",
             "type": "string"
           },
           {
@@ -500,6 +505,61 @@
                     "rule": "self.source == oldSelf.source && self.checkpoints == oldSelf.checkpoints && self.approvedFor == oldSelf.approvedFor"
                   }
                 ]
+              },
+              "status": {
+                "description": "Conditions in the Kubernetes convention. On a `ModelDeployment`, control's `Accepted` (its\n`Model` exists, or why not) and `Ready` (the engine can take work). On a `Model`, with several\nhosts, the chart's `Available`: reason `InRegistry` when the registry holds every image of it,\nor `NotInRegistry`, naming those it lacks.",
+                "nullable": true,
+                "properties": {
+                  "conditions": {
+                    "default": [],
+                    "description": "Keyed by `type`, so control's server-side apply leaves other writers' conditions alone.",
+                    "items": {
+                      "description": "Condition contains details for one aspect of the current state of this API Resource.",
+                      "properties": {
+                        "lastTransitionTime": {
+                          "description": "lastTransitionTime is the last time the condition transitioned from one status to another. This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.",
+                          "format": "date-time",
+                          "type": "string"
+                        },
+                        "message": {
+                          "description": "message is a human readable message indicating details about the transition. This may be an empty string.",
+                          "type": "string"
+                        },
+                        "observedGeneration": {
+                          "description": "observedGeneration represents the .metadata.generation that the condition was set based upon. For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date with respect to the current state of the instance.",
+                          "format": "int64",
+                          "type": "integer"
+                        },
+                        "reason": {
+                          "description": "reason contains a programmatic identifier indicating the reason for the condition's last transition. Producers of specific condition types may define expected values and meanings for this field, and whether the values are considered a guaranteed API. The value should be a CamelCase string. This field may not be empty.",
+                          "type": "string"
+                        },
+                        "status": {
+                          "description": "status of the condition, one of True, False, Unknown.",
+                          "type": "string"
+                        },
+                        "type": {
+                          "description": "type of condition in CamelCase or in foo.example.com/CamelCase.",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "lastTransitionTime",
+                        "message",
+                        "reason",
+                        "status",
+                        "type"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array",
+                    "x-kubernetes-list-map-keys": [
+                      "type"
+                    ],
+                    "x-kubernetes-list-type": "map"
+                  }
+                },
+                "type": "object"
               }
             },
             "required": [
@@ -510,7 +570,10 @@
           }
         },
         "served": true,
-        "storage": true
+        "storage": true,
+        "subresources": {
+          "status": {}
+        }
       }
     ]
   }
