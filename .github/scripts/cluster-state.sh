@@ -20,6 +20,8 @@ kubectl -n agents describe pods
 kubectl -n open-webui describe pods
 kubectl -n open-webui logs statefulset/open-webui --tail=200
 cat .demo/port-forward.log
+kubectl -n monitoring describe pods
+cat "$RUNNER_TEMP/port-forward-perses.log"
 case "$flavor" in
   k3s) sudo journalctl -u k3s --no-pager | tail -n 200 ;;
   kind) kind export logs "$RUNNER_TEMP/kind-logs" --name l8s && tail -n 200 "$RUNNER_TEMP"/kind-logs/*/kubelet.log ;;

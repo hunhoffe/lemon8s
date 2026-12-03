@@ -16,3 +16,30 @@ spec:
           name: {{ .Values.apiKey.existingSecret | default (printf "%s-api-key" .Release.Name) }}
           key: api-key
 {{- end }}
+{{- if and .Values.gateway.enabled ((.Values.metrics).gatewayPodMonitor) }}
+{{- if not .Values.metrics.namespace }}
+{{- fail "metrics.gatewayPodMonitor needs metrics.namespace, your Prometheus's namespace, whose pods alone reach the gateway's metrics" }}
+{{- end }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ .Release.Name }}-gateway
+  labels:
+    {{- merge (deepCopy (((.Values.metrics).podMonitor).labels | default (dict))) (include "l8s.gatewayLabels" . | fromYaml) | toYaml | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "l8s.gatewaySelectorLabels" . | nindent 6 }}
+  podMetricsEndpoints:
+    - port: metrics
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ .Release.Name }}-gateway
+  labels:
+    {{- merge (deepCopy (((.Values.metrics).podMonitor).labels | default (dict))) (include "l8s.gatewayLabels" . | fromYaml) | toYaml | nindent 4 }}
+spec:
+  {{- .Files.Get "files/alerts.yaml" | fromYaml | toYaml | nindent 2 }}
+{{- end }}

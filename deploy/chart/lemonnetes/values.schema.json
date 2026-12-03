@@ -413,6 +413,22 @@
               }
             }
           }
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "prometheusLabels": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "gatewayPodMonitor": {
+          "type": "boolean"
+        },
+        "dashboard": {
+          "type": "boolean"
         }
       }
     }
