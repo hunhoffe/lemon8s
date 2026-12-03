@@ -5,9 +5,12 @@ import email.message
 import json
 import os
 import pathlib
+import queue
 import random
+import re
 import secrets
 import subprocess
+import threading
 import time
 import urllib.request
 
@@ -622,13 +625,32 @@ def gateway_metrics() -> str:
             ":13310",
         ],
         stdout=subprocess.PIPE,
-        text=True,
+        stderr=subprocess.PIPE,
+        encoding="utf-8",
     ) as forward:
         try:
-            # kubectl prints "Forwarding from 127.0.0.1:<port> -> 13310" once it listens.
-            port = forward.stdout.readline().split(" -> ")[0].rsplit(":", 1)[1]
+            first: queue.Queue[str] = queue.Queue()
+            threading.Thread(
+                target=lambda: first.put(forward.stdout.readline()), daemon=True
+            ).start()
+            try:
+                line = first.get(timeout=60)
+            except queue.Empty:
+                line = ""
+            # kubectl prints "Forwarding from 127.0.0.1:<port> -> 13310" once it listens, or
+            # its IPv6 line first, with the same port.
+            listening = re.search(
+                r"Forwarding from (?:127\.0\.0\.1|\[::1\]):(\d+) ", line
+            )
+            if listening is None:
+                forward.terminate()
+                forward.wait(timeout=10)
+                pytest.fail(
+                    f"kubectl port-forward didn't come up: {line.strip()!r}, "
+                    f"{forward.stderr.read().strip()!r}"
+                )
             with urllib.request.urlopen(
-                f"http://127.0.0.1:{port}/metrics", timeout=30
+                f"http://127.0.0.1:{listening[1]}/metrics", timeout=30
             ) as response:
                 return response.read().decode()
         finally:
