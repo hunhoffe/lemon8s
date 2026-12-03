@@ -352,6 +352,16 @@ def test_output_is_cut_to_its_first_64_kib_and_counted(gateway, keys):
     assert result["stdoutBytes"] == 100001, result["stdoutBytes"]
 
 
+def test_get_says_which_methods_mcp_takes(gateway, keys):
+    mcp = Mcp(gateway, keys["finance"]).start()
+    request = gateway.request("/mcp", key=keys["finance"])
+    request.add_header("Accept", "text/event-stream")
+    request.add_header("Mcp-Session-Id", mcp.session)
+    status, headers, _ = gateway.send(request)
+
+    assert (status, headers["Allow"]) == (405, "POST, DELETE")
+
+
 def test_a_batch_or_a_method_tools_dont_need_is_refused(gateway, keys):
     mcp = Mcp(gateway, keys["finance"]).start()
     status, _, messages = mcp.post([{"jsonrpc": "2.0", "id": 1, "method": "ping"}])

@@ -11,7 +11,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use control::{Control, KeyHash, Name};
 use http::header::{
-    ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, RETRY_AFTER,
+    ACCEPT, ALLOW, AUTHORIZATION, CACHE_CONTROL, CONNECTION, CONTENT_LENGTH, CONTENT_TYPE,
+    RETRY_AFTER,
 };
 use http::{HeaderValue, Method, Request, Response, StatusCode};
 use http_body::Frame;
@@ -261,15 +262,25 @@ impl Gateway {
             {
                 *served
             }
-            Some(_) => {
-                return Ok(refused(
+            Some((_, served)) => {
+                let mut refusal = refused(
                     &Refusal::new(
                         StatusCode::METHOD_NOT_ALLOWED,
                         "method_not_allowed",
                         "this route doesn't take that method",
                     ),
                     anthropic,
-                ));
+                );
+                let allowed = match served {
+                    Served::Models => "GET",
+                    Served::Engine(_) => "POST",
+                    // GET would open MCP's stream for a server's own messages, which no tool sends yet.
+                    Served::Tools => "POST, DELETE",
+                };
+                refusal
+                    .headers_mut()
+                    .insert(ALLOW, HeaderValue::from_static(allowed));
+                return Ok(refusal);
             }
             None => {
                 let listed: Vec<String> = PATHS
@@ -1387,36 +1398,48 @@ mod tests {
             IDLE,
             PARALLEL,
         ));
-        for (method, path, status, code) in [
+        for (method, path, status, code, allowed) in [
             (
                 Method::GET,
                 "/v1/embeddings",
                 StatusCode::METHOD_NOT_ALLOWED,
                 "method_not_allowed",
+                Some("POST"),
             ),
             (
                 Method::DELETE,
                 "/v1/models",
                 StatusCode::METHOD_NOT_ALLOWED,
                 "method_not_allowed",
+                Some("GET"),
             ),
             (
                 Method::GET,
                 "/v1/audio/speech",
                 StatusCode::METHOD_NOT_ALLOWED,
                 "method_not_allowed",
+                Some("POST"),
+            ),
+            (
+                Method::GET,
+                "/mcp",
+                StatusCode::METHOD_NOT_ALLOWED,
+                "method_not_allowed",
+                Some("POST, DELETE"),
             ),
             (
                 Method::POST,
                 "/v1/completions",
                 StatusCode::NOT_FOUND,
                 "route_not_served",
+                None,
             ),
             (
                 Method::POST,
                 "/v1/images/edits",
                 StatusCode::NOT_FOUND,
                 "route_not_served",
+                None,
             ),
         ] {
             let request = Request::builder()
@@ -1427,6 +1450,11 @@ mod tests {
                 .unwrap();
             let response = gateway.clone().handle(request).await.unwrap();
             assert_eq!(response.status(), status, "{method} {path}");
+            assert_eq!(
+                response.headers().get(ALLOW).map(|v| v.to_str().unwrap()),
+                allowed,
+                "{method} {path}"
+            );
             let body = response.into_body().collect().await.unwrap().to_bytes();
             let refused: Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(refused["error"]["code"], code, "{method} {path}");
