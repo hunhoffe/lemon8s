@@ -20,7 +20,7 @@ flowchart LR
 
 ### A Tool, declared like a Model
 
-A Tool resource names its MCP server, states its capabilities (whether it reaches the internet, holds a credential, or has side effects), lists the tags it's approved for, and sets its isolation and its approval rule. Control applies the rule below and writes agentgateway's configuration from the Tools, so a new tool needs no change to the gateway. Only the approval rule can change; a new label, a new server, or new capabilities make a new Tool.
+A Tool resource names its MCP server, states its capabilities (whether it reaches the internet, holds a credential, or has side effects), lists the tags it's approved for, and sets its isolation and its approval rule. Control applies the rule below and writes agentgateway's configuration from the Tools, so a new tool needs no change to the gateway. Only the approval rule and the tools' descriptions can change; a new label, a new server, or new capabilities make a new Tool.
 
 ### Who a tool serves
 

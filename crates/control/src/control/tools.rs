@@ -173,13 +173,43 @@ impl Control {
         let routes = if tools.is_empty() {
             Vec::new()
         } else {
+            let mut policies = serde_json::Map::new();
+            policies.insert("mcpAuthorization".to_owned(), json!({"rules": rules}));
+            policies.insert(
+                "timeout".to_owned(),
+                json!({"backendRequestTimeout": format!("{}s", policy::TOOL_ANSWER_TIMEOUT.as_secs())}),
+            );
+            // agentgateway lists tools by their prefixed names, as NAME_tool.
+            let described = tools.iter().flat_map(|tool| {
+                tool.spec
+                    .descriptions
+                    .iter()
+                    .map(move |(name, text)| (format!("{}_{name}", tool.name_any()), text))
+            });
+            let mut transform = "t".to_owned();
+            for (name, text) in described {
+                transform = format!(
+                    "t.name == {} ? t.merge({{\"description\": {}}}) : {transform}",
+                    json!(name),
+                    json!(text)
+                );
+            }
+            if transform != "t" {
+                policies.insert(
+                    "mcpGuardrails".to_owned(),
+                    json!({"processors": [{
+                        "kind": "expression",
+                        "methods": {"tools/list": "response"},
+                        "transform": format!(
+                            "mcp.result.merge({{\"tools\": mcp.result.tools.map(t, {transform})}})"
+                        ),
+                    }]}),
+                );
+            }
             vec![json!({
                 "name": "tools",
                 "matches": [{"path": {"exact": "/mcp"}}],
-                "policies": {
-                    "mcpAuthorization": {"rules": rules},
-                    "timeout": {"backendRequestTimeout": format!("{}s", policy::TOOL_ANSWER_TIMEOUT.as_secs())},
-                },
+                "policies": policies,
                 "backends": [{"mcp": {"prefixMode": "always", "failureMode": "failOpen", "targets": targets}}],
             })]
         };
@@ -361,6 +391,42 @@ mod tests {
                 ["targets"][0]["name"],
             "fetch"
         );
+    }
+
+    #[tokio::test]
+    async fn a_tools_descriptions_replace_its_servers_own_in_the_tool_list() {
+        let mut world = world(&[]);
+        let mut fetch = tool("docs-fetch", &[], true);
+        fetch.spec.descriptions = [(
+            "fetch".to_owned(),
+            "Fetches \"kubernetes.io\" only.".to_owned(),
+        )]
+        .into();
+        for tool in [fetch, tool("runner", &[], false)] {
+            world
+                .tools
+                .apply_watcher_event(&watcher::Event::Apply(tool));
+        }
+        let policies =
+            &world.control.tools_config()["binds"][0]["listeners"][0]["routes"][0]["policies"];
+        assert_eq!(
+            policies["mcpGuardrails"],
+            json!({"processors": [{
+                "kind": "expression",
+                "methods": {"tools/list": "response"},
+                "transform": r#"mcp.result.merge({"tools": mcp.result.tools.map(t, t.name == "docs-fetch_fetch" ? t.merge({"description": "Fetches \"kubernetes.io\" only."}) : t)})"#,
+            }]})
+        );
+    }
+
+    #[tokio::test]
+    async fn a_server_keeps_its_own_descriptions_when_no_tool_replaces_them() {
+        let mut world = world(&[]);
+        world
+            .tools
+            .apply_watcher_event(&watcher::Event::Apply(tool("runner", &[], false)));
+        let route = &world.control.tools_config()["binds"][0]["listeners"][0]["routes"][0];
+        assert!(route["policies"].get("mcpGuardrails").is_none(), "{route}");
     }
 
     #[tokio::test]

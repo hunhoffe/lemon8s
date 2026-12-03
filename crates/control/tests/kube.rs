@@ -1285,10 +1285,16 @@ async fn the_api_server_enforces_the_tool_rules() {
     unstated["capabilities"] = json!({"internet": false});
     let mut shared = spec.clone();
     shared["isolation"] = json!("shared");
+    let mut odd_name = spec.clone();
+    odd_name["descriptions"] = json!({"run code": "Runs code."});
+    let mut long = spec.clone();
+    long["descriptions"] = json!({"run": "x".repeat(4097)});
     for (name, spec, refused) in [
         ("code_runner", spec.clone(), "DNS label"),
         ("runner", unstated, "credential"),
         ("runner", shared, "isolation"),
+        ("runner", odd_name, "a tool's name is letters"),
+        ("runner", long, "4096"),
     ] {
         let (code, message) = refusal(raw.create(&PostParams::default(), &tool(name, spec)).await);
         assert_eq!(code, 422, "{message}");
@@ -1319,14 +1325,15 @@ async fn the_api_server_enforces_the_tool_rules() {
             "{change}: {message}"
         );
     }
-    tools
-        .patch(
-            "runner",
-            &PatchParams::default(),
-            &Patch::Merge(json!({"spec": {"approval": "always"}})),
-        )
-        .await
-        .unwrap();
+    for change in [
+        json!({"spec": {"approval": "always"}}),
+        json!({"spec": {"descriptions": {"run": "Runs Python."}}}),
+    ] {
+        tools
+            .patch("runner", &PatchParams::default(), &Patch::Merge(&change))
+            .await
+            .unwrap();
+    }
 
     cluster.delete_namespace().await;
 }

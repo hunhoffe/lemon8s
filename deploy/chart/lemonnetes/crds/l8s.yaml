@@ -615,6 +615,21 @@
                     ],
                     "type": "object"
                   },
+                  "descriptions": {
+                    "additionalProperties": {
+                      "maxLength": 4096,
+                      "type": "string"
+                    },
+                    "description": "Descriptions that replace the server's own, by the server's name for each tool, such as\n`fetch`, so a model reads what this install lets the tool do.",
+                    "maxProperties": 32,
+                    "type": "object",
+                    "x-kubernetes-validations": [
+                      {
+                        "message": "a tool's name is letters, digits, dots, hyphens, and underscores",
+                        "rule": "self.all(tool, tool.size() <= 128 && tool.matches('^[A-Za-z0-9_.-]+$'))"
+                      }
+                    ]
+                  },
                   "isolation": {
                     "description": "`perCall`: each call runs somewhere new, deleted after it. `perLabel`: one server instance\nper label in use.",
                     "enum": [

@@ -339,14 +339,23 @@ With tools on, the gateway serves MCP at `/mcp`, and each key sees and calls onl
 
    - **Open WebUI,** 0.6.31 or newer: in Settings, Admin, Integrations, under External Tool Servers, add a connection of type MCP (Streamable HTTP), with the URL, and Bearer auth with the key. The connection holds one key for everyone who uses it, so everyone works at its tags: give it to only the people cleared for them, with the connection's access control.
 
-4. To let public keys read documentation, list the sites for the docs fetcher: a name, such as `kubernetes.io`, matches that host alone, and `*.kubernetes.io` every name under it. Build its image and load it as you did the gateway's, then upgrade:
+4. To let public keys read documentation, list the sites the docs fetcher may read. With no sites, the default, there's no docs fetcher, and nothing reaches the internet for it. A name, such as `kubernetes.io`, matches that host alone, and `*.kubernetes.io` every name under it. Save this as `docs-fetch.yaml`:
+
+   ```yaml
+   tools:
+     docsFetch:
+       image: l8s-docs-fetch:dev
+       hosts: [kubernetes.io, helm.sh, docs.github.com]
+   ```
+
+   Build the docs fetcher's image and load it as you did the gateway's, then upgrade. In Rancher Desktop, build it with `nerdctl --namespace k8s.io build -t l8s-docs-fetch:dev deploy/docs-fetch`, as [Run it on Windows](#run-it-on-windows) builds the gateway's.
 
    ```bash
    docker build -t l8s-docs-fetch:dev deploy/docs-fetch
-   helm -n lemonade upgrade lemonade deploy/chart/lemonnetes --reset-then-reuse-values --set tools.docsFetch.image=l8s-docs-fetch:dev --set "tools.docsFetch.hosts={kubernetes.io,helm.sh}"
+   helm -n lemonade upgrade lemonade deploy/chart/lemonnetes --reset-then-reuse-values -f docs-fetch.yaml
    ```
 
-   Its tool is `docs-fetch_fetch`, which returns a page as Markdown, 5,000 characters at a time. It fetches over HTTPS only, through a proxy that connects only to the listed hosts, and keys with tags neither list nor call it. On kubernetes.io and helm.sh, the Markdown keeps no links, so a model reaches another page only by a URL it already knows, or through the tool's `raw` argument, which returns the page's HTML.
+   Its tool is `docs-fetch_fetch`, and its description names the listed sites, so a model knows where it may look. It returns a page as Markdown, 5,000 characters at a time. It fetches over HTTPS only, through a proxy that connects only to the listed hosts, and keys with tags neither list nor call it. It honors each site's robots.txt, so a page that a site's robots.txt disallows comes back as an error. On kubernetes.io and helm.sh, the Markdown keeps no links, so a model reaches another page only by a URL it already knows, or through the tool's `raw` argument, which returns the page's HTML. It searches nothing itself, but docs.github.com's own search answers a fetch, in JSON, such as `https://docs.github.com/api/search/v1?query=workflow%20syntax&version=free-pro-team@latest&language=en&client_name=lemonnetes`; kubernetes.io's and helm.sh's search run in the browser, so a fetch of them finds nothing.
 
 To add a tool of your own, run its MCP server, in MCP's streamable HTTP, as a Deployment and Service in the gateway's namespace, with `l8s.io/tool-server: "true"` on its pods, so agentgateway reaches them, and a NetworkPolicy of its own for what else it reaches. Then declare it:
 
@@ -362,7 +371,7 @@ spec:
   approval: never
 ```
 
-Its tools appear as `notes_<tool>`. A tool with `internet: true` serves public keys only, whatever its tags. Until they're built, control refuses an `approval` other than `never`, and `isolation: perLabel` for a tool without `internet: true`.
+Its tools appear as `notes_<tool>`. An optional `descriptions`, by the server's name for each tool, replaces the description the server gives it, and can change in place. A tool with `internet: true` serves public keys only, whatever its tags. Until they're built, control refuses an `approval` other than `never`, and `isolation: perLabel` for a tool without `internet: true`.
 
 ## Run it without the gateway
 

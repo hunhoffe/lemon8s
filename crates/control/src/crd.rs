@@ -274,6 +274,32 @@ pub struct ToolSpec {
     /// When a person approves a call first: `never`, `always`, or when an agent's key makes it.
     #[serde(default)]
     pub approval: Approval,
+    /// Descriptions that replace the server's own, by the server's name for each tool, such as
+    /// `fetch`, so a model reads what this install lets the tool do.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schemars(with = "Descriptions")]
+    pub descriptions: BTreeMap<String, String>,
+}
+
+/// The schema of `ToolSpec::descriptions`: at most 32, each of at most 4,096 characters.
+struct Descriptions;
+
+impl JsonSchema for Descriptions {
+    fn schema_name() -> Cow<'static, str> {
+        "Descriptions".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "type": "object",
+            "maxProperties": 32,
+            "additionalProperties": {"type": "string", "maxLength": 4096},
+            "x-kubernetes-validations": [{
+                "rule": "self.all(tool, tool.size() <= 128 && tool.matches('^[A-Za-z0-9_.-]+$'))",
+                "message": "a tool's name is letters, digits, dots, hyphens, and underscores",
+            }],
+        })
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, KubeSchema)]

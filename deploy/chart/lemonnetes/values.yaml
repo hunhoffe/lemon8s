@@ -135,9 +135,9 @@ tools:
           memory: 512Mi
   docsFetch:
     # Hosts the docs fetcher fetches pages from, over HTTPS: a name, such as kubernetes.io, or *. and a
-    # domain for every name under it, such as *.kubernetes.io. Empty: no docs fetcher. It reaches the
-    # internet, so it serves public sessions only, through an egress proxy that connects only to these
-    # hosts.
+    # domain for every name under it, such as *.kubernetes.io. Empty, the default: no docs fetcher, and
+    # nothing reaches the internet for it. It serves public sessions only, through an egress proxy that
+    # connects only to these hosts, and its tool's description names them.
     hosts: []
     # The MCP project's fetch server, built from deploy/docs-fetch; the release pins it.
     image: ""

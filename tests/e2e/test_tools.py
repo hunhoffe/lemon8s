@@ -389,7 +389,12 @@ def fetch(mcp: Mcp, url: str) -> tuple[dict, dict]:
 
 def test_a_public_key_fetches_a_listed_page_as_untrusted_text(gateway, keys):
     mcp = Mcp(gateway, keys["public"]).start()
-    assert FETCH in mcp.tools()
+    listed = mcp.call("tools/list")["result"]["tools"]
+    [described] = [t["description"] for t in listed if t["name"] == FETCH]
+    assert described.startswith(
+        "Fetches a web page over HTTPS from these sites only: "
+        "kubernetes.default.svc.cluster.local and kubernetes.io. "
+    ), described
 
     page, headers = fetch(
         mcp, "https://kubernetes.io/docs/concepts/services-networking/network-policies/"
