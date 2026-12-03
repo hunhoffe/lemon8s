@@ -468,7 +468,7 @@ where
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "shuttle")))]
 mod tests {
     use std::convert::Infallible;
     use std::sync::{Arc, Mutex};
@@ -613,7 +613,6 @@ mod tests {
         let gateway = Gateway::new(
             control(),
             "lemonade-key".to_owned(),
-            Box::new(|_| String::new()),
             1 << 30,
             Duration::from_secs(60),
             4,
@@ -952,7 +951,6 @@ mod tests {
         let gateway = Arc::new(Gateway::new(
             control(),
             "lemonade-key".to_owned(),
-            Box::new(|_| String::new()),
             1 << 30,
             Duration::from_secs(60),
             4,

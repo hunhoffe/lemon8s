@@ -8,11 +8,13 @@ import json
 import math
 import os
 import pathlib
+import queue
 import random
 import re
 import secrets
 import struct
 import subprocess
+import threading
 import time
 import urllib.request
 import uuid
@@ -648,13 +650,33 @@ def gateway_metrics() -> str:
             ":13310",
         ],
         stdout=subprocess.PIPE,
-        text=True,
+        stderr=subprocess.PIPE,
+        encoding="utf-8",
     ) as forward:
         try:
-            # kubectl prints "Forwarding from 127.0.0.1:<port> -> 13310" once it listens.
-            port = forward.stdout.readline().split(" -> ")[0].rsplit(":", 1)[1]
+            # Read in a thread, so a port-forward that never comes up fails in time, not hangs.
+            first: queue.Queue[str] = queue.Queue()
+            threading.Thread(
+                target=lambda: first.put(forward.stdout.readline()), daemon=True
+            ).start()
+            try:
+                line = first.get(timeout=60)
+            except queue.Empty:
+                line = ""
+            # kubectl prints "Forwarding from 127.0.0.1:<port> -> 13310" once it listens, or
+            # its IPv6 line first, with the same port.
+            listening = re.search(
+                r"Forwarding from (?:127\.0\.0\.1|\[::1\]):(\d+) ", line
+            )
+            if listening is None:
+                forward.terminate()
+                forward.wait(timeout=10)
+                pytest.fail(
+                    f"kubectl port-forward didn't come up: {line.strip()!r}, "
+                    f"{forward.stderr.read().strip()!r}"
+                )
             with urllib.request.urlopen(
-                f"http://127.0.0.1:{port}/metrics", timeout=30
+                f"http://127.0.0.1:{listening[1]}/metrics", timeout=30
             ) as response:
                 return response.read().decode()
         finally:
@@ -1022,6 +1044,7 @@ def spoken(gateway: Lemonade, keys: dict[str, str]) -> bytes:
     return wav.getvalue()
 
 
+@pytest.mark.engines("embeddings")
 def test_similar_sentences_embed_closer_than_unrelated_ones(gateway, keys):
     status, body, headers = gateway.call(
         "/v1/embeddings",
@@ -1043,6 +1066,7 @@ def test_similar_sentences_embed_closer_than_unrelated_ones(gateway, keys):
     assert math.dist(cat, kitten) < math.dist(cat, revenue)
 
 
+@pytest.mark.engines("rerank")
 def test_the_reranker_puts_the_relevant_document_first(gateway, keys):
     status, body, _ = gateway.call(
         "/v1/rerank",
@@ -1063,15 +1087,16 @@ def test_the_reranker_puts_the_relevant_document_first(gateway, keys):
     assert best["index"] == 1, body
 
 
-@pytest.mark.kokoro
+@pytest.mark.engines("speech")
 def test_text_to_speech_reads_the_sentence_aloud(spoken):
     with wave.open(io.BytesIO(spoken)) as reader:
         seconds = reader.getnframes() / reader.getframerate()
     assert 1.5 < seconds < 10, seconds
 
 
+@pytest.mark.engines("transcriptions")
 @pytest.mark.parametrize(
-    "source", ["recording", pytest.param("kokoro", marks=pytest.mark.kokoro)]
+    "source", ["recording", pytest.param("kokoro", marks=pytest.mark.engines("speech"))]
 )
 def test_speech_to_text_writes_down_what_was_said(request, gateway, keys, source):
     wav = (
@@ -1163,6 +1188,7 @@ def test_an_image_prompt_holding_stable_diffusions_settings_is_refused(gateway, 
     assert refused["error"]["code"] == "prompt_control", refused
 
 
+@pytest.mark.engines("embeddings")
 def test_no_engine_of_another_engines_model_for_the_label_is_forbidden(gateway, keys):
     status, body, _ = gateway.call(
         "/v1/embeddings",
@@ -1174,6 +1200,7 @@ def test_no_engine_of_another_engines_model_for_the_label_is_forbidden(gateway, 
 
 
 @pytest.mark.slow
+@pytest.mark.timeout(2400, method="thread")
 def test_stable_diffusion_draws_an_image_of_the_requested_size(
     pytestconfig, tmp_path, gateway, keys
 ):

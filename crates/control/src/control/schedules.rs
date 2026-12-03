@@ -136,6 +136,7 @@ fn world(client: Client) -> World {
         "addressType": "IPv4",
         "endpoints": [{"addresses": ["10.0.0.1"], "conditions": {"ready": true},
                        "nodeName": "node"}],
+        "ports": [{"name": "http", "port": 13305}],
     }))
     .unwrap();
     for user in [&alice, &bob, &carol] {

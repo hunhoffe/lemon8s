@@ -125,18 +125,16 @@ struct Engine {
     node_uid: Option<String>,
     /// The Node as one read of the cache had it, which both `node_uid` and readiness come from.
     node_seen: Option<Arc<Node>>,
-    service: Option<String>,
 }
 
-impl From<Engine> for Candidate {
-    fn from(engine: Engine) -> Self {
+impl Candidate {
+    fn new(engine: Engine, endpoint: String) -> Self {
         Self {
             deployment: engine.name,
             model: engine.served,
             model_created: engine.model_created,
             node: engine.node,
-            // Ready engines have one: readiness reads its EndpointSlices.
-            engine_service: engine.service.unwrap_or_default(),
+            endpoint,
         }
     }
 }
@@ -156,6 +154,7 @@ enum Unready {
     NoEndpointSlices { service: String },
     EndpointNotReady { service: String },
     EndpointOnOtherNode { service: String },
+    EndpointWithoutPort { service: String },
 }
 
 impl Control {
@@ -367,11 +366,11 @@ impl Control {
             node: spec.node.clone(),
             node_uid: node_seen.as_ref().and_then(|n| n.uid()),
             node_seen,
-            service: spec.engine_service.as_ref().map(|s| s.name.clone()),
         })
     }
 
-    fn readiness(&self, deployment: &ModelDeployment, engine: &Engine) -> Result<(), Unready> {
+    /// The engine's address and port, from a ready endpoint of its Service on its node.
+    fn readiness(&self, deployment: &ModelDeployment, engine: &Engine) -> Result<String, Unready> {
         let spec = &deployment.spec;
         // A stream is cut when its node's UID changes, so a node needs one to take work.
         let node = engine
@@ -402,27 +401,48 @@ impl Control {
         if slices.is_empty() {
             return Err(Unready::NoEndpointSlices { service });
         }
-        let ready_on: Vec<Option<&str>> = slices
+        let ready: Vec<(Option<&str>, Option<&String>, Option<i32>)> = slices
             .iter()
-            .flat_map(|s| s.endpoints.iter().flatten())
-            // Unset means ready, as kube-proxy reads it.
-            .filter(|e| e.conditions.as_ref().and_then(|c| c.ready) != Some(false))
-            .map(|e| e.node_name.as_deref())
+            .flat_map(|s| {
+                let ports = s.ports.iter().flatten();
+                let port = ports
+                    .clone()
+                    .find(|p| p.name.as_deref() == Some("http"))
+                    .or_else(|| ports.clone().next().filter(|_| ports.count() == 1))
+                    .and_then(|p| p.port);
+                s.endpoints
+                    .iter()
+                    .flatten()
+                    // Unset means ready, as kube-proxy reads it.
+                    .filter(|e| e.conditions.as_ref().and_then(|c| c.ready) != Some(false))
+                    .map(move |e| (e.node_name.as_deref(), e.addresses.first(), port))
+            })
             .collect();
-        // The gateway reaches the Service, which balances over every ready endpoint.
-        if ready_on.is_empty() {
+        // A pod that turned ready on another node before control saw it could be anything there.
+        if ready.is_empty() {
             Err(Unready::EndpointNotReady { service })
-        } else if ready_on.iter().all(|on| *on == Some(spec.node.as_str())) {
-            Ok(())
-        } else {
+        } else if ready.iter().any(|(on, ..)| *on != Some(spec.node.as_str())) {
             Err(Unready::EndpointOnOtherNode { service })
+        } else {
+            ready
+                .into_iter()
+                .filter_map(|(_, address, port)| Some((address?, port?)))
+                .min()
+                .map(|(address, port)| {
+                    if address.contains(':') {
+                        format!("[{address}]:{port}")
+                    } else {
+                        format!("{address}:{port}")
+                    }
+                })
+                .ok_or(Unready::EndpointWithoutPort { service })
         }
     }
 
     /// Every accepted engine that `wanted` keeps, by name, with its readiness, which is looked
     /// up only for those.
-    fn engines(&self, wanted: impl Fn(&Engine) -> bool) -> Vec<(Engine, Result<(), Unready>)> {
-        let mut engines: Vec<(Engine, Result<(), Unready>)> = self
+    fn engines(&self, wanted: impl Fn(&Engine) -> bool) -> Vec<(Engine, Result<String, Unready>)> {
+        let mut engines: Vec<(Engine, Result<String, Unready>)> = self
             .inner
             .stores
             .deployments
@@ -470,7 +490,7 @@ impl Control {
         };
         let node = &deployment.spec.node;
         let (status, reason, message) = match self.readiness(deployment, &engine) {
-            Ok(()) => (true, "EngineReady", String::new()),
+            Ok(_) => (true, "EngineReady", String::new()),
             Err(Unready::NodeNotFound) => (false, "NodeNotFound", format!("no Node {node}")),
             Err(Unready::NodeNotReady) => {
                 (false, "NodeNotReady", format!("Node {node} isn't Ready"))
@@ -497,6 +517,13 @@ impl Control {
                 false,
                 "EndpointOnOtherNode",
                 format!("Service {service} has ready endpoints on Nodes other than {node}"),
+            ),
+            Err(Unready::EndpointWithoutPort { service }) => (
+                false,
+                "EndpointWithoutPort",
+                format!(
+                    "Service {service}'s ready endpoints have no address, or no port named http or only port"
+                ),
             ),
         };
         [
@@ -593,7 +620,10 @@ impl Control {
                 unready,
             });
         }
-        let ready = ready.into_iter().map(|(e, _)| Candidate::from(e)).collect();
+        let ready = ready
+            .into_iter()
+            .filter_map(|(e, endpoint)| Some(Candidate::new(e, endpoint.ok()?)))
+            .collect();
         Ok((ready, unready))
     }
 
@@ -617,7 +647,7 @@ impl Control {
     }
 
     /// Re-authorizes the request, binds it to `deployment` and starts it. Returns the deployment
-    /// as it authorized it, engine Service included, which may have changed since the request
+    /// as it authorized it, endpoint included, which may have changed since the request
     /// opened. Register the request's stream before calling this: a cut can arrive before it
     /// returns.
     pub fn dispatch(
@@ -638,15 +668,15 @@ impl Control {
             Err(Denial::RequestNotUnstarted)
         } else {
             self.place(&holder, deployment.as_str())
-                .and_then(|engine| match &open.model {
+                .and_then(|(engine, endpoint)| match &open.model {
                     Some(model) if *model != engine.served => {
                         Err(Denial::DeploymentServesOtherModel {
                             model: model.clone(),
                         })
                     }
-                    _ => Ok(engine),
+                    _ => Ok((engine, endpoint)),
                 })
-                .inspect(|engine| {
+                .inspect(|(engine, _)| {
                     open.started = Some(Started {
                         deployment: engine.name.clone(),
                         deployment_uid: engine.uid.clone(),
@@ -661,14 +691,14 @@ impl Control {
             ..Audit::of("granted", &holder)
         };
         match placed {
-            Ok(engine) => {
+            Ok((engine, endpoint)) => {
                 Audit {
                     model: Some(&engine.served),
                     node: Some(&engine.node),
                     ..audit
                 }
                 .write(Ok(()));
-                Ok(Candidate::from(engine))
+                Ok(Candidate::new(engine, endpoint))
             }
             Err(denial) => {
                 audit.write(Err(&denial));
@@ -677,7 +707,7 @@ impl Control {
         }
     }
 
-    fn place(&self, holder: &Holder, deployment: &str) -> Result<Engine, Denial> {
+    fn place(&self, holder: &Holder, deployment: &str) -> Result<(Engine, String), Denial> {
         let clearance = Label::new(&holder.user.spec.clearance);
         policy::within_clearance(&holder.label, &clearance)?;
         let deployment = self
@@ -688,7 +718,7 @@ impl Control {
             .map_err(|_| Denial::UnknownDeployment)?;
         policy::serves(&holder.label, &engine.label)?;
         match self.readiness(&deployment, &engine) {
-            Ok(()) => Ok(engine),
+            Ok(endpoint) => Ok((engine, endpoint)),
             Err(Unready::NodeNotFound | Unready::NodeNotReady | Unready::NodeCordoned) => {
                 Err(Denial::NodeNotReady { node: engine.node })
             }
@@ -831,16 +861,25 @@ impl Control {
         )
     }
 
-    /// The engine Services of the engines the caches accept, ready or not, for the gateway to
-    /// relay Lemonade's own metrics from, or `None` while the caches can't be decided from.
-    pub fn engine_services(&self) -> Option<BTreeSet<String>> {
+    /// The engine Services of the engines the caches accept, ready or not, each with the address
+    /// and port of its ready endpoint if an engine of it is ready, for the gateway to relay
+    /// Lemonade's own metrics from, or `None` while the caches can't be decided from.
+    pub fn engine_services(&self) -> Option<BTreeMap<String, Option<String>>> {
         self.current().ok()?;
-        Some(
-            self.engines(|_| true)
-                .into_iter()
-                .filter_map(|(engine, _)| engine.service)
-                .collect(),
-        )
+        let mut services: BTreeMap<String, Option<String>> = BTreeMap::new();
+        for deployment in self.inner.stores.deployments.state() {
+            let Ok(engine) = self.engine(&deployment) else {
+                continue;
+            };
+            let Some(service) = deployment.spec.engine_service.as_ref() else {
+                continue;
+            };
+            let endpoint = services.entry(service.name.clone()).or_default();
+            if endpoint.is_none() {
+                *endpoint = self.readiness(&deployment, &engine).ok();
+            }
+        }
+        Some(services)
     }
 
     /// How many sessions the cache holds, as `users` counts `User`s: `l8s_sessions`.
@@ -1106,6 +1145,7 @@ mod tests {
             "addressType": "IPv4",
             "endpoints": [{"addresses": ["10.0.0.1"], "conditions": {"ready": true},
                            "nodeName": "node"}],
+            "ports": [{"name": "http", "port": 13305}],
         }))
         .unwrap();
         users_writer.apply_watcher_event(&watcher::Event::Apply(alice));

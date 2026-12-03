@@ -98,8 +98,8 @@ pub struct ModelDeploymentSpec {
     pub trusted_for: Vec<String>,
     /// The Service in front of the engine pod, in this namespace: the engine is ready when its
     /// `EndpointSlices`, whoever keeps them, list ready endpoints on `node` and on no other Node,
-    /// since the gateway reaches the engine through the Service. Without one, control has no
-    /// readiness signal and never places work on the engine.
+    /// and the gateway connects to one of them, at its port named `http` or the slice's only
+    /// port. Without one, control has no readiness signal and never places work on the engine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine_service: Option<ServiceRef>,
 }
@@ -120,10 +120,12 @@ pub struct ServiceRef {
     version = "v1alpha1",
     kind = "Model",
     namespaced,
+    status = "ResourceStatus",
     shortname = "l8smodel",
     printcolumn = r#"{"name":"Served as","type":"string","jsonPath":".spec.name"}"#,
     printcolumn = r#"{"name":"Recipe","type":"string","jsonPath":".spec.recipe"}"#,
     printcolumn = r#"{"name":"Approved","type":"string","jsonPath":".spec.approvedFor"}"#,
+    printcolumn = r#"{"name":"Available","type":"string","jsonPath":".status.conditions[?(@.type==\"Available\")].status"}"#,
     printcolumn = r#"{"name":"Age","type":"date","jsonPath":".metadata.creationTimestamp"}"#
 )]
 #[x_kube(validation = Rule::new("self.source == oldSelf.source && self.checkpoints == oldSelf.checkpoints && self.approvedFor == oldSelf.approvedFor")
@@ -347,8 +349,11 @@ pub enum Approval {
     Agent,
 }
 
-/// What control made of a `ModelDeployment` or a `Tool`, in the Kubernetes condition convention:
-/// `Accepted` (control serves it, or why not) and `Ready` (it can take work).
+/// Conditions in the Kubernetes convention. On a `ModelDeployment`, control's `Accepted` (its
+/// `Model` exists, or why not) and `Ready` (the engine can take work). On a `Tool`, control's
+/// `Accepted` (control serves it, or why not) and `Ready` (its server can take calls). On a
+/// `Model`, with several hosts, the chart's `Available`: reason `InRegistry` when the registry
+/// holds every image of it, or `NotInRegistry`, naming those it lacks.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default, schemars::JsonSchema)]
 pub struct ResourceStatus {
     /// Keyed by `type`, so control's server-side apply leaves other writers' conditions alone.
