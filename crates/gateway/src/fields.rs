@@ -25,6 +25,16 @@ pub enum Route {
     Messages,
 }
 
+impl Route {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Route::ChatCompletions => "chat_completions",
+            Route::Responses => "responses",
+            Route::Messages => "messages",
+        }
+    }
+}
+
 /// Fields the operator owns: a request naming one is refused, so a client can't steer the engine's
 /// slots, prompt cache, context, or launch arguments.
 const OPERATOR_FIELDS: [&str; 6] = [
@@ -51,11 +61,100 @@ const INPUT_ITEM_TYPES: [&str; 4] = [
 /// Top-level fields a body may have: no client sends more, and each is held while it waits.
 const MAX_FIELDS: usize = 128;
 
-/// A checked body: its top-level fields as they came in, and the model it names.
+/// A checked body: its top-level fields as they came in, the model it names, and whether it
+/// offers tools, as agents' requests do.
 pub struct Checked<'a> {
     route: Route,
     fields: Vec<(String, &'a RawValue)>,
     pub model: String,
+    pub tools: bool,
+}
+
+/// The tokens an answer reports, or a streamed event: each count is the total so far, as a
+/// stream's later events repeat it.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Usage {
+    pub prompt: Option<u64>,
+    pub completion: Option<u64>,
+}
+
+impl Usage {
+    pub fn update(&mut self, later: Usage) {
+        self.prompt = later.prompt.or(self.prompt);
+        self.completion = later.completion.or(self.completion);
+    }
+}
+
+/// A `usage` object, in the names of chat completions, or of the Responses and Messages APIs.
+#[derive(Deserialize)]
+struct Counts {
+    #[serde(rename = "prompt_tokens")]
+    prompt: Option<u64>,
+    #[serde(rename = "completion_tokens")]
+    completion: Option<u64>,
+    #[serde(rename = "input_tokens")]
+    input: Option<u64>,
+    #[serde(rename = "output_tokens")]
+    output: Option<u64>,
+}
+
+/// What a streamed event says of the output it carries, in the shapes of chat completions, the
+/// Responses API, and the Messages API; every other field is skipped unread.
+#[derive(Deserialize)]
+struct Generated {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    choices: Option<Vec<Choice>>,
+    item: Option<Item>,
+    content_block: Option<Item>,
+    delta: Option<Piece>,
+}
+
+/// A Responses API delta's text, or a Messages API content block delta's text, thinking, or
+/// tool input.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Piece {
+    Text(String),
+    Block {
+        text: Option<String>,
+        thinking: Option<String>,
+        partial_json: Option<String>,
+    },
+}
+
+impl Piece {
+    fn is_empty(&self) -> bool {
+        match self {
+            Piece::Text(text) => text.is_empty(),
+            Piece::Block {
+                text,
+                thinking,
+                partial_json,
+            } => [text, thinking, partial_json]
+                .into_iter()
+                .flatten()
+                .all(String::is_empty),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Choice {
+    delta: Option<Delta>,
+}
+
+#[derive(Deserialize)]
+struct Delta {
+    content: Option<String>,
+    reasoning_content: Option<String>,
+    tool_calls: Option<Vec<IgnoredAny>>,
+}
+
+#[derive(Deserialize)]
+struct Item {
+    #[serde(rename = "type")]
+    kind: Option<String>,
 }
 
 /// An object's top-level fields, or why they were refused.
@@ -256,10 +355,15 @@ pub fn check(route: Route, body: &[u8]) -> Result<Checked<'_>, Refusal> {
             r#"Unexpected role "system": each input message role must be "user" or "assistant"; put system text in the top-level system field"#,
         ));
     }
+    // Read from the array's text, already valid JSON, so a long one isn't built.
+    let tools = raw("tools")
+        .and_then(|tools| tools.strip_prefix('['))
+        .is_some_and(|items| !items.trim_start().starts_with(']'));
     Ok(Checked {
         route,
         fields,
         model,
+        tools,
     })
 }
 
@@ -331,6 +435,69 @@ pub fn with_model(answer: &[u8], model: &str) -> Option<String> {
         })
         .collect();
     (!set.is_empty()).then(|| object(&fields, &set))
+}
+
+/// Whether a streamed event's data carries generated output, not a role, a lifecycle event, or a
+/// ping: a chat completion chunk with content, reasoning, or tool calls; a Responses API text,
+/// reasoning, or function call's arguments delta, or a function call added; or a Messages API
+/// content block delta, each with some text, or a tool use's block started, which names the tool.
+pub fn carries_output(event: &[u8]) -> bool {
+    let Ok(event) = serde_json::from_slice::<Generated>(event) else {
+        return false;
+    };
+    let chunk = event
+        .choices
+        .iter()
+        .flatten()
+        .filter_map(|choice| choice.delta.as_ref())
+        .any(|delta| {
+            delta.content.as_ref().is_some_and(|text| !text.is_empty())
+                || delta
+                    .reasoning_content
+                    .as_ref()
+                    .is_some_and(|text| !text.is_empty())
+                || delta
+                    .tool_calls
+                    .as_ref()
+                    .is_some_and(|calls| !calls.is_empty())
+        });
+    let item = event.item.and_then(|item| item.kind);
+    let block = event.content_block.and_then(|block| block.kind);
+    chunk
+        || match event.kind.as_deref() {
+            Some(
+                "response.output_text.delta"
+                | "response.reasoning_text.delta"
+                | "response.function_call_arguments.delta"
+                | "content_block_delta",
+            ) => event.delta.is_some_and(|delta| !delta.is_empty()),
+            Some("response.output_item.added") => item.as_deref() == Some("function_call"),
+            Some("content_block_start") => block.as_deref() == Some("tool_use"),
+            _ => false,
+        }
+}
+
+/// The usage an answer, or one streamed event's data, reports: its own, or that of the `message`
+/// or `response` it carries, as Messages and Responses streams do.
+pub fn usage(answer: &[u8]) -> Option<Usage> {
+    if !answer.windows(7).any(|w| w == b"\"usage\"") {
+        return None;
+    }
+    let fields = top_level(answer).ok()?;
+    let usage = |fields: &[(String, &RawValue)]| {
+        let (_, value) = fields.iter().find(|(key, _)| key == "usage")?;
+        let counts: Counts = serde_json::from_str(value.get()).ok()?;
+        Some(Usage {
+            prompt: counts.prompt.or(counts.input),
+            completion: counts.completion.or(counts.output),
+        })
+    };
+    usage(&fields).or_else(|| {
+        fields
+            .iter()
+            .filter(|(key, _)| key == "message" || key == "response")
+            .find_map(|(_, value)| usage(&top_level(value.get().as_bytes()).ok()?))
+    })
 }
 
 #[cfg(test)]
@@ -552,6 +719,136 @@ mod tests {
                 with_model(event.as_bytes(), "Qwen3-0.6B").is_none(),
                 "{event}"
             );
+        }
+    }
+
+    #[test]
+    fn a_body_offers_tools_only_with_at_least_one() {
+        for (body, tools) in [
+            (
+                r#"{"model": "m", "messages": [], "tools": [{"name": "ls"}]}"#,
+                true,
+            ),
+            (r#"{"model": "m", "messages": [], "tools": [ ]}"#, false),
+            (
+                "{\"model\": \"m\", \"messages\": [], \"tools\": [\n\t\r ]}",
+                false,
+            ),
+            (r#"{"model": "m", "messages": [], "tools": null}"#, false),
+            (r#"{"model": "m", "messages": [], "tools": {}}"#, false),
+            (r#"{"model": "m", "messages": []}"#, false),
+        ] {
+            assert_eq!(
+                check(Route::Messages, body.as_bytes()).unwrap().tools,
+                tools,
+                "{body}"
+            );
+        }
+        // Nearly the largest body the gateway reads, 16 MiB: 8 million elements, which a list of
+        // their raw values would hold in 128 MiB.
+        let zeros = vec!["0"; ((16 << 20) - 64) / 2].join(",");
+        let body = format!(r#"{{"model": "m", "messages": [], "tools": [{zeros}]}}"#);
+        assert!(check(Route::Messages, body.as_bytes()).unwrap().tools);
+    }
+
+    #[test]
+    fn usage_is_read_in_each_apis_names_and_nothing_else_of_the_answer() {
+        let counts = |prompt, completion| Some(Usage { prompt, completion });
+        for (answer, usage) in [
+            (
+                r#"{"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":7,"total_tokens":19}}"#,
+                counts(Some(12), Some(7)),
+            ),
+            (
+                r#"{"type":"response.completed","response":{"output":[],"usage":{"input_tokens":12,"output_tokens":7}}}"#,
+                counts(Some(12), Some(7)),
+            ),
+            (
+                r#"{"type":"message_start","message":{"content":[],"usage":{"input_tokens":12,"output_tokens":1}}}"#,
+                counts(Some(12), Some(1)),
+            ),
+            (
+                r#"{"type":"message_delta","delta":{},"usage":{"output_tokens":7}}"#,
+                counts(None, Some(7)),
+            ),
+            (r#"{"choices":[{"delta":{"content":"\"usage\""}}]}"#, None),
+            (r#"{"choices":[]}"#, None),
+            ("[DONE]", None),
+        ] {
+            assert_eq!(super::usage(answer.as_bytes()), usage, "{answer}");
+        }
+        let mut stream = Usage::default();
+        stream.update(counts(Some(12), Some(1)).unwrap());
+        stream.update(counts(None, Some(7)).unwrap());
+        assert_eq!(Some(stream), counts(Some(12), Some(7)));
+    }
+
+    #[test]
+    fn only_an_event_with_generated_output_carries_it() {
+        for (event, output) in [
+            (
+                r#"{"choices":[{"index":0,"delta":{"content":"The"}}]}"#,
+                true,
+            ),
+            (
+                r#"{"choices":[{"index":0,"delta":{"reasoning_content":"Hm"}}]}"#,
+                true,
+            ),
+            (
+                r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"ls"}}]}}]}"#,
+                true,
+            ),
+            (
+                r#"{"type":"response.output_text.delta","delta":"The"}"#,
+                true,
+            ),
+            (
+                r#"{"type":"response.function_call_arguments.delta","delta":"{"}"#,
+                true,
+            ),
+            (
+                r#"{"type":"response.output_item.added","item":{"type":"function_call","name":"ls"}}"#,
+                true,
+            ),
+            (
+                r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{"}}"#,
+                true,
+            ),
+            (
+                r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"ls","input":{}}}"#,
+                true,
+            ),
+            (
+                r#"{"choices":[{"index":0,"delta":{"role":"assistant","content":null}}]}"#,
+                false,
+            ),
+            (r#"{"choices":[{"index":0,"delta":{"content":""}}]}"#, false),
+            (r#"{"type":"response.output_text.delta","delta":""}"#, false),
+            (
+                r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":""}}"#,
+                false,
+            ),
+            (r#"{"choices":[],"usage":{"prompt_tokens":5}}"#, false),
+            (
+                r#"{"type":"response.created","response":{"output":[]}}"#,
+                false,
+            ),
+            (
+                r#"{"type":"response.output_item.added","item":{"type":"message","content":[]}}"#,
+                false,
+            ),
+            (
+                r#"{"type":"message_start","message":{"content":[]}}"#,
+                false,
+            ),
+            (
+                r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#,
+                false,
+            ),
+            (r#"{"type":"ping"}"#, false),
+            ("[DONE]", false),
+        ] {
+            assert_eq!(carries_output(event.as_bytes()), output, "{event}");
         }
     }
 }

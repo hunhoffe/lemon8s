@@ -20,7 +20,8 @@ With the first release, a team can:
 - serve models through Lemonade, with the recipes Lemonade serves on Linux from inside a pod ([which ones](#every-recipe-lemonade-serves-on-linux-on-main)), and a separate engine for each label;
 - give each person a key of their own at one label, which an operator can revoke;
 - reach it over HTTPS from any client that speaks OpenAI's chat completions or Responses API, or Anthropic's Messages API, such as curl, the OpenAI SDKs, Open WebUI, Goose, Continue's chat, and Claude Code;
-- host any agent that runs from a container image, in a browser workspace per person, with the gateway as the agent's only path to a model.
+- host any agent that runs from a container image, in a browser workspace per person, with the gateway as the agent's only path to a model;
+- watch each host's GPU, CPU, and memory, and the requests and tokens through the gateway, on a dashboard of their own.
 
 Four rules shape the design:
 
@@ -281,6 +282,14 @@ An answer already streaming runs to its end, bounded by its `max_tokens` over th
 ### Audit (on main)
 
 The gateway writes one content-free JSON line per decision to stdout, with OpenTelemetry's field names where they exist. The cluster's log collector ships them off the host, and must rejoin lines the container runtime splits, at 16 KiB on containerd. Without a collector, they share the kubelet's log rotation, 5 files of 10 MiB by default. Root on the host controls the writer, so the lines carry no hash chain, and tamper evidence belongs to the collector. Lemonnetes keeps no log of its own.
+
+### Metrics and the dashboard (on main)
+
+The gateway serves Prometheus metrics in plain HTTP on a port of its own, 13310, apart from the front door, and they take no key. The chart's NetworkPolicy opens that port only to Prometheus's pods in `metrics.namespace`. They count requests by route, the key's tags, and outcome; the prompt and completion tokens each engine's answers report; the time from a request's arrival to the first generated output of its streamed answer, for agents, whose requests offer tools, and for chat; the requests each engine is running and holding; and the Users and Sessions control knows. No metric's label names a person, key, Session, or request, or carries a prompt or an answer, and an end-to-end test sends a marker through every route and checks that neither the log nor the metrics hold it or any key. Lemonade's own `/metrics` needs its `api-key`, so the gateway's metrics are the ones a dashboard reads.
+
+Deleting a User revokes it, so a mistaken mass delete cuts a team off with no error anywhere. With the gateway's PodMonitor, the chart adds a PrometheusRule whose `L8sUsersDropped` fires when more than half of a namespace's Users are deleted within an hour.
+
+The [dashboards playbook](playbooks/dashboards.md) installs kube-prometheus-stack, for one Prometheus, its operator, and node-exporter with its drm collector, which reads AMD GPUs' busy time and memory, and Perses, which draws the chart's dashboard. Both come from their own charts, pinned by version and image digest. Perses runs read-only, with no accounts, and opens only through a port-forward. NetworkPolicies let only Perses reach Prometheus, only Prometheus reach node-exporter and the operator, and no pod reach Perses. Perses, not Grafana, because its dashboard is a file the chart ships and it needs no database server. CI installs the stack with the playbook's commands on kind and on Windows, and requires data for each of the dashboard's queries.
 
 ## Hosted agents
 

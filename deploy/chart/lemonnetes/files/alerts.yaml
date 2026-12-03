@@ -1,0 +1,10 @@
+groups:
+  - name: l8s
+    rules:
+      # Deleting a User revokes it, so losing more than half of them within an hour is likely a mistake, such as a delete in the wrong namespace. By namespace, so a restart of the gateway doesn't count.
+      - alert: L8sUsersDropped
+        expr: max by (namespace) (max_over_time(l8s_users[1h])) - max by (namespace) (l8s_users) > max by (namespace) (l8s_users)
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $value }} of the Users in {{ $labels.namespace }} were deleted within the last hour, more than remain."

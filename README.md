@@ -79,13 +79,15 @@ The [Run Lemonade on Kubernetes](docs/playbooks/lemonade-on-kubernetes.md) playb
 
 [Host agents with Coder](docs/playbooks/agents-with-coder.md) runs Claude Code for each person on the cluster, with every model call going through the gateway.
 
+[Watch the hosts on a dashboard](docs/playbooks/dashboards.md) installs Prometheus and Perses to show each host's GPU, CPU, and memory, and the requests and tokens through the gateway.
+
 ## Learn more
 
 - [How Lemonnetes works, and why](docs/design.md): each piece of the first release, the reason for it, and the measurement behind it.
 - [Security](docs/security.md): how Lemonnetes keeps people's data apart, and the risks it doesn't close.
 - [Findings](docs/findings.md): the measurements behind the design, with their conditions and limits.
 - [Roadmap](ROADMAP.md): what's planned after the first release, and what brings each piece in.
-- Playbooks: [Run Lemonade on Kubernetes](docs/playbooks/lemonade-on-kubernetes.md); [Host agents with Coder](docs/playbooks/agents-with-coder.md), with its files in [deploy/coder](deploy/coder); and [Connect apps to the gateway](docs/playbooks/connect-apps.md).
+- Playbooks: [Run Lemonade on Kubernetes](docs/playbooks/lemonade-on-kubernetes.md); [Host agents with Coder](docs/playbooks/agents-with-coder.md), with its files in [deploy/coder](deploy/coder); [Connect apps to the gateway](docs/playbooks/connect-apps.md); and [Watch the hosts on a dashboard](docs/playbooks/dashboards.md), with its files in [deploy/monitoring](deploy/monitoring).
 
 ## Contributing
 

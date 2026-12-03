@@ -90,6 +90,9 @@ jobs:
           docker build --target tools -t l8s-workspace-tools deploy/coder/claude-code
           docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD/deploy/chart:/chart" -w /chart \
             l8s-workspace-tools helm unittest lemonnetes
+          # promtool from the Prometheus the dashboards playbook installs.
+          docker run --rm -v "$PWD/deploy/chart/lemonnetes:/chart:ro" -w /chart/tests --entrypoint /bin/promtool \
+            quay.io/prometheus/prometheus:v3.16.0-distroless@sha256:9764044e09eb2c9e1abdb12d0f0188d4efb7384b0262d3c080f0fc59045c89ba test rules alerts.promtool.yaml
 
       - name: The agents workspace's Helm and typos are the versions CI runs
         run: |
@@ -462,6 +465,10 @@ jobs:
         timeout-minutes: 20
         run: bash deploy/coder/demo.sh --distribution rancher-desktop --workspace tests/e2e/workspace --gateway-image l8s-gateway:ci --release lemonade
 
+      - name: The dashboards playbook's Prometheus and Perses, and data for each of the dashboard's queries
+        timeout-minutes: 10
+        run: bash .github/scripts/dashboards.sh
+
       - name: Cluster state
         if: ${{ !success() }}
         run: |
@@ -471,8 +478,9 @@ jobs:
           kubectl -n lemonade logs -l 'app.kubernetes.io/component in (download,scale)' --prefix --tail=200 || true
           kubectl -n lemonade logs deploy/lemonade-gateway --tail=200 || true
           kubectl -n coder logs deploy/coder --tail=200 || true
+          kubectl -n monitoring get pods,events || true
           kubectl -n agents describe pods || true
-          cat "$RUNNER_TEMP/port-forward.log" "$RUNNER_TEMP/port-forward-gateway.log" .demo/port-forward.log || true
+          cat "$RUNNER_TEMP/port-forward.log" "$RUNNER_TEMP/port-forward-gateway.log" .demo/port-forward.log "$RUNNER_TEMP/port-forward-perses.log" || true
           tail -n 200 "$RUNNER_TEMP"/rd-logs/{k3s,background,wsl}.log || true
 
   readme-windows:
@@ -651,6 +659,11 @@ jobs:
           direct=$(reach "http://$lemonade:13305/live")
           echo "From Open WebUI's pod, the gateway answers $gateway, the internet $internet, and Lemonade's pod $direct, where 000 is no answer."
           [ "$gateway" = 200 ] && [ "$internet" = 000 ] && [ "$direct" = 000 ]
+
+      - name: On kind, the dashboards playbook's Prometheus and Perses, and data for each of the dashboard's queries
+        if: matrix.flavor == 'kind'
+        timeout-minutes: 10
+        run: bash .github/scripts/dashboards.sh
 
       - name: Cluster state
         if: ${{ !success() }}

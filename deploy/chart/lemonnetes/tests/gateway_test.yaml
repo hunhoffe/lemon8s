@@ -210,6 +210,45 @@ tests:
               podSelector:
                 matchLabels: {k8s-app: kube-dns}
 
+  - it: admits Prometheus's pods alone to the gateway's metrics, once told their namespace
+    template: networkpolicy.yaml
+    documentIndex: 1
+    set:
+      metrics.namespace: monitoring
+    asserts:
+      - equal:
+          path: spec.ingress
+          value:
+            - ports:
+                - port: https
+            - from:
+                - namespaceSelector:
+                    matchLabels: {kubernetes.io/metadata.name: monitoring}
+                  podSelector:
+                    matchLabels: {app.kubernetes.io/name: prometheus}
+              ports:
+                - port: metrics
+
+  - it: names Prometheus's namespace as a string, even one YAML would read as a number
+    template: networkpolicy.yaml
+    documentIndex: 1
+    set:
+      metrics.namespace: "123"
+    asserts:
+      - equal:
+          path: spec.ingress[1].from[0].namespaceSelector.matchLabels["kubernetes.io/metadata.name"]
+          value: "123"
+
+  - it: admits no pod to the gateway's metrics without Prometheus's labels, even from values an older release kept
+    template: networkpolicy.yaml
+    set:
+      metrics:
+        namespace: monitoring
+        prometheusLabels: null
+    asserts:
+      - failedTemplate:
+          errorPattern: "set metrics.prometheusLabels"
+
   - it: needs the API server's address where Helm can't read it
     template: networkpolicy.yaml
     set:
@@ -841,6 +880,7 @@ tests:
           value:
             - {name: https, containerPort: 13308}
             - {name: health, containerPort: 13309}
+            - {name: metrics, containerPort: 13310}
       - equal:
           path: spec.template.spec.containers[0].livenessProbe
           value:

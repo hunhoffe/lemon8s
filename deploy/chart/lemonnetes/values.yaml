@@ -146,12 +146,27 @@ storage:
   size: 100Gi
   className: ""
 
-# A Prometheus Operator PodMonitor for Lemonade's /metrics. It sends the api-key, which the
-# operator copies into Prometheus's generated config Secret, so Prometheus, and anyone who can
-# read Secrets in its namespace, can also call the API. The operator's CRDs must be installed,
-# and a NetworkPolicy of your own must admit Prometheus, as the playbook shows.
 metrics:
+  # A Prometheus Operator PodMonitor for Lemonade's /metrics. It sends the api-key, which the
+  # operator copies into Prometheus's generated config Secret, so Prometheus, and anyone who can
+  # read Secrets in its namespace, can also call the API. The operator's CRDs must be installed,
+  # and a NetworkPolicy of your own must admit Prometheus, as the playbook shows.
   podMonitor:
     enabled: false
     # Labels your Prometheus selects monitors by, such as release: kube-prometheus-stack.
     labels: {}
+  # The namespace your Prometheus runs in, and your Perses for the dashboard. With the gateway,
+  # only pods there with prometheusLabels reach its own metrics, on port 13310 with no key:
+  # requests by route, tags, and outcome, tokens and requests by engine, time to first token, and
+  # the Users and sessions control knows, never naming a person, key, or request.
+  namespace: ""
+  # The labels of your Prometheus's pods, as kube-prometheus-stack sets them.
+  prometheusLabels:
+    app.kubernetes.io/name: prometheus
+  # With the gateway, a PodMonitor for its metrics, and a PrometheusRule that alerts when more than
+  # half of the Users are deleted within an hour, both with podMonitor.labels.
+  gatewayPodMonitor: false
+  # With the gateway, a Perses dashboard of the hosts, engines, and requests, as the ConfigMap
+  # <release>-dashboard in namespace. docs/playbooks/dashboards.md shows how to install
+  # Prometheus and Perses for it.
+  dashboard: false
