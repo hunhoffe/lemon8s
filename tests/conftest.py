@@ -132,7 +132,10 @@ def kubectl(*args: str) -> str:
         Its standard output.
     """
     return subprocess.run(
-        ["kubectl", "-n", "lemonade", *args], check=True, capture_output=True, text=True
+        ["kubectl", "-n", "lemonade", *args],
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
     ).stdout
 
 
@@ -170,6 +173,14 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers",
         "kokoro: needs the Kokoro engine, which the Windows job doesn't install",
     )
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    # A hung test fails with its name and its threads' stacks, in time for the job to report it;
+    # a thread, unlike a signal, also ends one on Windows.
+    for item in items:
+        if item.get_closest_marker("timeout") is None:
+            item.add_marker(pytest.mark.timeout(600, method="thread"))
 
 
 @pytest.fixture(scope="session")
