@@ -1,7 +1,7 @@
 //! The routes the gateway serves, and how a request reaches its engine: the key decides, control
 //! places the request, and the answer comes back carrying its label.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::convert::Infallible;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -26,8 +26,9 @@ use serde_json::{Value, json};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::{Instant, Sleep};
 
-use crate::fields::{self, Route};
+use crate::fields::{self, Route, Usage};
 use crate::label;
+use crate::metrics::{EngineLoad, MODELS, Metrics, TOOLS};
 use crate::refusal::Refusal;
 
 mod mcp;
@@ -86,8 +87,67 @@ const PATHS: [(&str, Served); 10] = [
     ("/v1/models", Served::Models),
 ];
 
-/// Told once whether an engine's answer was whole.
-type End = Box<dyn FnOnce(bool) + Send + Sync>;
+/// What `path` serves to `method`, or the refusal that says which methods or paths it takes.
+fn served(method: &Method, path: &str, anthropic: bool) -> Result<Served, Box<Response<Body>>> {
+    match PATHS.iter().find(|(served, _)| *served == path) {
+        Some((_, served @ Served::Models)) if method == Method::GET => Ok(*served),
+        Some((_, served @ Served::Engine(_))) if method == Method::POST => Ok(*served),
+        Some((_, served @ Served::Tools)) if [Method::POST, Method::DELETE].contains(method) => {
+            Ok(*served)
+        }
+        Some((_, served)) => {
+            let mut refusal = refused(
+                &Refusal::new(
+                    StatusCode::METHOD_NOT_ALLOWED,
+                    "method_not_allowed",
+                    "this route doesn't take that method",
+                ),
+                anthropic,
+            );
+            let allowed = match served {
+                Served::Models => "GET",
+                Served::Engine(_) => "POST",
+                // GET would open MCP's stream for a server's own messages, which no tool sends yet.
+                Served::Tools => "POST, DELETE",
+            };
+            refusal
+                .headers_mut()
+                .insert(ALLOW, HeaderValue::from_static(allowed));
+            Err(Box::new(refusal))
+        }
+        None => {
+            let listed: Vec<String> = PATHS
+                .iter()
+                .enumerate()
+                .map(|(i, (served, _))| {
+                    if i + 1 == PATHS.len() {
+                        format!("and {served}")
+                    } else {
+                        (*served).to_owned()
+                    }
+                })
+                .collect();
+            Err(Box::new(refused(
+                &Refusal::new(
+                    StatusCode::NOT_FOUND,
+                    "route_not_served",
+                    format!("the gateway serves {}", listed.join(", ")),
+                ),
+                false,
+            )))
+        }
+    }
+}
+
+/// Told once how an engine's streamed answer ended.
+type End = Box<dyn FnOnce(Ended) + Send + Sync>;
+
+/// Whether a streamed answer was whole, the usage it reported, and when its first output went on.
+struct Ended {
+    whole: bool,
+    usage: Usage,
+    first_output: Option<Instant>,
+}
 
 pub struct Gateway {
     control: Control,
@@ -104,6 +164,7 @@ pub struct Gateway {
     engine_parallel: usize,
     client: Client<HttpConnector, BoxBody<Bytes, Infallible>>,
     engines: Mutex<HashMap<String, Admission>>,
+    metrics: Arc<Metrics>,
     /// agentgateway, if this install serves tools.
     tools: Option<mcp::Tools>,
 }
@@ -226,6 +287,7 @@ impl Gateway {
                 .pool_max_idle_per_host(0)
                 .build(connector),
             engines: Mutex::default(),
+            metrics: Arc::default(),
             tools: None,
         }
     }
@@ -237,6 +299,46 @@ impl Gateway {
         self
     }
 
+    /// The answer on the metrics port: `GET /metrics` and nothing else, with no key.
+    pub fn metrics<B>(&self, request: &Request<B>) -> Response<Body> {
+        if request.method() != Method::GET || request.uri().path() != "/metrics" {
+            return full(StatusCode::NOT_FOUND, "text/plain", "not found");
+        }
+        let reported: BTreeMap<String, String> = self
+            .control
+            .engine_labels()
+            .unwrap_or_default()
+            .iter()
+            .map(|(engine, label)| (engine.clone(), label::tags(label)))
+            .collect();
+        let mut loads: BTreeMap<String, (usize, usize)> = reported
+            .keys()
+            .map(|engine| (engine.clone(), (0, 0)))
+            .collect();
+        for (engine, (admitted, running)) in self.engines.lock().iter() {
+            let running = self.engine_parallel - running.available_permits();
+            let held = self.engine_parallel + ENGINE_WAITING - admitted.available_permits();
+            loads.insert(engine.clone(), (running, held.saturating_sub(running)));
+        }
+        let engines: Vec<EngineLoad> = loads
+            .iter()
+            .map(|(engine, (running, waiting))| EngineLoad {
+                name: engine,
+                tags: reported.get(engine).map(String::as_str),
+                running: *running,
+                waiting: *waiting,
+            })
+            .collect();
+        let text = self
+            .metrics
+            .encode(&engines, self.control.users(), self.control.sessions());
+        full(
+            StatusCode::OK,
+            "application/openmetrics-text; version=1.0.0; charset=utf-8",
+            text,
+        )
+    }
+
     pub async fn handle<B>(
         self: Arc<Self>,
         request: Request<B>,
@@ -245,6 +347,7 @@ impl Gateway {
         B: http_body::Body<Data = Bytes>,
         B::Error: Into<BoxError>,
     {
+        let arrived = Instant::now();
         let anthropic = request.uri().path() == "/v1/messages";
         let path = request.uri().path();
         if request.method() == Method::GET && path == "/readyz" {
@@ -253,56 +356,9 @@ impl Gateway {
                 Err(_) => full(StatusCode::SERVICE_UNAVAILABLE, "text/plain", "not ready"),
             });
         }
-        let method = request.method();
-        let served = match PATHS.iter().find(|(served, _)| *served == path) {
-            Some((_, served @ Served::Models)) if method == Method::GET => *served,
-            Some((_, served @ Served::Engine(_))) if method == Method::POST => *served,
-            Some((_, served @ Served::Tools))
-                if [Method::POST, Method::DELETE].contains(method) =>
-            {
-                *served
-            }
-            Some((_, served)) => {
-                let mut refusal = refused(
-                    &Refusal::new(
-                        StatusCode::METHOD_NOT_ALLOWED,
-                        "method_not_allowed",
-                        "this route doesn't take that method",
-                    ),
-                    anthropic,
-                );
-                let allowed = match served {
-                    Served::Models => "GET",
-                    Served::Engine(_) => "POST",
-                    // GET would open MCP's stream for a server's own messages, which no tool sends yet.
-                    Served::Tools => "POST, DELETE",
-                };
-                refusal
-                    .headers_mut()
-                    .insert(ALLOW, HeaderValue::from_static(allowed));
-                return Ok(refusal);
-            }
-            None => {
-                let listed: Vec<String> = PATHS
-                    .iter()
-                    .enumerate()
-                    .map(|(i, (served, _))| {
-                        if i + 1 == PATHS.len() {
-                            format!("and {served}")
-                        } else {
-                            (*served).to_owned()
-                        }
-                    })
-                    .collect();
-                return Ok(refused(
-                    &Refusal::new(
-                        StatusCode::NOT_FOUND,
-                        "route_not_served",
-                        format!("the gateway serves {}", listed.join(", ")),
-                    ),
-                    false,
-                ));
-            }
+        let served = match served(request.method(), path, anthropic) {
+            Ok(served) => served,
+            Err(refusal) => return Ok(*refusal),
         };
         let headers = request.headers();
         // Anthropic's clients send their key as x-api-key unless given a bearer token.
@@ -318,8 +374,14 @@ impl Gateway {
             .map(str::trim)
             .filter(|key| !key.is_empty())
             .map(KeyHash::of);
+        let name = match served {
+            Served::Engine(route) => route.as_str(),
+            Served::Models => MODELS,
+            Served::Tools => TOOLS,
+        };
         // A caller without a valid key gets its refusal and loses the connection.
         let unauthenticated = |refusal: &Refusal| {
+            self.metrics.request(name, "", refusal.code);
             let mut response = refused(refusal, anthropic);
             response
                 .headers_mut()
@@ -333,34 +395,43 @@ impl Gateway {
             Ok(label) => label,
             Err(reply) => return Ok(unauthenticated(&reply.into())),
         };
-        let response = match served {
-            Served::Models => self.models(&key),
-            Served::Engine(route) => self
-                .forward(route, key, request)
-                .await
-                .unwrap_or_else(|refusal| refused(&refusal, anthropic)),
-            Served::Tools => self.call_tools(key, &label, request).await,
+        let tags = label::tags(&label);
+        let answered = match served {
+            Served::Models => self
+                .models(&key)
+                .inspect(|_| self.metrics.request(name, &tags, "ok")),
+            Served::Engine(route) => self.forward(route, key, &tags, arrived, request).await,
+            Served::Tools => {
+                let response = self.call_tools(key, &label, request).await;
+                let outcome = match response.extensions().get::<mcp::Refused>() {
+                    Some(refused) => refused.0,
+                    None if response.status().is_success() => "ok",
+                    None => "tools_error",
+                };
+                self.metrics.request(name, &tags, outcome);
+                Ok(response)
+            }
         };
+        let response = answered.unwrap_or_else(|refusal| {
+            self.metrics.request(name, &tags, refusal.code);
+            refused(&refusal, anthropic)
+        });
         // Once the session is known, every answer carries its label, refusals included.
         Ok(labeled(response, &label))
     }
 
-    fn models(&self, key: &KeyHash) -> Response<Body> {
-        match self.control.list_models(key) {
-            Ok(list) => {
-                let data: Vec<Value> = list
-                    .models
-                    .iter()
-                    .map(|m| {
-                        let created = m.created.map_or(0, k8s_openapi::jiff::Timestamp::as_second);
-                        json!({"id": m.name, "object": "model", "created": created, "owned_by": "l8s"})
-                    })
-                    .collect();
-                let body = json!({"object": "list", "data": data});
-                full(StatusCode::OK, "application/json", body.to_string())
-            }
-            Err(reply) => refused(&reply.into(), false),
-        }
+    fn models(&self, key: &KeyHash) -> Result<Response<Body>, Refusal> {
+        let list = self.control.list_models(key)?;
+        let data: Vec<Value> = list
+            .models
+            .iter()
+            .map(|m| {
+                let created = m.created.map_or(0, k8s_openapi::jiff::Timestamp::as_second);
+                json!({"id": m.name, "object": "model", "created": created, "owned_by": "l8s"})
+            })
+            .collect();
+        let body = json!({"object": "list", "data": data});
+        Ok(full(StatusCode::OK, "application/json", body.to_string()))
     }
 
     /// Reads the body, of at most `max` bytes, once the byte budget has room for it.
@@ -428,10 +499,14 @@ impl Gateway {
         })
     }
 
+    /// Sends the request to its engine, and counts each answer it gives; a refusal it returns is
+    /// counted by `handle`.
     async fn forward<B>(
         &self,
         route: Route,
         key: KeyHash,
+        tags: &str,
+        arrived: Instant,
         request: Request<B>,
     ) -> Result<Response<Body>, Refusal>
     where
@@ -456,6 +531,7 @@ impl Gateway {
             fields::check(route, &json)?
         };
         let requested = checked.model.clone();
+        let agent = checked.tools;
         let model = Name::new(requested.as_str()).map_err(|_| {
             Refusal::new(
                 StatusCode::BAD_REQUEST,
@@ -490,6 +566,7 @@ impl Gateway {
             })
             .clone();
         let busy = || {
+            self.metrics.request(route.as_str(), tags, "engine_busy");
             let mut busy = refused(
                 &Refusal::new(
                     StatusCode::TOO_MANY_REQUESTS,
@@ -578,17 +655,30 @@ impl Gateway {
             .to_ascii_lowercase();
         let streamed = media.starts_with("text/event-stream");
         let mut out = if streamed {
-            let end: End = Box::new(move |whole| {
+            let metrics = Arc::clone(&self.metrics);
+            let tags = tags.to_owned();
+            let deployment = engine.deployment.clone();
+            let end: End = Box::new(move |ended| {
                 let _held = (admitted, running);
-                if whole
-                    && succeeded
-                    && let Err(refusal) = guard.complete()
-                {
-                    tracing::debug!(
-                        code = refusal.code,
-                        "a streamed answer ended after its request no longer passed"
-                    );
+                metrics.tokens(&deployment, ended.usage);
+                if let Some(first) = ended.first_output.filter(|_| succeeded) {
+                    metrics.first_token(agent, first - arrived);
                 }
+                let outcome = match (succeeded, ended.whole) {
+                    (false, _) => "engine_error",
+                    (true, false) => "cut",
+                    (true, true) => guard.complete().map_or_else(
+                        |refusal| {
+                            tracing::debug!(
+                                code = refusal.code,
+                                "a streamed answer ended after its request no longer passed"
+                            );
+                            refusal.code
+                        },
+                        |()| "ok",
+                    ),
+                };
+                metrics.request(route.as_str(), &tags, outcome);
             });
             let (silence, pings) = if route == Route::Messages {
                 (self.idle_timeout.max(MESSAGES_SILENCE), true)
@@ -611,8 +701,13 @@ impl Gateway {
                 )
             })?
             .to_bytes();
-            // Only JSON names a model: a plain-text transcript, or audio, goes on byte for byte.
+            // Only JSON names a model and reports usage: a plain-text transcript, or audio, goes
+            // on byte for byte.
             let answer = if media.starts_with("application/json") {
+                self.metrics.tokens(
+                    &engine.deployment,
+                    fields::usage(&answer).unwrap_or_default(),
+                );
                 fields::with_model(&answer, &requested).map_or(answer, Bytes::from)
             } else {
                 answer
@@ -622,6 +717,8 @@ impl Gateway {
             if succeeded {
                 guard.complete()?;
             }
+            let outcome = if succeeded { "ok" } else { "engine_error" };
+            self.metrics.request(route.as_str(), tags, outcome);
             Response::new(Full::new(answer).map_err(|never| match never {}).boxed())
         };
         *out.status_mut() = parts.status;
@@ -647,6 +744,9 @@ struct Events {
     /// Whether the last event closed by its blank line ends an answer; one left open is
     /// discarded, as the event stream format says.
     ended: bool,
+    usage: Usage,
+    /// When the first event that carries generated output went on.
+    first_output: Option<Instant>,
 }
 
 impl Events {
@@ -683,6 +783,14 @@ impl Events {
                 || (field == b"event" && value == b"message_stop");
             self.event = Some(self.event.unwrap_or(false) || ends);
         }
+        if field == b"data" {
+            if self.first_output.is_none() && fields::carries_output(value) {
+                self.first_output = Some(Instant::now());
+            }
+            if let Some(usage) = fields::usage(value) {
+                self.usage.update(usage);
+            }
+        }
         match (field == b"data")
             .then(|| fields::with_model(value, &self.model))
             .flatten()
@@ -700,10 +808,10 @@ impl Events {
 }
 
 /// An engine's streamed answer, passed on line by line as each is whole, naming only the model the
-/// client asked for. `end` learns, once, whether it was whole: yes at its end if its last event
-/// ends an answer; no otherwise, on an error, after `idle_timeout` of silence, or if the client
-/// went away first. With `ping`, a ping event goes out each `PING_EVERY` the engine is silent
-/// between events, though not as the engine's output.
+/// client asked for. `end` learns, once, its usage, when its first output went on, and whether it
+/// was whole: yes at its end if its last event ends an answer; no otherwise, on an error, after
+/// `idle_timeout` of silence, or if the client went away first. With `ping`, a ping event goes out
+/// each `PING_EVERY` the engine is silent between events, though not as the engine's output.
 struct Tracked<B> {
     inner: B,
     end: Option<End>,
@@ -726,13 +834,19 @@ impl<B> Tracked<B> {
                 line: Vec::new(),
                 event: None,
                 ended: false,
+                usage: Usage::default(),
+                first_output: None,
             },
         }
     }
 
     fn finish(&mut self, whole: bool) {
         if let Some(end) = self.end.take() {
-            end(whole && self.events.ended);
+            end(Ended {
+                whole: whole && self.events.ended,
+                usage: self.events.usage,
+                first_output: self.events.first_output,
+            });
         }
     }
 }
@@ -862,7 +976,7 @@ mod tests {
         let seen = Arc::clone(&ends);
         let body = Tracked::new(
             inner,
-            Box::new(move |whole| seen.lock().unwrap().push(whole)),
+            Box::new(move |ended: Ended| seen.lock().unwrap().push(ended.whole)),
             IDLE,
             false,
             "Qwen3-0.6B".to_owned(),
@@ -941,6 +1055,27 @@ mod tests {
         control.observe::<EndpointSlice>(&Ok(watcher::Event::InitDone));
         control.observe::<Tool>(&Ok(watcher::Event::InitDone));
         (control, sessions_writer)
+    }
+
+    /// Control before its watches have listed anything, so it can't decide.
+    fn unlisted() -> Control {
+        let client =
+            kube::Client::try_from(kube::Config::new("http://127.0.0.1:1".parse().unwrap()))
+                .unwrap();
+        Control::new(
+            Stores {
+                users: reflector::store().0,
+                sessions: reflector::store().0,
+                models: reflector::store().0,
+                deployments: reflector::store().0,
+                nodes: reflector::store().0,
+                endpoint_slices: reflector::store().0,
+                tools: reflector::store().0,
+            },
+            kube::Api::namespaced(client, NAMESPACE),
+            NAMESPACE,
+            DEFAULT_MAX_SESSION_LIFETIME,
+        )
     }
 
     fn objects() -> (User, Session, Model, ModelDeployment, Node, EndpointSlice) {
@@ -1470,6 +1605,207 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn every_series_known_without_a_request_is_listed_at_zero_before_any() {
+        for (control, engines) in [(unlisted(), false), (control().0, true)] {
+            let gateway = Gateway::new(
+                control,
+                "lemonade-key".to_owned(),
+                Box::new(|_| String::new()),
+                ROOMY,
+                IDLE,
+                PARALLEL,
+            );
+            let response = gateway.metrics(
+                &Request::get("/metrics")
+                    .body(Empty::<Bytes>::new())
+                    .unwrap(),
+            );
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            let text = String::from_utf8(body.to_vec()).unwrap();
+            for sample in [
+                r#"l8s_gateway_first_token_seconds_count{kind="agent"} 0"#,
+                r#"l8s_gateway_first_token_seconds_count{kind="chat"} 0"#,
+                r#"l8s_gateway_first_token_seconds_bucket{le="2.0",kind="chat"} 0"#,
+            ] {
+                assert!(text.lines().any(|line| line == sample), "{sample}\n{text}");
+            }
+            for sample in [
+                r#"l8s_gateway_requests_total{route="chat_completions",tags="finance",outcome="ok"} 0"#,
+                r#"l8s_gateway_requests_total{route="responses",tags="finance",outcome="ok"} 0"#,
+                r#"l8s_gateway_requests_total{route="messages",tags="finance",outcome="ok"} 0"#,
+                r#"l8s_gateway_requests_total{route="models",tags="finance",outcome="ok"} 0"#,
+                r#"l8s_gateway_requests_total{route="mcp",tags="finance",outcome="ok"} 0"#,
+                r#"l8s_gateway_requests_total{route="embeddings",tags="finance",outcome="ok"} 0"#,
+                r#"l8s_gateway_requests_total{route="audio_transcriptions",tags="finance",outcome="ok"} 0"#,
+                r#"l8s_gateway_requests_total{route="images_generations",tags="finance",outcome="ok"} 0"#,
+                r#"l8s_gateway_tokens_total{engine="engine-finance",kind="prompt"} 0"#,
+                r#"l8s_gateway_tokens_total{engine="engine-finance",kind="completion"} 0"#,
+                r#"l8s_gateway_engine_requests{engine="engine-finance",state="running"} 0"#,
+                r#"l8s_gateway_engine_requests{engine="engine-finance",state="waiting"} 0"#,
+            ] {
+                assert_eq!(
+                    text.lines().any(|line| line == sample),
+                    engines,
+                    "{sample}\n{text}"
+                );
+            }
+            let dashboard = include_str!("../../../deploy/chart/lemonnetes/files/dashboard.yaml");
+            for queried in dashboard
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .filter(|word| engines && word.starts_with("l8s_gateway_"))
+            {
+                assert!(text.contains(queried), "the dashboard queries {queried}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn metrics_count_by_route_tags_outcome_and_engine_and_name_no_person_or_key() {
+        let (control, _sessions) = control();
+        let (gateway, engine) = gateway_and_engine(control).await;
+        let call = |path: &str, key: &str, body: &'static str| {
+            Request::post(path)
+                .header(AUTHORIZATION, format!("Bearer {key}"))
+                .body(Full::new(Bytes::from_static(body.as_bytes())))
+                .unwrap()
+        };
+        let streamed = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"user.engine-finance\",\"content\":[],\"usage\":{\"input_tokens\":12,\"output_tokens\":1}}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"42\"}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{},\"usage\":{\"output_tokens\":7}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+        let whole = r#"{"model": "user.engine-finance", "choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 3}}"#;
+        let lemonade = tokio::spawn(async move {
+            for answer in [
+                format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n{streamed}",
+                    streamed.len()
+                ),
+                format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{whole}",
+                    whole.len()
+                ),
+            ] {
+                let (mut socket, _) = engine.accept().await.unwrap();
+                received(&mut socket).await;
+                socket.write_all(answer.as_bytes()).await.unwrap();
+            }
+        });
+        let agent = gateway
+            .clone()
+            .handle(call(
+                "/v1/messages",
+                KEY,
+                r#"{"model": "Qwen3-0.6B", "messages": [], "stream": true, "tools": [{"name": "ls"}]}"#,
+            ))
+            .await
+            .unwrap();
+        agent.into_body().collect().await.unwrap();
+        let chat = gateway
+            .clone()
+            .handle(call(
+                "/v1/chat/completions",
+                KEY,
+                r#"{"model": "Qwen3-0.6B", "messages": []}"#,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(chat.status(), StatusCode::OK);
+        lemonade.await.unwrap();
+        for (path, key, body) in [
+            ("/v1/chat/completions", "l8s-unknown", "{}"),
+            (
+                "/v1/chat/completions",
+                KEY,
+                r#"{"model": "Other", "messages": []}"#,
+            ),
+        ] {
+            let response = gateway.clone().handle(call(path, key, body)).await.unwrap();
+            assert!(!response.status().is_success(), "{body}");
+        }
+        let response = gateway.metrics(
+            &Request::get("/metrics")
+                .body(Empty::<Bytes>::new())
+                .unwrap(),
+        );
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let text = String::from_utf8(body.to_vec()).unwrap();
+        // Checked first, and never printed, so a failure below can print the text.
+        let hash = String::from(KeyHash::of(KEY));
+        for (what, value) in [
+            ("a User's name", "ana"),
+            ("a key", KEY),
+            ("a key's hash", hash.as_str()),
+            ("a model's name", "Qwen3"),
+        ] {
+            let found = text.lines().position(|line| line.contains(value));
+            assert!(
+                found.is_none(),
+                "/metrics holds {what} on line {}",
+                found.map_or(0, |n| n + 1)
+            );
+        }
+        for sample in [
+            r#"l8s_gateway_requests_total{route="messages",tags="finance",outcome="ok"} 1"#,
+            r#"l8s_gateway_requests_total{route="chat_completions",tags="finance",outcome="ok"} 1"#,
+            r#"l8s_gateway_requests_total{route="chat_completions",tags="",outcome="invalid_api_key"} 1"#,
+            r#"l8s_gateway_requests_total{route="chat_completions",tags="finance",outcome="no_deployment_for_label"} 1"#,
+            r#"l8s_gateway_tokens_total{engine="engine-finance",kind="prompt"} 17"#,
+            r#"l8s_gateway_tokens_total{engine="engine-finance",kind="completion"} 10"#,
+            r#"l8s_gateway_first_token_seconds_count{kind="agent"} 1"#,
+            r#"l8s_gateway_first_token_seconds_count{kind="chat"} 0"#,
+            r#"l8s_gateway_engine_requests{engine="engine-finance",state="running"} 0"#,
+            r#"l8s_gateway_engine_requests{engine="engine-finance",state="waiting"} 0"#,
+            "l8s_users 1",
+            "l8s_sessions 1",
+        ] {
+            assert!(text.lines().any(|line| line == sample), "{sample}\n{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_metrics_port_serves_get_metrics_alone() {
+        let gateway = Gateway::new(
+            control().0,
+            "lemonade-key".to_owned(),
+            Box::new(|_| String::new()),
+            ROOMY,
+            IDLE,
+            PARALLEL,
+        );
+        for (request, status) in [
+            (Request::get("/metrics"), StatusCode::OK),
+            (Request::post("/metrics"), StatusCode::NOT_FOUND),
+            (Request::get("/v1/models"), StatusCode::NOT_FOUND),
+        ] {
+            let request = request.body(Empty::<Bytes>::new()).unwrap();
+            assert_eq!(gateway.metrics(&request).status(), status, "{request:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_counts_of_users_and_sessions_are_left_out_while_control_cant_decide() {
+        for (control, users) in [(unlisted(), false), (control().0, true)] {
+            let gateway = Gateway::new(
+                control,
+                "lemonade-key".to_owned(),
+                Box::new(|_| String::new()),
+                ROOMY,
+                IDLE,
+                PARALLEL,
+            );
+            let response = gateway.metrics(
+                &Request::get("/metrics")
+                    .body(Empty::<Bytes>::new())
+                    .unwrap(),
+            );
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            let text = String::from_utf8(body.to_vec()).unwrap();
+            for sample in ["l8s_users 1", "l8s_sessions 1"] {
+                assert_eq!(text.lines().any(|line| line == sample), users, "{text}");
+            }
+            assert_eq!(text.contains("l8s_users "), users, "{text}");
+        }
+    }
+
+    #[tokio::test]
     async fn every_answer_carries_the_label_once_the_session_is_known_and_none_before() {
         let gateway = Arc::new(Gateway::new(
             control().0,
@@ -1515,25 +1851,8 @@ mod tests {
 
     #[tokio::test]
     async fn liveness_is_the_health_ports_alone_while_readiness_needs_control_current() {
-        let client =
-            kube::Client::try_from(kube::Config::new("http://127.0.0.1:1".parse().unwrap()))
-                .unwrap();
-        let unlisted = Control::new(
-            Stores {
-                users: reflector::store().0,
-                sessions: reflector::store().0,
-                models: reflector::store().0,
-                deployments: reflector::store().0,
-                nodes: reflector::store().0,
-                endpoint_slices: reflector::store().0,
-                tools: reflector::store().0,
-            },
-            kube::Api::namespaced(client, NAMESPACE),
-            NAMESPACE,
-            DEFAULT_MAX_SESSION_LIFETIME,
-        );
         for (control, ready) in [
-            (unlisted, StatusCode::SERVICE_UNAVAILABLE),
+            (unlisted(), StatusCode::SERVICE_UNAVAILABLE),
             (control().0, StatusCode::OK),
         ] {
             let gateway = Arc::new(Gateway::new(
@@ -1896,7 +2215,7 @@ data: {"type":"message_start","message":{"content":[]}}
         let seen = Arc::clone(&ends);
         let mut body = Tracked::new(
             StreamBody::new(Box::pin(frames)),
-            Box::new(move |whole| seen.lock().unwrap().push(whole)),
+            Box::new(move |ended: Ended| seen.lock().unwrap().push(ended.whole)),
             IDLE,
             true,
             "Qwen3-0.6B".to_owned(),
@@ -1919,13 +2238,61 @@ data: {"type":"message_start","message":{"content":[]}}
     }
 
     #[tokio::test(start_paused = true)]
+    async fn the_first_token_clock_starts_at_the_first_generated_output_on_every_api() {
+        // Each API's events before any output, as if sent before prefill, then its first output.
+        for (early, output) in [
+            (
+                "data: {\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":null}}]}\n\n",
+                "data: {\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"The\"}}]}\n\ndata: [DONE]\n\n",
+            ),
+            (
+                "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"output\":[]}}\n\nevent: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"content\":[]}}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"content_index\":0,\"delta\":\"\"}\n\n",
+                "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"content_index\":0,\"delta\":\"The\"}\n\ndata: [DONE]\n\n",
+            ),
+            (
+                "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"content\":[]}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"\"}}\n\n",
+                "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"The\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+            ),
+        ] {
+            let frames =
+                stream::iter([early, ": ping\n\n"].map(|text| {
+                    Ok::<_, Infallible>(Frame::data(Bytes::from_static(text.as_bytes())))
+                }))
+                .chain(stream::once(async move {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    Ok(Frame::data(Bytes::from_static(output.as_bytes())))
+                }));
+            let firsts = Arc::new(StdMutex::new(Vec::new()));
+            let seen = Arc::clone(&firsts);
+            let started = Instant::now();
+            let mut body = Tracked::new(
+                StreamBody::new(Box::pin(frames)),
+                Box::new(move |ended: Ended| seen.lock().unwrap().push(ended.first_output)),
+                IDLE,
+                true,
+                "Qwen3-0.6B".to_owned(),
+            );
+            let mut pings = 0;
+            while let Some(frame) = body.frame().await {
+                pings += usize::from(frame.unwrap().into_data().unwrap().as_ref() == PING);
+            }
+            assert_eq!(pings, 1, "{early}");
+            assert_eq!(
+                *firsts.lock().unwrap(),
+                [Some(started + Duration::from_secs(2))],
+                "{early}"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_messages_stream_ends_as_not_whole_after_its_silence_bound_despite_pings() {
         let ends = Arc::new(StdMutex::new(Vec::new()));
         let seen = Arc::clone(&ends);
         let frames = stream::pending::<Result<Frame<Bytes>, Infallible>>();
         let mut body = Tracked::new(
             StreamBody::new(frames),
-            Box::new(move |whole| seen.lock().unwrap().push(whole)),
+            Box::new(move |ended: Ended| seen.lock().unwrap().push(ended.whole)),
             Duration::from_secs(5),
             true,
             "Qwen3-0.6B".to_owned(),

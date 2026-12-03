@@ -1,0 +1,288 @@
+kind: Dashboard
+metadata:
+  name: lemonnetes
+  project: lemonnetes
+spec:
+  display:
+    name: Lemonnetes
+  duration: 1h
+  refreshInterval: 15s
+  panels:
+    gpu-busy:
+      kind: Panel
+      spec:
+        display:
+          name: GPU busy
+          description: How busy each host's GPU is, from node-exporter's drm collector.
+        plugin:
+          kind: TimeSeriesChart
+          spec:
+            legend:
+              mode: list
+              position: bottom
+            yAxis:
+              format:
+                unit: percent
+              min: 0
+              max: 100
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: node_drm_gpu_busy_percent
+                  seriesNameFormat: "{{instance}} {{card}}"
+    gpu-memory:
+      kind: Panel
+      spec:
+        display:
+          name: GPU memory used
+          description: "GPU memory in use on each host: VRAM, and GTT, the system memory the GPU maps, which holds the models on an APU."
+        plugin:
+          kind: TimeSeriesChart
+          spec:
+            legend:
+              mode: list
+              position: bottom
+            yAxis:
+              format:
+                unit: bytes
+              min: 0
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: node_drm_memory_vram_used_bytes
+                  seriesNameFormat: "{{instance}} {{card}} VRAM"
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: node_drm_memory_gtt_used_bytes
+                  seriesNameFormat: "{{instance}} {{card}} GTT"
+    cpu:
+      kind: Panel
+      spec:
+        display:
+          name: CPU busy
+          description: How busy each host's CPUs are, on average.
+        plugin:
+          kind: TimeSeriesChart
+          spec:
+            legend:
+              mode: list
+              position: bottom
+            yAxis:
+              format:
+                unit: percent
+              min: 0
+              max: 100
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: '100 * (1 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[$__rate_interval])))'
+                  seriesNameFormat: "{{instance}}"
+    memory:
+      kind: Panel
+      spec:
+        display:
+          name: Memory used
+          description: System memory in use on each host, of all its processes.
+        plugin:
+          kind: TimeSeriesChart
+          spec:
+            legend:
+              mode: list
+              position: bottom
+            yAxis:
+              format:
+                unit: bytes
+              min: 0
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: node_memory_MemTotal_bytes - node_memory_MemAvailable_bytes
+                  seriesNameFormat: "{{instance}}"
+    tokens:
+      kind: Panel
+      spec:
+        display:
+          name: Tokens per second
+          description: Tokens each engine generated, and prompt tokens it read, as its answers report them.
+        plugin:
+          kind: TimeSeriesChart
+          spec:
+            legend:
+              mode: list
+              position: bottom
+            yAxis:
+              format:
+                unit: decimal
+              min: 0
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: 'sum by (engine) (rate(l8s_gateway_tokens_total{kind="completion"}[$__rate_interval]))'
+                  seriesNameFormat: "{{engine}} generated"
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: 'sum by (engine) (rate(l8s_gateway_tokens_total{kind="prompt"}[$__rate_interval]))'
+                  seriesNameFormat: "{{engine}} prompt"
+    engine-requests:
+      kind: Panel
+      spec:
+        display:
+          name: Requests in each engine
+          description: Requests each engine is running, up to engineParallel, and those waiting for it.
+        plugin:
+          kind: TimeSeriesChart
+          spec:
+            legend:
+              mode: list
+              position: bottom
+            yAxis:
+              format:
+                unit: decimal
+              min: 0
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: sum by (engine, state) (l8s_gateway_engine_requests)
+                  seriesNameFormat: "{{engine}} {{state}}"
+    first-token:
+      kind: Panel
+      spec:
+        display:
+          name: Time to first token
+          description: From a request's arrival to the first generated output of its streamed answer, at the median (p50) and the 95th percentile (p95), for agents, whose requests offer tools, and for chat.
+        plugin:
+          kind: TimeSeriesChart
+          spec:
+            legend:
+              mode: list
+              position: bottom
+            yAxis:
+              format:
+                unit: seconds
+              min: 0
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: "histogram_quantile(0.5, sum by (kind, le) (rate(l8s_gateway_first_token_seconds_bucket[$__rate_interval])))"
+                  seriesNameFormat: "{{kind}} p50"
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: "histogram_quantile(0.95, sum by (kind, le) (rate(l8s_gateway_first_token_seconds_bucket[$__rate_interval])))"
+                  seriesNameFormat: "{{kind}} p95"
+    requests:
+      kind: Panel
+      spec:
+        display:
+          name: Requests by tags and outcome
+          description: "Requests per second through the gateway, by the tags of their key and how they ended: ok, cut off, an engine error, or the code it was refused with."
+        plugin:
+          kind: TimeSeriesChart
+          spec:
+            legend:
+              mode: list
+              position: bottom
+            yAxis:
+              format:
+                unit: requests/sec
+              min: 0
+        queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: PrometheusTimeSeriesQuery
+                spec:
+                  query: "sum by (tags, outcome) (rate(l8s_gateway_requests_total[$__rate_interval]))"
+                  seriesNameFormat: "{{tags}} {{outcome}}"
+  layouts:
+    - kind: Grid
+      spec:
+        display:
+          title: Hosts
+          collapse:
+            open: true
+        items:
+          - x: 0
+            "y": 0
+            width: 12
+            height: 8
+            content:
+              "$ref": "#/spec/panels/gpu-busy"
+          - x: 12
+            "y": 0
+            width: 12
+            height: 8
+            content:
+              "$ref": "#/spec/panels/gpu-memory"
+          - x: 0
+            "y": 8
+            width: 12
+            height: 8
+            content:
+              "$ref": "#/spec/panels/cpu"
+          - x: 12
+            "y": 8
+            width: 12
+            height: 8
+            content:
+              "$ref": "#/spec/panels/memory"
+    - kind: Grid
+      spec:
+        display:
+          title: Engines and requests
+          collapse:
+            open: true
+        items:
+          - x: 0
+            "y": 0
+            width: 12
+            height: 8
+            content:
+              "$ref": "#/spec/panels/tokens"
+          - x: 12
+            "y": 0
+            width: 12
+            height: 8
+            content:
+              "$ref": "#/spec/panels/engine-requests"
+          - x: 0
+            "y": 8
+            width: 12
+            height: 8
+            content:
+              "$ref": "#/spec/panels/first-token"
+          - x: 12
+            "y": 8
+            width: 12
+            height: 8
+            content:
+              "$ref": "#/spec/panels/requests"

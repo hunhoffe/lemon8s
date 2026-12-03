@@ -102,3 +102,8 @@ metrics:
     enabled: true
     labels:
       release: kube-prometheus-stack
+  namespace: monitoring
+  prometheusLabels:
+    app.kubernetes.io/name: prometheus
+  gatewayPodMonitor: true
+  dashboard: true

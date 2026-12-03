@@ -154,6 +154,10 @@ fn check(body: &[u8]) -> Result<Message, (Refusal, Value)> {
     Ok(Message { id, tool })
 }
 
+/// The code of a refusal the gateway answered itself, for the requests counter.
+#[derive(Clone, Copy)]
+pub(super) struct Refused(pub(super) &'static str);
+
 /// A refusal as a JSON-RPC error, with `id` if the message had one.
 fn refused(status: StatusCode, refusal: &Refusal, id: &Value) -> Response<super::Body> {
     let code = match refusal.code {
@@ -164,7 +168,9 @@ fn refused(status: StatusCode, refusal: &Refusal, id: &Value) -> Response<super:
     };
     let message = format!("{}: {}", refusal.code, refusal.message);
     let body = json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}});
-    full(status, "application/json", body.to_string())
+    let mut response = full(status, "application/json", body.to_string());
+    response.extensions_mut().insert(Refused(refusal.code));
+    response
 }
 
 /// Tool calls one key may have running at once: one key can't hold every run the tools have.
@@ -871,6 +877,38 @@ mod tests {
             .map(|r| r.0.clone())
             .collect();
         assert_eq!(methods, [Method::POST, Method::POST, Method::DELETE]);
+    }
+
+    #[tokio::test]
+    async fn mcp_is_counted_as_its_own_route_and_never_as_a_models_first_output() {
+        let (gateway, _) = gateway(StatusCode::OK).await;
+        gateway
+            .clone()
+            .handle(post(KEY, None, INITIALIZE))
+            .await
+            .unwrap();
+        let refused =
+            r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"absent_tool"}}"#;
+        gateway
+            .clone()
+            .handle(post(KEY, Some("session-1"), refused))
+            .await
+            .unwrap();
+        let metrics = gateway.metrics(
+            &Request::get("/metrics")
+                .body(Empty::<Bytes>::new())
+                .unwrap(),
+        );
+        let text = metrics.into_body().collect().await.unwrap().to_bytes();
+        let text = String::from_utf8(text.to_vec()).unwrap();
+        for sample in [
+            r#"l8s_gateway_requests_total{route="mcp",tags="finance",outcome="ok"} 1"#,
+            r#"l8s_gateway_requests_total{route="mcp",tags="finance",outcome="unknown_tool"} 1"#,
+            r#"l8s_gateway_first_token_seconds_count{kind="agent"} 0"#,
+            r#"l8s_gateway_first_token_seconds_count{kind="chat"} 0"#,
+        ] {
+            assert!(text.lines().any(|line| line == sample), "{sample}\n{text}");
+        }
     }
 
     #[tokio::test]

@@ -1,0 +1,38 @@
+# promtool's tests of the alerts in files/alerts.yaml, which CI runs.
+rule_files:
+  - ../files/alerts.yaml
+evaluation_interval: 1m
+tests:
+  - name: more than half of the Users deleted at once
+    interval: 1m
+    input_series:
+      - series: l8s_users{namespace="lemonade", pod="lemonade-gateway-a"}
+        values: 10x30 4x30
+    alert_rule_test:
+      - eval_time: 29m
+        alertname: L8sUsersDropped
+        exp_alerts: []
+      - eval_time: 32m
+        alertname: L8sUsersDropped
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: lemonade
+            exp_annotations:
+              summary: "6 of the Users in lemonade were deleted within the last hour, more than remain."
+  - name: fewer than half deleted, a restart of the gateway, and a namespace's first Users stay quiet
+    interval: 1m
+    input_series:
+      - series: l8s_users{namespace="lemonade", pod="lemonade-gateway-a"}
+        values: 10x30 _x5
+      - series: l8s_users{namespace="lemonade", pod="lemonade-gateway-b"}
+        values: _x35 6x30
+      - series: l8s_users{namespace="team", pod="lemonade-gateway-c"}
+        values: 0x10 3x50
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: L8sUsersDropped
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: L8sUsersDropped
+        exp_alerts: []

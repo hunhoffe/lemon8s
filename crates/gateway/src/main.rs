@@ -16,6 +16,7 @@
 
 mod fields;
 mod label;
+mod metrics;
 mod refusal;
 mod server;
 mod sources;
@@ -30,6 +31,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use control::Control;
+use http::{Request, Response};
+use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
@@ -47,7 +50,10 @@ use crate::sources::Sources;
 const LISTEN: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::UNSPECIFIED), 13308);
 /// Kubelet's liveness probe, in plain HTTP, apart from the TLS port's connections.
 const HEALTH: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::UNSPECIFIED), 13309);
-const HEALTH_CONNECTIONS: usize = 4;
+/// Prometheus's scrapes, in plain HTTP, which the chart admits only from Prometheus's pods.
+const METRICS: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::UNSPECIFIED), 13310);
+/// Connections each plain HTTP port serves at once.
+const PLAIN_CONNECTIONS: usize = 4;
 const CERTIFICATE: &str = "/etc/l8s/tls/tls.crt";
 const KEY: &str = "/etc/l8s/tls/tls.key";
 /// Lemonade's port, which the chart's engine Service exposes.
@@ -160,8 +166,15 @@ async fn run() -> Result<(), String> {
     let health = TcpListener::bind(HEALTH)
         .await
         .map_err(|e| format!("{HEALTH}: {e}"))?;
-    tokio::spawn(serve_health(health));
-    tracing::info!(listen = %LISTEN, health = %HEALTH, "serving");
+    let metrics = TcpListener::bind(METRICS)
+        .await
+        .map_err(|e| format!("{METRICS}: {e}"))?;
+    tokio::spawn(serve_plain(health, server::live));
+    let scraped = gateway.clone();
+    tokio::spawn(serve_plain(metrics, move |request| {
+        scraped.metrics(request)
+    }));
+    tracing::info!(listen = %LISTEN, health = %HEALTH, metrics = %METRICS, "serving");
     let mut terminate = signal(SignalKind::terminate()).map_err(|e| e.to_string())?;
     let graceful = GracefulShutdown::new();
     let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
@@ -218,10 +231,13 @@ async fn run() -> Result<(), String> {
     Ok(())
 }
 
-/// Answers the liveness probe on `listener`, with connections of its own: a TLS port whose every
-/// connection is taken stays live, and a stuck runtime doesn't.
-async fn serve_health(listener: TcpListener) {
-    let connections = Arc::new(Semaphore::new(HEALTH_CONNECTIONS));
+/// Answers plain HTTP on `listener` with `respond`, with connections of its own: a TLS port whose
+/// every connection is taken stays live and scraped, and a stuck runtime doesn't.
+async fn serve_plain<F>(listener: TcpListener, respond: F)
+where
+    F: Fn(&Request<Incoming>) -> Response<server::Body> + Clone + Send + Sync + 'static,
+{
+    let connections = Arc::new(Semaphore::new(PLAIN_CONNECTIONS));
     loop {
         let Ok(permit) = connections.clone().acquire_owned().await else {
             return;
@@ -230,17 +246,20 @@ async fn serve_health(listener: TcpListener) {
             tokio::time::sleep(ACCEPT_RETRY).await;
             continue;
         };
+        let respond = respond.clone();
         tokio::spawn(async move {
             let _held = permit;
-            let service =
-                service_fn(|request| async move { Ok::<_, Infallible>(server::live(&request)) });
+            let service = service_fn(move |request| {
+                let response = respond(&request);
+                async move { Ok::<_, Infallible>(response) }
+            });
             let connection = http1::Builder::new()
                 .timer(TokioTimer::new())
                 .header_read_timeout(HEADER_TIMEOUT)
                 .keep_alive(false)
                 .serve_connection(TokioIo::new(stream), service);
             if let Err(error) = connection.await {
-                tracing::debug!(%error, "a probe's connection ended with an error");
+                tracing::debug!(%error, "a plain HTTP connection ended with an error");
             }
         });
     }
@@ -257,8 +276,8 @@ mod tests {
     async fn the_health_port_answers_the_liveness_probe_however_many_probes_came_before() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        tokio::spawn(serve_health(listener));
-        for _ in 0..HEALTH_CONNECTIONS * 2 {
+        tokio::spawn(serve_plain(listener, server::live));
+        for _ in 0..PLAIN_CONNECTIONS * 2 {
             let mut probe = TcpStream::connect(address).await.unwrap();
             probe
                 .write_all(b"GET /livez HTTP/1.1\r\nhost: gateway\r\n\r\n")

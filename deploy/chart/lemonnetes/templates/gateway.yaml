@@ -113,6 +113,8 @@ spec:
               containerPort: 13308
             - name: health
               containerPort: 13309
+            - name: metrics
+              containerPort: 13310
           readinessProbe:
             httpGet:
               path: /readyz
