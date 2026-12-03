@@ -85,7 +85,7 @@ The [Run Lemonade on Kubernetes](docs/playbooks/lemonade-on-kubernetes.md) playb
 - [Security](docs/security.md): how Lemonnetes keeps people's data apart, and the risks it doesn't close.
 - [Findings](docs/findings.md): the measurements behind the design, with their conditions and limits.
 - [Roadmap](ROADMAP.md): what's planned after the first release, and what brings each piece in.
-- Playbooks: [Run Lemonade on Kubernetes](docs/playbooks/lemonade-on-kubernetes.md) and [Host agents with Coder](docs/playbooks/agents-with-coder.md), with its files in [deploy/coder](deploy/coder).
+- Playbooks: [Run Lemonade on Kubernetes](docs/playbooks/lemonade-on-kubernetes.md); [Host agents with Coder](docs/playbooks/agents-with-coder.md), with its files in [deploy/coder](deploy/coder); and [Connect apps to the gateway](docs/playbooks/connect-apps.md).
 
 ## Contributing
 
