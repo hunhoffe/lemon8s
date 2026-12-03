@@ -8,3 +8,35 @@ groups:
           severity: critical
         annotations:
           summary: "{{ $value }} of the Users in {{ $labels.namespace }} were deleted within the last hour, more than remain."
+      # Within 30 days of the end of the certificate the gateway serves. For an hour first, so cert-manager's renewal, 30 days before the end by default, doesn't raise it. Without cert-manager, a helm upgrade makes a new one.
+      - alert: L8sCertificateExpiring
+        expr: min by (namespace) (l8s_gateway_certificate_expiration_timestamp_seconds) - time() < 30 * 86400
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "The gateway's certificate in {{ $labels.namespace }} expires in {{ $value | humanizeDuration }}."
+      # While control's watches aren't current, the gateway refuses every request. For 2 minutes, past a start's first listing.
+      - alert: L8sControlStale
+        expr: min by (namespace) (l8s_gateway_control_current) == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Control in {{ $labels.namespace }} hasn't been current for 2 minutes, so the gateway refuses every request; check its log and its access to the API server."
+      # Keys are 256 random bits, so guessing one can't succeed; this flags a scan, or a script stuck on a revoked key. The OpenAI and Anthropic SDKs don't retry a 401, so a person's apps refuse at the pace of their clicks, far below 1 a second for 5 minutes.
+      - alert: L8sInvalidKeys
+        expr: sum by (namespace) (rate(l8s_gateway_requests_total{outcome="invalid_api_key"}[5m])) > 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value | humanize }} requests a second in {{ $labels.namespace }} came with an unknown key, for 5 minutes: a scan, or a script retrying a revoked key."
+      # The gateway couldn't read an engine Service's Lemonade at each relay for 5 minutes: Lemonade is down, restarting for longer than a download, or refusing the gateway's key.
+      - alert: L8sLemonadeUnreachable
+        expr: min by (namespace, engine_service) (l8s_gateway_lemonade_scrape_ok) == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The gateway in {{ $labels.namespace }} hasn't reached Lemonade behind {{ $labels.engine_service }} for 5 minutes."

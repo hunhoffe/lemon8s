@@ -86,7 +86,7 @@ tests:
       - hasDocuments:
           count: 0
 
-  - it: scrapes the gateway's metrics port with no key, beside Lemonade's monitor and with its labels
+  - it: scrapes the gateway's metrics port with no key, its own metrics and Lemonade's as two jobs, beside Lemonade's monitor and with its labels
     set:
       gateway.enabled: true
       metrics.namespace: monitoring
@@ -115,8 +115,13 @@ tests:
           path: spec.podMetricsEndpoints
           value:
             - port: metrics
+            - port: metrics
+              path: /metrics/lemonade
+              relabelings:
+                - targetLabel: job
+                  replacement: lemonade/lemonade-lemonade
 
-  - it: alerts, with the monitor, when more than half of the Users go within an hour
+  - it: alerts, with the monitor, when more than half of the Users go within an hour, the certificate nears its end, control goes stale, or unknown keys keep coming
     set:
       gateway.enabled: true
       metrics.namespace: monitoring
@@ -138,6 +143,18 @@ tests:
       - equal:
           path: spec.groups[0].rules[0].expr
           value: max by (namespace) (max_over_time(l8s_users[1h])) - max by (namespace) (l8s_users) > max by (namespace) (l8s_users)
+      - equal:
+          path: spec.groups[0].rules[1].alert
+          value: L8sCertificateExpiring
+      - equal:
+          path: spec.groups[0].rules[2].alert
+          value: L8sControlStale
+      - equal:
+          path: spec.groups[0].rules[3].alert
+          value: L8sInvalidKeys
+      - equal:
+          path: spec.groups[0].rules[4].alert
+          value: L8sLemonadeUnreachable
 
   - it: refuses the gateway's PodMonitor without Prometheus's namespace, which its NetworkPolicy admits
     set:
