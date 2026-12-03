@@ -1,0 +1,75 @@
+# Lemonade on a Windows node, as architecture A runs it: lemond.exe as a HostProcess on the host's network,
+# with Lemonade's files from the node and the model from an OCI registry. spike.psm1 fills in the ${...} values.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: lemonade-windows
+spec:
+  selector:
+    matchLabels:
+      app: lemonade-windows
+  template:
+    metadata:
+      labels:
+        app: lemonade-windows
+    spec:
+      nodeSelector:
+        kubernetes.io/os: windows
+      # On the host's network the pod needs no CNI, so it also runs on a node whose pod network never came up.
+      tolerations:
+        - operator: Exists
+      hostNetwork: true
+      securityContext:
+        windowsOptions:
+          hostProcess: true
+          runAsUserName: NT AUTHORITY\SYSTEM
+      initContainers:
+        - name: model
+          image: ${HOSTPROCESS_IMAGE}
+          command: ['C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe', -NoProfile, -NonInteractive, -Command]
+          args:
+            - |
+              $ErrorActionPreference = 'Stop'
+              $models = 'C:\lemonnetes\models'
+              New-Item -ItemType Directory -Force $models | Out-Null
+              & C:\lemonnetes\oras\oras.exe pull --plain-http $env:MODEL_REF -o $models
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              $hash = (Get-FileHash -Algorithm SHA256 (Join-Path $models $env:MODEL_FILE)).Hash
+              if ($hash -ne $env:MODEL_SHA256) { Write-Output "l8s: $env:MODEL_FILE is $hash, not $env:MODEL_SHA256"; exit 1 }
+              Write-Output "l8s: pulled $env:MODEL_REF into $models, SHA-256 $hash"
+          env:
+            - name: MODEL_REF
+              value: "${MODEL_REF}"
+            - name: MODEL_FILE
+              value: "${MODEL_FILE}"
+            - name: MODEL_SHA256
+              value: "${MODEL_SHA256}"
+          volumeMounts:
+            - name: node
+              mountPath: C:\lemonnetes
+      containers:
+        - name: lemonade
+          image: ${HOSTPROCESS_IMAGE}
+          command: ['C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe', -NoProfile, -NonInteractive, -Command]
+          args:
+            - |
+              $ErrorActionPreference = 'Stop'
+              $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+              $session = (Get-Process -Id $PID).SessionId
+              Write-Output "l8s: running as $me in session $session, with USERPROFILE '$env:USERPROFILE'"
+              # lemond reads USERPROFILE for its default directories before it reads its arguments, and fails without it.
+              if (-not $env:USERPROFILE) { $env:USERPROFILE = 'C:\lemonnetes\profile' }
+              $config = 'C:\lemonnetes\pod\config'
+              New-Item -ItemType Directory -Force $config | Out-Null
+              @{ extra_models_dir = 'C:\lemonnetes\models'; models_dir = 'C:\lemonnetes\pod\hub'; ctx_size = 8192; llamacpp = @{ backend = 'cpu' } } |
+                ConvertTo-Json | Set-Content -Encoding Ascii (Join-Path $config 'config.json')
+              & C:\lemonnetes\lemonade\lemond.exe C:\lemonnetes\pod\cache $config --host 0.0.0.0 --port 13305 --no-broadcast
+              exit $LASTEXITCODE
+          volumeMounts:
+            - name: node
+              mountPath: C:\lemonnetes
+      volumes:
+        - name: node
+          hostPath:
+            path: C:\l8s\node
+            type: Directory

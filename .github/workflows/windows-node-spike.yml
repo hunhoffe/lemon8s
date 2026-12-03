@@ -1,0 +1,372 @@
+name: Windows node spike
+
+# How a Windows machine could join a Lemonnetes cluster as a node running Lemonade natively, settled on the CPU
+# of GitHub's Windows Server runners, which have no GPU or NPU. The shared PowerShell is in .github/windows-node-spike.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  LEMONADE_VERSION: 2026.49.0
+  LEMONADE_ZIP_SHA256: 25f798c31820ff531def277f01d85d97fad445d0c2c93c97cf167568470a7d04
+  LEMONADE_IMAGE: ghcr.io/lemonade-sdk/lemonade-server:v2026.49.0@sha256:cf0fae58107144eb1a1746ce7f53b814b2b76af5b6c4b48f2d507de028d4869e
+  # K3s main on 2026-12-01, at Kubernetes v1.37.3, so the Linux server below matches it.
+  K3S_COMMIT: 7b983f3649922ff69f8be4951bd6915a81aea685
+  K3S_VERSION: v1.37.3+k3s1
+  K3S_SHA256: 08ff1663d3e1aa392785c3d8928a33b296ccb6753037e00b490ce35a9810ec3c
+  ORAS_VERSION: 1.4.0
+  ORAS_ZIP_SHA256: c70d25e3463a161a5aeeddd9fe5ef882c811dde8115ab0883c0b87d3f0c50832
+  ZOT_VERSION: v2.1.23
+  ZOT_SHA256: d8b29c9cd9d68f46a338a2ae0533991415148587703ec3bd0f909c22604f7bed
+  HOSTPROCESS_IMAGE: mcr.microsoft.com/oss/kubernetes/windows-host-process-containers-base-image:v1.0.0@sha256:b4c9637e032f667c52d1eccfa31ad8c63f1b035e8639f3f48a510536bf34032b
+  BUSYBOX_IMAGE: docker.io/library/busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+  MODEL: Qwen3-0.6B-GGUF
+  MODEL_URL: https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q4_0.gguf
+  MODEL_FILE: Qwen3-0.6B-Q4_0.gguf
+  MODEL_SHA256: 33bcc57074ec7b6eada5a90651ee546ec0c2b271002c22baf9f1b2dd1e8f75cb
+  MODEL_REF: 127.0.0.1:5000/models/qwen3-0.6b:q4_0
+  UBUNTU_WSL_URL: https://cloud-images.ubuntu.com/wsl/releases/24.04/20240423/ubuntu-noble-wsl-amd64-wsl.rootfs.tar.gz
+  UBUNTU_WSL_SHA256: 8251e27ffff381a4af5f41dcb94d867de3e0d9774a9241908ab34555d99315ea
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  lemonade-system:
+    name: 1. Lemonade headless as SYSTEM (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2022, windows-2025]
+    env:
+      RUNNER_LABEL: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Lemonade's embeddable build, checked against its pin
+        run: |
+          Import-Module ./.github/windows-node-spike/spike.psm1
+          Invoke-SpikeCheck 'Lemonade and ORAS downloaded, each matching its SHA-256' { Install-NodePayload }
+
+      - name: lemond.exe as SYSTEM, from a scheduled task, in session 0
+        run: |
+          Import-Module ./.github/windows-node-spike/spike.psm1
+          $dir = 'C:\l8s\system'
+          # Lemonade has no Windows service entry point, so a SYSTEM scheduled task starts it with no one logged on.
+          Invoke-SpikeCheck 'lemond.exe runs as SYSTEM in session 0, from a scheduled task' {
+            New-Item -ItemType Directory -Force "$dir\config" | Out-Null
+            @{ models_dir = "$dir\hub"; ctx_size = 8192; llamacpp = @{ backend = 'cpu' } } |
+              ConvertTo-Json | Set-Content -Encoding utf8NoBOM "$dir\config\config.json"
+            $action = New-ScheduledTaskAction -Execute "$NodeDir\lemonade\lemond.exe" `
+              -Argument "`"$dir\cache`" `"$dir\config`" --host 127.0.0.1 --port 13305 --no-broadcast --log-file `"$dir\lemond.log`""
+            $principal = New-ScheduledTaskPrincipal -UserId 'NT AUTHORITY\SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+            $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero)
+            Register-ScheduledTask -TaskName l8s-lemond -Action $action -Principal $principal -Settings $settings | Out-Null
+            Start-ScheduledTask -TaskName l8s-lemond
+            Wait-Http -Uri http://127.0.0.1:13305/live -Seconds 120
+            $process = Get-CimInstance Win32_Process -Filter "Name = 'lemond.exe'"
+            $owner = Invoke-CimMethod -InputObject $process -MethodName GetOwner
+            $identity = "$($owner.Domain)\$($owner.User) in session $($process.SessionId)"
+            if ($owner.User -ne 'SYSTEM' -or $process.SessionId -ne 0) { throw "lemond.exe runs as $identity" }
+            "lemond.exe, PID $($process.ProcessId), runs as $identity"
+          }
+          Add-SpikeEvidence 'Interactive logons on the runner while lemond.exe runs (quser)' { quser }
+
+      - name: Pull the model and ask it, as SYSTEM
+        run: |
+          Import-Module ./.github/windows-node-spike/spike.psm1
+          $dir = 'C:\l8s\system'
+          Invoke-SpikeCheck "Lemonade pulls $env:MODEL as SYSTEM into its configured models_dir" {
+            $pull = @{ model_name = $env:MODEL } | ConvertTo-Json
+            Invoke-RestMethod -Method Post -Uri http://127.0.0.1:13305/v1/pull -ContentType application/json -Body $pull -TimeoutSec 1200 | Out-Null
+            $file = Get-ChildItem -Recurse -Filter $env:MODEL_FILE "$dir\hub" | Select-Object -First 1
+            if (-not $file) { throw "no $env:MODEL_FILE under $dir\hub" }
+            $hash = (Get-FileHash -Algorithm SHA256 $file.FullName).Hash
+            if ($hash -ne $env:MODEL_SHA256) { throw "$($file.FullName) is $hash, not $env:MODEL_SHA256" }
+            "$($file.FullName) matches its pin"
+          }
+          Invoke-SpikeCheck 'Lemonade answers on the CPU at 127.0.0.1:13305' {
+            Assert-Answer (Invoke-RestMethod -Method Post -Uri http://127.0.0.1:13305/v1/chat/completions `
+              -ContentType application/json -Body (Get-ChatBody $env:MODEL) -TimeoutSec 1500)
+          }
+          Add-SpikeEvidence 'GET /v1/system-info' { Invoke-RestMethod http://127.0.0.1:13305/v1/system-info | ConvertTo-Json -Depth 10 }
+
+      - name: Summary
+        if: always()
+        run: |
+          Import-Module ./.github/windows-node-spike/spike.psm1
+          Add-SpikeEvidence 'The scheduled task' { Get-ScheduledTask -TaskName l8s-lemond | Get-ScheduledTaskInfo | Format-List | Out-String }
+          Add-SpikeEvidence 'lemond.log, last 100 lines' { Get-Content -Tail 100 C:\l8s\system\lemond.log }
+          Write-SpikeSummary "1. Lemonade headless as SYSTEM, on $env:RUNNER_LABEL"
+
+  build-k3s:
+    name: k3s.exe from K3s main, as K3s's CI builds it
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: k3s-io/k3s
+          ref: ${{ env.K3S_COMMIT }}
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
+
+      - name: Build k3s.exe for windows/amd64
+        run: |
+          source ./scripts/git_version.sh
+          docker buildx build --platform windows/amd64 --target multiarch-result \
+            --build-arg GIT_TAG="$GIT_TAG" --build-arg TREE_STATE="$TREE_STATE" --build-arg COMMIT="$COMMIT" --build-arg DIRTY="$DIRTY" \
+            --output type=local,dest=.,platform-split=false .
+          sha=$(sha256sum dist/artifacts/k3s.exe | cut -d' ' -f1)
+          printf '### k3s.exe\n\nBuilt from k3s-io/k3s@%s, SHA-256 %s.\n' "$K3S_COMMIT" "$sha" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: k3s-windows
+          path: dist/artifacts/k3s.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  hostprocess:
+    name: 2. k3s.exe single-node, Lemonade in a HostProcess pod (${{ matrix.runner }})
+    needs: build-k3s
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2022, windows-2025]
+    env:
+      RUNNER_LABEL: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: k3s-windows
+          path: ${{ runner.temp }}/k3s
+
+      - &registry
+        name: Lemonade, ORAS, and the model in a local OCI registry
+        run: |
+          Import-Module ./.github/windows-node-spike/spike.psm1
+          Invoke-SpikeCheck 'Lemonade and ORAS downloaded, each matching its SHA-256' { Install-NodePayload }
+          Invoke-SpikeCheck "zot at 127.0.0.1:5000 holds $env:MODEL_FILE, pushed with ORAS" { Start-ModelRegistry }
+
+      - name: k3s.exe server, as K3s's Windows CI starts it
+        run: |
+          Import-Module ./.github/windows-node-spike/spike.psm1
+          Invoke-SpikeCheck 'k3s.exe server starts and registers its node' {
+            Start-Process -FilePath "$env:RUNNER_TEMP\k3s\k3s.exe" -ArgumentList 'server', '--token=spike', '--disable=metrics-server' -NoNewWindow `
+              -RedirectStandardOutput "$env:RUNNER_TEMP\k3s.out.log" -RedirectStandardError "$env:RUNNER_TEMP\k3s.log"
+            $deadline = (Get-Date).AddMinutes(5)
+            while (-not ((Test-Path $K3sBin) -and (& $K3sBin kubectl get nodes -o name 2>$null))) {
+              if ((Get-Date) -gt $deadline) { throw 'no node after 5 minutes' }
+              Start-Sleep -Seconds 5
+            }
+            Invoke-Checked $K3sBin kubectl get nodes -o wide
+          }
+          Invoke-SpikeCheck 'The node is Ready, with flannel''s win-overlay network' -NonFatal {
+            Invoke-Checked $K3sBin kubectl wait --for=condition=Ready node --all --timeout=3m
+          }
+
+      - name: Lemonade's DaemonSet, a HostProcess pod as SYSTEM
+        run: |
+          Import-Module ./.github/windows-node-spike/spike.psm1
+          $model = 'extra.' + ($env:MODEL_FILE -replace '\.gguf$')
+          Invoke-SpikeCheck 'The HostProcess DaemonSet rolls out: an oras pull init container, then lemond.exe' {
+            Get-LemonadeManifest | Invoke-Checked $K3sBin kubectl apply -f -
+            Invoke-Checked $K3sBin kubectl rollout status ds/lemonade-windows --timeout=10m
+          }
+          Invoke-SpikeCheck 'The init container pulled the model with ORAS into the hostPath, matching its pin' {
+            Invoke-Checked $K3sBin kubectl logs ds/lemonade-windows -c model | Select-String '^l8s:' | ForEach-Object Line
+          }
+          Invoke-SpikeCheck 'lemond.exe in the pod: who it runs as' {
+            Wait-Http -Uri http://127.0.0.1:13305/live -Seconds 300
+            Invoke-Checked $K3sBin kubectl logs ds/lemonade-windows -c lemonade | Select-String '^l8s:' | ForEach-Object Line
+          }
+          Invoke-SpikeCheck "Lemonade lists $model from extra_models_dir" {
+            $ids = (Invoke-RestMethod http://127.0.0.1:13305/v1/models).data.id
+            if ($model -notin $ids -and ($model -replace '^extra\.') -notin $ids) { throw "models: $($ids -join ', ')" }
+            "listed"
+          }
+          Invoke-SpikeCheck 'Lemonade in the pod answers on the CPU, at the node''s port 13305' {
+            Assert-Answer (Invoke-RestMethod -Method Post -Uri http://127.0.0.1:13305/v1/chat/completions `
+              -ContentType application/json -Body (Get-ChatBody $model) -TimeoutSec 1500)
+          }
+
+      - name: Summary
+        if: always()
+        run: |
+          Import-Module ./.github/windows-node-spike/spike.psm1
+          Add-SpikeEvidence 'The Lemonade pod' { & $K3sBin kubectl describe pod -l app=lemonade-windows }
+          Add-SpikeEvidence 'lemond.exe, last 100 lines' { & $K3sBin kubectl logs ds/lemonade-windows -c lemonade --tail=100 }
+          Add-SpikeEvidence 'Events' { & $K3sBin kubectl get events -A --sort-by=.lastTimestamp }
+          Add-SpikeEvidence 'HNS networks' { hnsdiag list networks }
+          Add-SpikeEvidence 'k3s.exe server, last 150 lines' { Get-Content -Tail 150 "$env:RUNNER_TEMP\k3s.log" }
+          Add-SpikeEvidence 'zot' { Get-Content -Tail 50 "$env:RUNNER_TEMP\zot.log" }
+          Write-SpikeSummary "2. k3s.exe single-node, Lemonade in a HostProcess pod, on $env:RUNNER_LABEL"
+
+  mixed:
+    name: 3. Mixed cluster on one runner, K3s in WSL2 and k3s.exe on the host (optional)
+    needs: build-k3s
+    runs-on: windows-2025
+    timeout-minutes: 60
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: k3s-windows
+          path: ${{ runner.temp }}/k3s
+
+      - *registry
+
+      - &wsl-server
+        name: A Linux K3s server in a WSL2 distro, on flannel VXLAN with VNI 4096 and port 4789
+        run: |
+          Import-Module ./.github/windows-node-spike/spike.psm1
+          Invoke-SpikeCheck 'A WSL2 distro from the pinned Ubuntu 24.04 rootfs, with K3s' { Install-WslDistro }
+          Invoke-SpikeCheck "K3s $env:K3S_VERSION server in WSL2 is Ready" { Start-WslServer }
+          Invoke-SpikeCheck 'The Linux node''s flannel VXLAN uses VNI 4096 and port 4789' {
+            # Flannel makes its device a few seconds after the node turns Ready.
+            $deadline = (Get-Date).AddSeconds(90)
+            while (-not ($link = wsl.exe -d $Distro -u root -e ip -d link show flannel.4096 2>$null)) {
+              if ((Get-Date) -gt $deadline) { throw 'no flannel.4096 device after 90s' }
+              Start-Sleep -Seconds 3
+            }
+            if (-not (($link -match 'vxlan id 4096') -and ($link -match 'dstport 4789'))) { throw "flannel.4096: $link" }
+            ($link | Select-String 'vxlan id').Line.Trim()
+          }
+
+      - name: The Windows k3s.exe agent joins the server in WSL2
+        run: |
+          Import-Module ./.github/windows-node-spike/spike.psm1
+          Invoke-SpikeCheck 'WSL2''s default gateway is this host' {
+            "$env:WINDOWS_IP is on '$((Get-NetIPAddress -IPAddress $env:WINDOWS_IP).InterfaceAlias)'"
+          }
+          Invoke-SpikeCheck 'Windows firewall lets WSL2 reach kubelet, Lemonade, and VXLAN' {
+            New-NetFirewallRule -DisplayName 'l8s spike TCP' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 10250, 13305 | Out-Null
+            New-NetFirewallRule -DisplayName 'l8s spike VXLAN' -Direction Inbound -Action Allow -Protocol UDP -LocalPort 4789 | Out-Null
+            'TCP 10250 and 13305, UDP 4789'
+          }
+          Invoke-SpikeCheck 'WSL''s Hyper-V firewall lets the host reach WSL2' -NonFatal {
+            Set-NetFirewallHyperVVMSetting -Name '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}' -DefaultInboundAction Allow
+            'inbound allowed'
+          }
+          Invoke-SpikeCheck 'k3s.exe agent registers a Windows node with the server in WSL2' {
+            Start-Process -FilePath "$env:RUNNER_TEMP\k3s\k3s.exe" -NoNewWindow `
+              -ArgumentList 'agent', '--server', "https://$($env:WSL_IP):6443", '--token', 'spike', '--node-ip', $env:WINDOWS_IP `
+              -RedirectStandardOutput "$env:RUNNER_TEMP\k3s-agent.out.log" -RedirectStandardError "$env:RUNNER_TEMP\k3s-agent.log"
+            Invoke-Checked wsl.exe -d $Distro -u root -e l8s-spike wait-node kubernetes.io/os=windows 600
+          }
+          Invoke-SpikeCheck 'The Windows node is Ready, with flannel''s win-overlay network' -NonFatal {
+            Invoke-Checked wsl.exe -d $Distro -u root -e k3s kubectl wait --for=condition=Ready node -l kubernetes.io/os=windows --timeout=5m
+          }
+
+      - name: Lemonade's DaemonSet, scheduled from the server onto the Windows node
+        run: |
+          Import-Module ./.github/windows-node-spike/spike.psm1
+          $model = 'extra.' + ($env:MODEL_FILE -replace '\.gguf$')
+          $url = "http://$($env:WINDOWS_IP):13305/v1/chat/completions"
+          Invoke-SpikeCheck 'The HostProcess DaemonSet, applied on the Linux side, rolls out on the Windows node' {
+            Get-LemonadeManifest | Invoke-Checked wsl.exe -d $Distro -u root -e k3s kubectl apply -f -
+            Invoke-Checked wsl.exe -d $Distro -u root -e k3s kubectl rollout status ds/lemonade-windows --timeout=15m
+            Invoke-Checked wsl.exe -d $Distro -u root -e k3s kubectl get pods -l app=lemonade-windows -o wide
+          }
+          Invoke-SpikeCheck 'Lemonade answers the WSL2 host, at the Windows node''s address' {
+            Wait-Http -Uri http://127.0.0.1:13305/live -Seconds 300
+            Assert-Answer (Get-ChatBody $model | Invoke-Checked wsl.exe -d $Distro -u root -e l8s-spike post $url | ConvertFrom-Json)
+          }
+          Invoke-SpikeCheck 'Lemonade answers a pod on the Linux node, at the Windows node''s address' {
+            $ask = @{
+              name = 'ask'
+              image = $env:BUSYBOX_IMAGE
+              command = @('wget', '-q', '-T', '600', '-O', '-', '--header', 'Content-Type: application/json', '--post-data', (Get-ChatBody $model), $url)
+            }
+            @{
+              apiVersion = 'v1'
+              kind = 'Pod'
+              metadata = @{ name = 'ask' }
+              spec = @{ nodeSelector = @{ 'kubernetes.io/os' = 'linux' }; restartPolicy = 'Never'; containers = @($ask) }
+            } | ConvertTo-Json -Depth 10 | Invoke-Checked wsl.exe -d $Distro -u root -e k3s kubectl apply -f -
+            Invoke-Checked wsl.exe -d $Distro -u root -e k3s kubectl wait --for=jsonpath='{.status.phase}'=Succeeded pod/ask --timeout=5m
+            Assert-Answer (Invoke-Checked wsl.exe -d $Distro -u root -e k3s kubectl logs ask | ConvertFrom-Json)
+          }
+
+      - name: Summary
+        if: always()
+        run: |
+          Import-Module ./.github/windows-node-spike/spike.psm1
+          Add-SpikeEvidence 'Nodes' { wsl.exe -d $Distro -u root -e k3s kubectl get nodes -o wide }
+          Add-SpikeEvidence 'The Windows node' { wsl.exe -d $Distro -u root -e k3s kubectl describe node -l kubernetes.io/os=windows }
+          Add-SpikeEvidence 'Pods and events' { wsl.exe -d $Distro -u root -e k3s kubectl get pods,events -A -o wide }
+          Add-SpikeEvidence 'The Lemonade pod' { wsl.exe -d $Distro -u root -e k3s kubectl describe pod -l app=lemonade-windows }
+          Add-SpikeEvidence 'Host network adapters' { Get-NetIPAddress -AddressFamily IPv4 | Format-Table InterfaceAlias, IPAddress, PrefixLength | Out-String }
+          Add-SpikeEvidence 'HNS networks' { hnsdiag list networks }
+          Add-SpikeEvidence 'k3s.exe agent, last 150 lines' { Get-Content -Tail 150 "$env:RUNNER_TEMP\k3s-agent.log" }
+          Add-SpikeEvidence 'K3s server in WSL2, last 100 lines' { wsl.exe -d $Distro -u root -e tail -n 100 /var/log/k3s.log }
+          Write-SpikeSummary '3. Mixed cluster: K3s server in WSL2, k3s.exe agent on the windows-2025 host'
+
+  wsl-node:
+    name: 4. Architecture D, K3s in WSL2 with a Lemonade pod on /dev/dxg
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - *wsl-server
+
+      - name: Lemonade's Linux image in a pod with /dev/dxg and /usr/lib/wsl/lib, on the CPU
+        run: |
+          Import-Module ./.github/windows-node-spike/spike.psm1
+          Invoke-SpikeCheck 'The WSL2 host has /dev/dxg' -NonFatal {
+            Invoke-Checked wsl.exe -d $Distro -u root -e ls -l /dev/dxg
+          }
+          Add-SpikeEvidence 'The WSL2 host: /usr/lib/wsl' { wsl.exe -d $Distro -u root -e ls -la /usr/lib/wsl/lib /usr/lib/wsl/drivers }
+          Invoke-SpikeCheck 'A privileged Lemonade pod, with /usr/lib/wsl/lib and any /dev/dxg mounted by path, is Ready' {
+            Invoke-Checked wsl.exe -d $Distro -u root -e l8s-spike dxg-pod
+            Invoke-Checked wsl.exe -d $Distro -u root -e k3s kubectl wait --for=condition=Ready pod/lemonade --timeout=10m
+            $ip = Invoke-Checked wsl.exe -d $Distro -u root -e k3s kubectl get pod lemonade -o 'jsonpath={.status.podIP}'
+            "pod IP $ip"
+          }
+          Invoke-SpikeCheck 'The pod sees /dev/dxg' -NonFatal {
+            Invoke-Checked wsl.exe -d $Distro -u root -e k3s kubectl exec lemonade '--' ls -l /dev/dxg
+          }
+          Add-SpikeEvidence 'In the pod: /usr/lib/wsl/lib' { wsl.exe -d $Distro -u root -e k3s kubectl exec lemonade '--' ls -la /usr/lib/wsl/lib }
+          Add-SpikeEvidence 'GET /v1/system-info from the pod' { wsl.exe -d $Distro -u root -e curl -sS "http://${ip}:13305/v1/system-info" }
+          Invoke-SpikeCheck "Lemonade in the pod pulls $env:MODEL" {
+            @{ model_name = $env:MODEL } | ConvertTo-Json -Compress |
+              Invoke-Checked wsl.exe -d $Distro -u root -e l8s-spike post "http://${ip}:13305/v1/pull" | Out-Null
+            'pulled'
+          }
+          Invoke-SpikeCheck 'Lemonade in the pod answers on the CPU' {
+            Assert-Answer (Get-ChatBody $env:MODEL | Invoke-Checked wsl.exe -d $Distro -u root -e l8s-spike post "http://${ip}:13305/v1/chat/completions" | ConvertFrom-Json)
+          }
+
+      - name: Summary
+        if: always()
+        run: |
+          Import-Module ./.github/windows-node-spike/spike.psm1
+          Add-SpikeEvidence 'The Lemonade pod' { wsl.exe -d $Distro -u root -e k3s kubectl describe pod lemonade }
+          Add-SpikeEvidence 'Lemonade, last 100 lines' { wsl.exe -d $Distro -u root -e k3s kubectl logs lemonade --tail=100 }
+          Add-SpikeEvidence 'K3s server in WSL2, last 100 lines' { wsl.exe -d $Distro -u root -e tail -n 100 /var/log/k3s.log }
+          Write-SpikeSummary '4. Architecture D: K3s in WSL2, a Lemonade pod with /dev/dxg, on windows-2025'
