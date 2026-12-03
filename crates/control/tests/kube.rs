@@ -621,7 +621,7 @@ async fn the_api_server_enforces_the_model_rules() {
         ),
         (
             json!({"main": checkpoint("../secrets.gguf", &pinned)}),
-            "no part of it starts with a dot",
+            "no part of it is . or starts with ..",
         ),
         (
             json!({"main": {"checkpoint": "unsloth/Qwen3-0.6B-GGUF:Q4_0", "files": {}}}),
