@@ -180,6 +180,16 @@ resource "kubernetes_deployment_v1" "main" {
               }
             }
           }
+          # Claude Code leaves ANTHROPIC_AUTH_TOKEN empty in an MCP server's headers, so /mcp takes the key by this name.
+          env {
+            name = "L8S_KEY"
+            value_from {
+              secret_key_ref {
+                name = "l8s-key-${data.coder_workspace_owner.me.id}"
+                key  = "key"
+              }
+            }
+          }
           dynamic "env" {
             for_each = local.claude_code
             content {

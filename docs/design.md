@@ -340,6 +340,7 @@ The workspace image carries the agent, pinned: Claude Code 2.1.334's Linux build
 The template sets:
 
 - `ANTHROPIC_BASE_URL` to the gateway, and `ANTHROPIC_AUTH_TOKEN` to the person's key, which Claude Code sends as `Authorization: Bearer`;
+- `L8S_KEY` to the same key, for the headers of Claude Code's connection to `/mcp`, where it leaves `ANTHROPIC_AUTH_TOKEN` empty;
 - `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`, and `CLAUDE_CODE_SUBAGENT_MODEL` all to the label's one model, so Claude Code's background calls don't need a second engine and a second weight copy;
 - `CLAUDE_CODE_MAX_CONTEXT_TOKENS` to the engine's context for one request, since Claude Code assumes 1,000,000 tokens for a model it doesn't recognize, and `CLAUDE_CODE_MAX_OUTPUT_TOKENS` to 4,096, the room it keeps for an answer inside that context;
 - `CLAUDE_CODE_ATTRIBUTION_HEADER=0`, without which the prompt changes on every call and the prompt cache misses;
