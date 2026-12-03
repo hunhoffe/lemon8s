@@ -428,7 +428,7 @@ With tools on, the gateway serves MCP at `/mcp`, and each key sees and calls onl
    helm -n lemonade upgrade lemonade deploy/chart/lemonnetes --reset-then-reuse-values -f docs-fetch.yaml
    ```
 
-   An imported image is on its host alone, and nothing in Lemonnetes serves images between hosts, so on a cluster of several hosts, import it on each host where the docs fetcher's pod may run.
+   On [several hosts](#run-it-on-several-hosts), the docs fetcher and its proxy run on the server, beside the gateway, so import the image there.
 
    Its tool is `docs-fetch_fetch`, and its description names the listed sites, so a model knows where it may look. It returns a page as Markdown, 5,000 characters at a time. It fetches over HTTPS only, through a proxy that connects only to the listed hosts, and keys with tags neither list nor call it. It honors each site's robots.txt, so a page that a site's robots.txt disallows comes back as an error. On kubernetes.io and helm.sh, the Markdown keeps no links, so a model reaches another page only by a URL it already knows, or through the tool's `raw` argument, which returns the page's HTML. It searches nothing itself, but docs.github.com's own search answers a fetch, in JSON, such as `https://docs.github.com/api/search/v1?query=workflow%20syntax&version=free-pro-team@latest&language=en&client_name=lemonnetes`; kubernetes.io's and helm.sh's search run in the browser, so a fetch of them finds nothing.
 

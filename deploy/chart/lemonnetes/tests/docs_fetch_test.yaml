@@ -172,3 +172,19 @@ tests:
       - matchRegex:
           path: spec.descriptions.fetch
           pattern: "^Fetches a web page over HTTPS from these sites only: helm\\.sh and kubernetes\\.io\\. "
+
+  - it: runs the fetcher and its proxy on the server with several hosts, where the gateway runs
+    set:
+      node: server-a
+      hosts: [{node: host-a, devices: null}]
+    asserts:
+      - equal:
+          path: spec.template.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchFields
+          value: [{key: metadata.name, operator: In, values: [server-a]}]
+        documentSelector: {path: kind, value: Deployment, matchMany: true}
+
+  - it: leaves placement to the scheduler on one host
+    asserts:
+      - notExists:
+          path: spec.template.spec.affinity
+        documentSelector: {path: kind, value: Deployment, matchMany: true}
