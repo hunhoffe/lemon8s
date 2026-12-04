@@ -21,6 +21,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 
 use super::{BoxError, Gateway, Passed, full};
+use crate::fields;
 use crate::refusal::Refusal;
 
 /// The largest message: a tool call's arguments, such as code to run, are well below it.
@@ -91,6 +92,7 @@ fn invalid(message: &str) -> Refusal {
 /// top-level fields and a call's tool name are read, so a body takes no more memory than itself.
 /// A refusal comes with the message's id, if it had one.
 fn check(body: &[u8]) -> Result<Message, (Refusal, Value)> {
+    fields::within_depth(body).map_err(|refusal| (refusal, Value::Null))?;
     if body.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'[') {
         let refusal = Refusal::new(
             StatusCode::BAD_REQUEST,
@@ -691,6 +693,15 @@ mod tests {
         for (body, code) in refused {
             assert_eq!(check(body.as_bytes()).unwrap_err().0.code, code, "{body}");
         }
+        let deep = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"runner_run","arguments":{{"code":{}{}}}}}}}"#,
+            "[".repeat(100_000),
+            "]".repeat(100_000)
+        );
+        assert_eq!(
+            check(deep.as_bytes()).unwrap_err().0.code,
+            "nesting_too_deep"
+        );
         let unserved = br#"{"jsonrpc":"2.0","id":"r1","method":"prompts/list"}"#;
         assert_eq!(check(unserved).unwrap_err().1, json!("r1"));
         let zeros = format!("[{}0]", "0,".repeat(100_000));

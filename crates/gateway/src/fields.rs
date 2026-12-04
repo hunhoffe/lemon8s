@@ -133,6 +133,10 @@ const MAX_SPEECH_CHARS: usize = 4096;
 /// make it, grow as the speed falls: at 0.01, one sentence took 49 s and 16.8 MB.
 const SPEECH_SPEEDS: std::ops::RangeInclusive<f64> = 0.25..=4.0;
 
+/// The deepest a body's arrays and objects may nest. Lemonade v2026.49.0's router crashed, ending
+/// every label's engines, on 100,000 levels; real requests, tool schemas included, nest far less.
+pub const MAX_DEPTH: usize = 64;
+
 /// The most alternatives per token a request may ask for: `OpenAI`'s maximum `top_logprobs`.
 /// llama-server keeps every one until the answer ends, so 200,000 took 42.4 GB.
 const MAX_TOP_LOGPROBS: i64 = 20;
@@ -513,8 +517,42 @@ fn within_bounds(route: Route, fields: &[(String, &RawValue)]) -> Result<(), Ref
     }
 }
 
+/// Refuses JSON whose arrays and objects nest deeper than `MAX_DEPTH`, read byte by byte, so a
+/// body of any depth takes no more than its scan; invalid JSON is left to the parser.
+pub fn within_depth(body: &[u8]) -> Result<(), Refusal> {
+    let (mut depth, mut in_string, mut escaped) = (0usize, false, false);
+    for byte in body {
+        if in_string {
+            match (escaped, byte) {
+                (true, _) => escaped = false,
+                (false, b'\\') => escaped = true,
+                (false, b'"') => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match byte {
+            b'"' => in_string = true,
+            b'[' | b'{' => {
+                depth += 1;
+                if depth > MAX_DEPTH {
+                    return Err(Refusal::new(
+                        StatusCode::BAD_REQUEST,
+                        "nesting_too_deep",
+                        format!("the body nests arrays and objects more than {MAX_DEPTH} deep"),
+                    ));
+                }
+            }
+            b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Checks `body` for `route`, and keeps its fields for `Checked::body_for`.
 pub fn check(route: Route, body: &[u8]) -> Result<Checked<'_>, Refusal> {
+    within_depth(body)?;
     let fields = top_level(body)?;
     let raw = |name: &str| fields.iter().find(|(k, _)| k == name).map(|(_, v)| v.get());
     let model = raw("model")
@@ -1079,6 +1117,48 @@ mod tests {
     }
 
     #[test]
+    fn a_body_nested_deeper_than_max_depth_is_refused_on_every_route_by_a_scan_without_recursion() {
+        let nested = |depth: usize| {
+            format!(
+                r#"{{"model": "m", "messages": [], "input": "hi", "x": {}{}}}"#,
+                "[".repeat(depth - 1),
+                "]".repeat(depth - 1)
+            )
+        };
+        for route in Route::ALL {
+            if route == Route::Transcriptions {
+                continue;
+            }
+            let served = route.served().is_none();
+            let within = refused(route, &nested(MAX_DEPTH));
+            assert!(within != "nesting_too_deep", "{route:?}");
+            assert!(!served || within.is_empty(), "{route:?}: {within}");
+            for depth in [MAX_DEPTH + 1, 100_000] {
+                assert_eq!(
+                    refused(route, &nested(depth)),
+                    "nesting_too_deep",
+                    "{route:?} {depth}"
+                );
+            }
+        }
+        let quoted = format!(
+            r#"{{"model": "m", "x": "{}\"{}", "y": [{{}}]}}"#,
+            "[".repeat(1000),
+            "{".repeat(1000)
+        );
+        assert_eq!(within_depth(quoted.as_bytes()), Ok(()), "brackets in text");
+        // A small stack holds the scan of a million levels.
+        let deep = "[".repeat(1_000_000);
+        let scanned = std::thread::Builder::new()
+            .stack_size(32 << 10)
+            .spawn(move || within_depth(deep.as_bytes()).map_err(|r| r.code))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(scanned, Err("nesting_too_deep"));
+    }
+
+    #[test]
     fn a_chat_request_asking_for_several_answers_or_many_alternatives_per_token_is_refused() {
         for route in [Route::ChatCompletions, Route::Responses, Route::Messages] {
             for field in [
@@ -1302,7 +1382,7 @@ mod tests {
     }
 
     #[test]
-    fn a_body_of_many_small_values_or_deep_nesting_takes_no_more_than_its_size() {
+    fn a_body_of_many_small_values_takes_no_more_than_its_size_and_deep_nesting_is_refused() {
         let numbers = format!(
             r#"{{"model": "m", "messages": [{}0]}}"#,
             "0,".repeat(4 << 20)
@@ -1320,9 +1400,7 @@ mod tests {
             "[".repeat(10_000),
             "]".repeat(10_000)
         );
-        let checked = check(Route::ChatCompletions, deep.as_bytes()).unwrap();
-        assert!(matches!(&checked.body, Body::Json(fields) if fields.len() == 2));
-        assert!(checked.body_for("user.engine").len() < deep.len() + 64);
+        assert_eq!(refused(Route::ChatCompletions, &deep), "nesting_too_deep");
     }
 
     #[test]

@@ -172,6 +172,7 @@ On every route, the gateway refuses the operator's top-level fields (`ctx_size`,
 - **Passed on purpose:** `cache_salt`, which only narrows vLLM's sharing within the label, and `n_discard`, whose out-of-bounds write (CVE-2026-21869) is fixed in every llama.cpp build Lemonade 2026.48.3 and 2026.49.0 pin.
 - **Responses API:** references to stored responses and items are refused, and `store` is forced off.
 - **The other engines' routes:** only the fields Lemonade's API reference lists, less `ctx_size`; any other gets `field_not_served`.
+- **Nesting:** a body, on every route and on `/mcp`, whose arrays and objects nest more than 64 deep gets `nesting_too_deep`, counted as the gateway scans its bytes: Lemonade v2026.49.0's router crashed on 100,000 levels, ending every label's engines.
 - **The work one request starts,** refused past the bound with `field_out_of_range`: one answer a chat request (`n`, `n_cmpl`, and `best_of` are 1), since llama-server runs each on a slot of its own beyond the gateway's count; at most 20 alternatives per token (`top_logprobs`, `n_probs`, or a numeric `logprobs`), OpenAI's maximum, since llama-server holds every one until the answer ends, and 200,000 took 42.4 GB in one test; one image, 256, 512, 768, or 1,024 pixels a side, in at most 50 steps; at most 4,096 characters to speak, at a speed from 0.25 to 4.
 - **Settings in a prompt:** stable-diffusion.cpp reads the first `<sd_cpp_extra_args>` block in a prompt, so a prompt holding one gets `prompt_control`.
 

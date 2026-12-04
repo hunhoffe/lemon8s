@@ -949,6 +949,17 @@ def test_fields_the_operator_owns_are_refused(
     assert label(headers)["confidentiality"] == ["finance"]
 
 
+def test_a_body_nested_past_64_levels_is_refused_before_lemonade_reads_it(
+    gateway, model, keys
+):
+    deep = "[" * 100_000 + "]" * 100_000
+    body = f'{{"model": "{model}", "messages": [], "x": {deep}}}'.encode()
+    request = gateway.request("/v1/chat/completions", data=body, key=keys["finance"])
+    status, _, answer = gateway.send(request)
+    assert status == 400, answer
+    assert json.loads(answer)["error"]["code"] == "nesting_too_deep", answer
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [("n", 4), ("n_cmpl", 2), ("top_logprobs", 200000), ("n_probs", 21)],
