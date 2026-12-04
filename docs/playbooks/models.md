@@ -71,7 +71,7 @@ To configure Lemonade:
 
 ## Size engines
 
-Each engine, declared as [Give each person a key](lemonade-on-kubernetes.md#give-each-person-a-key) step 2 shows, is a full copy of its model in the GPU's memory, with KV cache for `engineParallel` requests at once, 4 by default, each of `ctxSize` tokens: the gateway sends an engine that many requests at a time, and its llama-server works on all of them together. Engines of `whispercpp`, `kokoro`, and `sd-cpp` models take no `ctxSize`. On a Strix Halo, which has 62.5 GiB for the GPU, at a `ctxSize` of 8,192:
+Each engine, declared as [Give each person a key](lemonade-on-kubernetes.md#give-each-person-a-key) step 2 shows, is a full copy of its model in the GPU's memory, with KV cache for `engineParallel` requests at once, 4 by default, each of `ctxSize` tokens: the gateway sends an engine that many requests at a time, and its llama-server works on all of them together. `ctxSize` is required on `llamacpp`, `llamacpp-hrx`, `vllm`, and `flm` engines, and refused on `whispercpp`, `kokoro`, and `sd-cpp` ones. On a Strix Halo, which has 62.5 GiB for the GPU, at a `ctxSize` of 8,192:
 
 | Model | With one request's context, measured | KV cache for each further request, at f16 | Memory per engine, 4 requests at once | Engines that fit |
 | --- | --- | --- | --- | --- |
