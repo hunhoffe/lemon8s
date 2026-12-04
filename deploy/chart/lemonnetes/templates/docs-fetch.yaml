@@ -1,4 +1,8 @@
 {{- $hosts := .Values.tools.docsFetch.hosts | default list | uniq | sortAlpha }}
+{{- $description := include "l8s.docsFetchDescription" (dict "hosts" $hosts) }}
+{{- if gt (len $description) 4096 }}
+{{- fail (printf "tools.docsFetch.hosts make the fetch tool's description %d characters, past a Tool's 4,096: list fewer hosts, or one *.example.com for the names under a domain" (len $description)) }}
+{{- end }}
 {{- if and .Values.tools.enabled $hosts }}
 {{- $fetch := printf "%s-docs-fetch" .Release.Name }}
 {{- $proxy := printf "%s-docs-fetch-proxy" .Release.Name }}
@@ -274,5 +278,5 @@ spec:
   # agent once approvals are built: a person approves each call an agent's key makes.
   approval: never
   descriptions:
-    fetch: {{ include "l8s.docsFetchDescription" (dict "hosts" $hosts) | quote }}
+    fetch: {{ $description | quote }}
 {{- end }}
