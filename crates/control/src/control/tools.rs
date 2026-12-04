@@ -152,8 +152,8 @@ impl Control {
                 )},
             }));
             let approved: Vec<String> = Label::new(&tool.spec.approved_for)
-                .compartments()
-                .map(|c| c.as_str().to_owned())
+                .tags()
+                .map(|t| t.as_str().to_owned())
                 .collect();
             let receives = if tool.spec.capabilities.internet || approved.is_empty() {
                 format!("{tags} == \"\"")
