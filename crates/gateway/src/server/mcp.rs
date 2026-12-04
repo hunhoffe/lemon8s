@@ -293,8 +293,15 @@ impl Gateway {
                 upstream = upstream.header(name, value);
             }
         }
-        let tags =
-            HeaderValue::from_str(&label.to_string()).unwrap_or(HeaderValue::from_static(""));
+        // An empty value would read as public, so tags that can't be sent refuse the request.
+        let Ok(tags) = HeaderValue::from_str(&label.to_string()) else {
+            let refusal = Refusal::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "the key's tags can't be sent to the tools",
+            );
+            return refused(refusal.status, &refusal, &Value::Null);
+        };
         upstream = upstream.header(TAGS_HEADER, tags);
         // Sessions don't record their caller's kind yet.
         upstream = upstream.header(CallerKind::HEADER, CallerKind::Unknown.as_str());
@@ -646,6 +653,23 @@ mod tests {
         let status = response.status();
         let body = response.into_body().collect().await.unwrap().to_bytes();
         (status, serde_json::from_slice(&body).unwrap())
+    }
+
+    #[tokio::test]
+    async fn tags_that_are_no_header_value_are_refused_not_sent_as_public() {
+        let (gateway, received) = gateway(StatusCode::OK).await;
+        let response = gateway
+            .call_tools(
+                KeyHash::of(KEY),
+                &Label::new(["fin\nance"]),
+                post(KEY, None, INITIALIZE),
+            )
+            .await;
+        let (status, refused) = answer(response).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        let message = refused["error"]["message"].as_str().unwrap();
+        assert!(message.starts_with("internal_error: "), "{message}");
+        assert!(received.lock().unwrap().is_empty());
     }
 
     #[test]
