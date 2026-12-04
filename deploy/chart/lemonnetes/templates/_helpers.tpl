@@ -111,12 +111,15 @@ engines; otherwise the one on node, holding every engine. */}}
 {{- $engines := include "l8s.engines" . | fromJsonArray }}
 {{- $lemonades := list }}
 {{- if not .Values.hosts }}
+{{- $node := include "l8s.node" . }}
 {{- range $engines }}
 {{- if .host }}
 {{- fail (printf "engine %s names a host, so list it in hosts" .name) }}
 {{- end }}
+{{- $_ := set . "node" $node }}
+{{- $_ := set . "service" (printf "%s-lemonade" $.Release.Name) }}
 {{- end }}
-{{- $lemonades = append $lemonades (dict "name" .Release.Name "node" (include "l8s.node" .) "host" "" "service" (printf "%s-lemonade" .Release.Name) "config" (printf "%s-defaults" .Release.Name) "devices" (include "l8s.devices" . | fromJson) "backend" .Values.backend "engines" $engines) }}
+{{- $lemonades = append $lemonades (dict "name" .Release.Name "node" $node "host" "" "service" (printf "%s-lemonade" .Release.Name) "config" (printf "%s-defaults" .Release.Name) "devices" (include "l8s.devices" . | fromJson) "backend" .Values.backend "engines" $engines) }}
 {{- else }}
 {{- if not .Values.gateway.enabled }}
 {{- fail "hosts needs the gateway, which sends each request to its engine's host: set gateway.enabled=true" }}
@@ -232,6 +235,8 @@ engines; otherwise the one on node, holding every engine. */}}
 {{- $on := list }}
 {{- range $engines }}
 {{- if eq .host $host }}
+{{- $_ := set . "node" $host }}
+{{- $_ := set . "service" $service }}
 {{- $on = append $on . }}
 {{- end }}
 {{- end }}
@@ -448,14 +453,18 @@ otherwise every tag its engines serve. */}}
 {{- $approved | uniq | sortAlpha | toJson }}
 {{- end }}
 
-{{- /* An engine's name also carries its label, its tags and its model's approvals, so a new label
-makes a new engine, and data of one label never reaches an engine that held another's. */}}
-{{- define "l8s.deploymentObject" -}}
+{{- /* A ModelDeployment's spec, as JSON, for an engine from l8s.lemonades, which sets its node and Service. */}}
+{{- define "l8s.deploymentSpec" -}}
 {{- $root := index . 0 }}
 {{- $engine := index . 1 }}
-{{- $model := include "l8s.modelObject" (list $root $engine.model) }}
-{{- $label := list ($engine.tags | default list | uniq | sortAlpha) (include "l8s.approvedFor" (list $root $engine.model) | fromJsonArray) | toJson }}
-{{- printf "%s-%s-%s" $root.Release.Name $engine.name (sha256sum (printf "%s/%s/%s" ($engine.host | default (include "l8s.node" $root)) $model $label) | trunc 8) }}
+{{- toJson (dict "node" $engine.node "model" (include "l8s.modelObject" (list $root $engine.model)) "trustedFor" ($engine.tags | default list | uniq | sortAlpha) "engineService" (dict "name" $engine.service)) }}
+{{- end }}
+
+{{- /* Named by its whole spec, which never changes, so any change to it makes a new one; the spec holds
+the engine's label, its tags and its model's approvals through the Model's name, so a new label makes
+a new engine, and data of one label never reaches an engine that held another's. */}}
+{{- define "l8s.deploymentObject" -}}
+{{- printf "%s-%s-%s" (index . 0).Release.Name (index . 1).name (include "l8s.deploymentSpec" . | sha256sum | trunc 8) }}
 {{- end }}
 
 {{- define "l8s.tlsSource" -}}
