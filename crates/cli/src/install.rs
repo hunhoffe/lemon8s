@@ -339,6 +339,15 @@ fn chart_steps(
             "kube-system",
         )));
     }
+    let crds = installed.dirs.cache.join("crds.yaml");
+    let mut show = vec!["show".to_owned(), "crds".to_owned(), chart.clone()];
+    if let Some(version) = &installed.chart_version {
+        show.extend(["--version".to_owned(), version.clone()]);
+    }
+    let mut show = helm(installed, show, &installed.namespace);
+    show.stdout = Some(crds.clone());
+    steps.push(Step::Helm(show));
+    steps.push(Step::Kube(Kube::Crds(crds)));
     steps.push(Step::Kube(Kube::Namespace(installed.namespace.clone())));
     let mut chart_args = vec![
         "upgrade".to_owned(),

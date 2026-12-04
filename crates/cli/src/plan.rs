@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use aws_lc_rs::digest::{SHA256, digest};
 use k8s_openapi::api::apps::v1::Deployment;
 use k8s_openapi::api::core::v1::{Namespace, Node};
+use k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::CustomResourceDefinition;
 use kube::api::{ListParams, ObjectMeta, Patch, PatchParams};
 use kube::runtime::wait::await_condition;
 use kube::{Api, Client};
@@ -251,6 +252,9 @@ pub enum Kube {
         namespace: String,
         deployment: String,
     },
+    /// The custom resource definitions in the file, applied server-side as Helm's, since Helm
+    /// applies a chart's only on its first install.
+    Crds(PathBuf),
     /// Every Deployment of Lemonade the release has: one, or with several hosts, one per host.
     Lemonades {
         namespace: String,
@@ -282,6 +286,11 @@ impl fmt::Display for Kube {
                 f,
                 "wait for each host's Lemonade Deployment in {namespace} to roll out, for at most {}",
                 spoken(ROLLOUT_TIMEOUT)
+            ),
+            Kube::Crds(path) => write!(
+                f,
+                "apply the custom resource definitions in {} server-side, as field manager helm, taking their fields",
+                path.display()
             ),
         }
     }
@@ -457,6 +466,30 @@ impl Kube {
             } => {
                 let api: Api<Deployment> = Api::namespaced(client, namespace);
                 rollout(&api, std::slice::from_ref(deployment)).await
+            }
+            Kube::Crds(path) => {
+                let text =
+                    fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+                let definitions: Vec<CustomResourceDefinition> = serde_saphyr::from_multiple(&text)
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                let api: Api<CustomResourceDefinition> = Api::all(client);
+                let apply = PatchParams::apply("helm").force();
+                for definition in definitions {
+                    let name = definition.metadata.name.clone().unwrap_or_default();
+                    match api.patch(&name, &apply, &Patch::Apply(&definition)).await {
+                        Ok(_) => {}
+                        Err(kube::Error::Api(status)) if status.is_forbidden() => {
+                            eprintln!(
+                                "l8s: you may not apply custom resource definitions, so the cluster's stay as a cluster admin applied them, as other-distributions.md says"
+                            );
+                            return Ok(());
+                        }
+                        Err(e) => {
+                            return Err(format!("applying CustomResourceDefinition {name}: {e}"));
+                        }
+                    }
+                }
+                Ok(())
             }
             Kube::Lemonades {
                 namespace,
@@ -735,6 +768,60 @@ mod tests {
             "observedGeneration": 2, "replicas": 1, "updatedReplicas": 1, "availableReplicas": 1
         }));
         assert!(!is_rolled_out(&old));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[ignore = "needs a test cluster in L8S_KUBECONFIG"]
+    async fn the_chart_s_definitions_apply_over_another_manager_s_and_again() {
+        let kubeconfig = std::env::var("L8S_KUBECONFIG")
+            .expect("set L8S_KUBECONFIG to the test cluster's kubeconfig");
+        let settings = Settings::resolve(
+            crate::config::Flags {
+                kubeconfig: Some(PathBuf::from(kubeconfig)),
+                ..crate::config::Flags::default()
+            },
+            File::default(),
+            crate::config::Dirs {
+                config: PathBuf::new(),
+                cache: PathBuf::new(),
+            },
+        );
+        let client = settings.client(false).await.unwrap();
+        let crds = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../deploy/chart/lemonnetes/crds/l8s.yaml");
+        let api: Api<CustomResourceDefinition> = Api::all(client.clone());
+        let mut users = serde_saphyr::from_multiple::<CustomResourceDefinition>(
+            &fs::read_to_string(&crds).unwrap(),
+        )
+        .unwrap()
+        .into_iter()
+        .find(|d| d.metadata.name.as_deref() == Some("users.l8s.io"))
+        .unwrap();
+        users.spec.versions[0].additional_printer_columns = None;
+        api.patch(
+            "users.l8s.io",
+            &PatchParams::apply("kubectl").force(),
+            &Patch::Apply(&users),
+        )
+        .await
+        .unwrap();
+        for _ in 0..2 {
+            Kube::Crds(crds.clone()).run(client.clone()).await.unwrap();
+        }
+        let applied = api.get("users.l8s.io").await.unwrap();
+        assert!(
+            applied.spec.versions[0]
+                .additional_printer_columns
+                .is_some()
+        );
+        let managers: Vec<String> = applied
+            .metadata
+            .managed_fields
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|m| m.manager)
+            .collect();
+        assert!(managers.iter().any(|m| m == "helm"), "{managers:?}");
     }
 
     #[test]
