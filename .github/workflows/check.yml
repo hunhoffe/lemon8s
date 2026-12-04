@@ -625,7 +625,12 @@ jobs:
           {
             cat <<'EOF'
           $ErrorActionPreference = 'Stop'
-          trap { Write-Output "::error title=README step failed::$($_.InvocationInfo.Line.Trim()) failed: $($_.Exception.Message)"; exit 1 }
+          trap {
+            $at = if ($_.InvocationInfo -and $_.InvocationInfo.Line) { "Line $($_.InvocationInfo.ScriptLineNumber), $($_.InvocationInfo.Line.Trim())," } else { 'The script' }
+            $message = "$at failed: $($_.Exception.Message)" -replace 'l8s[-_][0-9a-f]{16,}', '<redacted>' -replace '([Bb]earer)\s+\S+', '$1 <redacted>' -replace '%', '%25' -replace "`r", '%0D' -replace "`n", '%0A'
+            Write-Output "::error title=README step failed::$message"
+            exit 1
+          }
           $env:Path = "$env:SystemRoot\System32;$env:Path"
           $curl = (Get-Command curl.exe).Source
           Write-Output "PowerShell $($PSVersionTable.PSVersion), $curl"
@@ -637,11 +642,17 @@ jobs:
               printf "if (\$LASTEXITCODE) { Write-Output ('::error title=README step failed::%s exited with ' + \$LASTEXITCODE); exit \$LASTEXITCODE }\n" "${line//\'/\'\'}"
             done
           } > "$script.ci.ps1"
-          if ! L8S_CHART=lemonnetes-$version.tgz powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$script.ci.ps1" | tee "$RUNNER_TEMP/windows.log"; then
+          status=0
+          L8S_CHART=lemonnetes-$version.tgz powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$script.ci.ps1" | tee "$RUNNER_TEMP/windows.log" || status=$?
+          if [ "$status" != 0 ]; then
+            # A script PowerShell can't parse, or one it ends outside the trap, names no step itself.
+            grep -q '^::error ' "$RUNNER_TEMP/windows.log" ||
+              echo "::error title=README step failed::Windows PowerShell exited with $status before naming a step; the log ends with its last 40 lines"
             tail -n 40 "$RUNNER_TEMP/windows.log" | bash .github/scripts/redact-credentials.sh
             exit 1
           fi
-          grep -q '"object": *"chat.completion"' "$RUNNER_TEMP/windows.log"
+          grep -q '"object": *"chat.completion"' "$RUNNER_TEMP/windows.log" ||
+            { echo "::error title=README step failed::Try it ran, but no chat completion came back"; exit 1; }
 
       - name: Cluster state
         if: ${{ !success() }}
