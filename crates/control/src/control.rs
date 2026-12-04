@@ -21,7 +21,7 @@ use crate::wire::{KeyHash, Name};
 
 mod tools;
 
-pub use tools::{AGENTGATEWAY_PORT, TAGS_HEADER};
+pub use tools::TAGS_HEADER;
 
 /// How long a kind may fail before control stops deciding from its cache. An API server that
 /// stops answering fails each kind's round-trip within 15 s, so while it doesn't answer, a

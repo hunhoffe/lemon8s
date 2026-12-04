@@ -14,7 +14,7 @@ use crate::wire::{KeyHash, Name};
 /// public data. The gateway sets it, and drops any a client sent.
 pub const TAGS_HEADER: &str = "l8s-tags";
 /// The port agentgateway serves MCP on.
-pub const AGENTGATEWAY_PORT: u16 = 3000;
+const AGENTGATEWAY_PORT: u16 = 3000;
 
 /// Why control doesn't serve a `Tool` yet.
 enum Unserved {
