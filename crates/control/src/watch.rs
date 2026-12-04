@@ -1,6 +1,7 @@
-//! Control's watches: one kube reflector per kind, which `Control` decides from; a kube
-//! `Controller` that writes each `ModelDeployment`'s verdict into its status; and a timer for
-//! what no watch reports, sessions expiring and watches failing too long.
+//! Control's watches: one kube reflector per kind, which `Control` decides from; kube
+//! `Controller`s that write each `ModelDeployment`'s and `Tool`'s verdict into its status; a
+//! writer of agentgateway's configuration; and a timer for what no watch reports, sessions
+//! expiring and watches failing too long.
 
 use std::collections::BTreeMap;
 use std::fmt::Debug;
@@ -10,7 +11,7 @@ use std::time::Duration;
 
 use futures::channel::mpsc;
 use futures::{StreamExt, future};
-use k8s_openapi::api::core::v1::Node;
+use k8s_openapi::api::core::v1::{ConfigMap, Node};
 use k8s_openapi::api::discovery::v1::EndpointSlice;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{Condition, Time};
 use k8s_openapi::jiff::Timestamp;
@@ -26,7 +27,7 @@ use tokio::task::JoinSet;
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::control::{CONDITION_TYPES, Control, Stores};
-use crate::crd::{Model, ModelDeployment, Session, User};
+use crate::crd::{Model, ModelDeployment, ResourceStatus, Session, Tool, User};
 use crate::sync::Mutex;
 
 const FIELD_MANAGER: &str = "l8s-control";
@@ -71,8 +72,8 @@ fn watch_failure(error: &watcher::Error) -> String {
 }
 
 /// Keeps `writer`'s cache equal to the API server's view of `api`, without managed fields, and
-/// tells control of each event once it's in the cache. With a `trigger`, a change schedules a
-/// reconcile of every deployment. After a failure of the watch or of its `probe`, which is
+/// tells control of each event once it's in the cache. Each change sends on every one of
+/// `triggers`. After a failure of the watch or of its `probe`, which is
 /// logged, it backs off and starts a new watch, which lists everything again: kube's watcher
 /// recovers from some failures without an event, which would leave control unable to tell that
 /// its cache is current again.
@@ -81,7 +82,7 @@ async fn mirror<K>(
     config: watcher::Config,
     mut writer: Writer<K>,
     control: Control,
-    mut trigger: Option<mpsc::Sender<()>>,
+    mut triggers: Vec<mpsc::Sender<()>>,
 ) where
     K: Resource<DynamicType = ()> + Clone + DeserializeOwned + Debug + Send + Sync + 'static,
 {
@@ -107,8 +108,8 @@ async fn mirror<K>(
             control.observe(&event);
             match &event {
                 Ok(_) => {
-                    if let Some(trigger) = &mut trigger {
-                        // A full channel already holds a pending reconcile of every deployment.
+                    for trigger in &mut triggers {
+                        // A full channel already holds a pending run of what it triggers.
                         let _ = trigger.try_send(());
                     }
                 }
@@ -202,8 +203,9 @@ async fn deadlines(control: Control) {
 
 impl Control {
     /// Watches `namespace`, and the cluster's Nodes, through a client made from `config` with
-    /// its read timeout set; keeps each `ModelDeployment`'s status current; and deletes sessions
-    /// as they expire, none living past `max_session_lifetime`. Run one per namespace, since each
+    /// its read timeout set; keeps each `ModelDeployment`'s and `Tool`'s status current, and with
+    /// `tools_config`, agentgateway's configuration in that `ConfigMap`; and deletes sessions as
+    /// they expire, none living past `max_session_lifetime`. Run one per namespace, since each
     /// writes the statuses. No task in the returned set ends while it runs: if one does, by
     /// panicking, exit so that the process restarts, since a stopped watch would leave changes in
     /// Kubernetes, deleted users among them, unapplied.
@@ -211,6 +213,7 @@ impl Control {
         mut config: Config,
         namespace: &str,
         max_session_lifetime: Duration,
+        tools_config: Option<String>,
     ) -> Result<(Self, JoinSet<()>), kube::Error> {
         config.read_timeout = Some(READ_TIMEOUT);
         config.reset_reader_on_write = true;
@@ -221,6 +224,7 @@ impl Control {
         let (deployments, deployments_writer) = reflector::store();
         let (nodes, nodes_writer) = reflector::store();
         let (endpoint_slices, endpoint_slices_writer) = reflector::store();
+        let (tools, tools_writer) = reflector::store();
         let control = Control::new(
             Stores {
                 users,
@@ -229,119 +233,174 @@ impl Control {
                 deployments,
                 nodes,
                 endpoint_slices,
+                tools,
             },
             Api::namespaced(client.clone(), namespace),
             namespace,
             max_session_lifetime,
         );
         let all = || watcher::Config::default().timeout(WATCH_TIMEOUT_SECS);
-        let api = Api::<ModelDeployment>::namespaced(client.clone(), namespace);
-        // A deployment's status follows its Model, its Node, and its engine's EndpointSlices.
-        let (trigger, triggered) = mpsc::channel(1);
+        let deployments = Api::<ModelDeployment>::namespaced(client.clone(), namespace);
+        let tools = Api::<Tool>::namespaced(client.clone(), namespace);
+        // A deployment's status follows its Model, its Node, and its engine's EndpointSlices; a
+        // tool's, its server's EndpointSlices; agentgateway's configuration, the Tools.
+        let (deployments_trigger, deployments_triggered) = mpsc::channel(1);
+        let (tools_trigger, tools_triggered) = mpsc::channel(1);
+        let (config_trigger, config_triggered) = mpsc::channel(1);
         let mut tasks = JoinSet::new();
         tasks.spawn(mirror(
             Api::<User>::namespaced(client.clone(), namespace),
             all(),
             users_writer,
             control.clone(),
-            None,
+            Vec::new(),
         ));
         tasks.spawn(mirror(
             Api::<Session>::namespaced(client.clone(), namespace),
             all(),
             sessions_writer,
             control.clone(),
-            None,
+            Vec::new(),
         ));
         tasks.spawn(mirror(
             Api::<Model>::namespaced(client.clone(), namespace),
             all(),
             models_writer,
             control.clone(),
-            Some(trigger.clone()),
+            vec![deployments_trigger.clone()],
         ));
         tasks.spawn(mirror(
             Api::<Node>::all(client.clone()),
             all(),
             nodes_writer,
             control.clone(),
-            Some(trigger.clone()),
+            vec![deployments_trigger.clone()],
         ));
         tasks.spawn(mirror(
-            Api::<EndpointSlice>::namespaced(client, namespace),
+            Api::<EndpointSlice>::namespaced(client.clone(), namespace),
             all().labels(SERVICE_SLICES),
             endpoint_slices_writer,
             control.clone(),
-            Some(trigger),
+            vec![deployments_trigger, tools_trigger],
         ));
         tasks.spawn(mirror(
-            api.clone(),
+            deployments.clone(),
             all(),
             deployments_writer,
             control.clone(),
-            None,
+            Vec::new(),
+        ));
+        tasks.spawn(mirror(
+            tools.clone(),
+            all(),
+            tools_writer,
+            control.clone(),
+            vec![config_trigger],
         ));
         tasks.spawn(deadlines(control.clone()));
-        let context = Arc::new(Context {
-            control: control.clone(),
-            deployments: api.clone(),
-            failures: Mutex::default(),
-        });
-        tasks.spawn(async move {
-            // Until every cache has listed, a deployment's Model or Node reads as missing.
-            context.control.synced().await;
-            // Its own watch and cache: reconcile reads only its copy of the deployment and
-            // control's caches of the rest, so the two caches of ModelDeployments never need to
-            // agree.
-            Controller::new(api, all())
-                .reconcile_all_on(triggered)
-                .run(reconcile, error_policy, context)
-                .for_each(|result| {
-                    match result {
-                        Err(controller::Error::QueueError(error)) => tracing::event!(
-                            tracing::Level::WARN,
-                            { l8s.kind = "ModelDeployment", error.r#type = watch_failure(&error) },
-                            "a watch failed"
-                        ),
-                        Err(controller::Error::RunnerError(error)) => tracing::event!(
-                            tracing::Level::WARN,
-                            { error.r#type = %error },
-                            "writing ModelDeployments' status stopped"
-                        ),
-                        // A deleted object, and a failed write, which `error_policy` logs.
-                        _ => {}
-                    }
-                    future::ready(())
-                })
-                .await;
-        });
+        tasks.spawn(judge(deployments, control.clone(), deployments_triggered));
+        tasks.spawn(judge(tools, control.clone(), tools_triggered));
+        match tools_config {
+            Some(name) => {
+                tasks.spawn(configure_tools(
+                    Api::namespaced(client, namespace),
+                    name,
+                    control.clone(),
+                    config_triggered,
+                ));
+            }
+            None => drop(config_triggered),
+        }
         Ok((control, tasks))
     }
 }
 
-struct Context {
+/// A kind whose status control writes: its `Accepted` and `Ready` conditions.
+trait Judged:
+    Resource<DynamicType = ()> + Clone + DeserializeOwned + Debug + Send + Sync + 'static
+{
+    fn conditions(&self, control: &Control) -> [(&'static str, bool, &'static str, String); 2];
+    fn held(&self) -> Option<&ResourceStatus>;
+}
+
+impl Judged for ModelDeployment {
+    fn conditions(&self, control: &Control) -> [(&'static str, bool, &'static str, String); 2] {
+        control.conditions(self)
+    }
+
+    fn held(&self) -> Option<&ResourceStatus> {
+        self.status.as_ref()
+    }
+}
+
+impl Judged for Tool {
+    fn conditions(&self, control: &Control) -> [(&'static str, bool, &'static str, String); 2] {
+        control.tool_conditions(self)
+    }
+
+    fn held(&self) -> Option<&ResourceStatus> {
+        self.status.as_ref()
+    }
+}
+
+/// Keeps every `K`'s status current, once control's caches have synced, and again for all of
+/// them on each `triggered`.
+async fn judge<K: Judged>(api: Api<K>, control: Control, triggered: mpsc::Receiver<()>) {
+    let kind = K::kind(&()).to_string();
+    let context = Arc::new(Context {
+        control,
+        api: api.clone(),
+        failures: Mutex::default(),
+    });
+    // Until every cache has listed, a deployment's Model or Node reads as missing.
+    context.control.synced().await;
+    // Its own watch and cache: reconcile reads only its copy of the object and control's caches
+    // of the rest, so the two caches never need to agree.
+    Controller::new(api, watcher::Config::default().timeout(WATCH_TIMEOUT_SECS))
+        .reconcile_all_on(triggered)
+        .run(reconcile, error_policy, context)
+        .for_each(|result| {
+            match result {
+                Err(controller::Error::QueueError(error)) => tracing::event!(
+                    tracing::Level::WARN,
+                    { l8s.kind = kind, error.r#type = watch_failure(&error) },
+                    "a watch failed"
+                ),
+                Err(controller::Error::RunnerError(error)) => tracing::event!(
+                    tracing::Level::WARN,
+                    { l8s.kind = kind, error.r#type = %error },
+                    "writing statuses stopped"
+                ),
+                // A deleted object, and a failed write, which `error_policy` logs.
+                _ => {}
+            }
+            future::ready(())
+        })
+        .await;
+}
+
+struct Context<K: Judged> {
     control: Control,
-    deployments: Api<ModelDeployment>,
-    /// Consecutive failed status writes, by deployment UID.
+    api: Api<K>,
+    /// Consecutive failed status writes, by object UID.
     failures: Mutex<BTreeMap<String, u32>>,
 }
 
-/// Writes the deployment's `Accepted` and `Ready` conditions with a server-side apply, unless
-/// they already say exactly that, so writing a status doesn't wake the watch into another write.
+/// Writes the object's `Accepted` and `Ready` conditions with a server-side apply, unless they
+/// already say exactly that, so writing a status doesn't wake the watch into another write.
 /// Other writers' conditions are left alone.
-async fn reconcile(
-    deployment: Arc<ModelDeployment>,
-    context: Arc<Context>,
+async fn reconcile<K: Judged>(
+    object: Arc<K>,
+    context: Arc<Context<K>>,
 ) -> Result<Action, kube::Error> {
-    let held: Vec<&Condition> = deployment
-        .status
+    let held: Vec<&Condition> = object
+        .held()
         .iter()
         .flat_map(|s| &s.conditions)
         .filter(|c| CONDITION_TYPES.contains(&c.type_.as_str()))
         .collect();
-    let conditions: Vec<Condition> = context
-        .control
-        .conditions(&deployment)
+    let conditions: Vec<Condition> = object
+        .conditions(&context.control)
         .into_iter()
         .map(|(kind, status, reason, message)| {
             let status = if status { "True" } else { "False" }.to_owned();
@@ -352,7 +411,7 @@ async fn reconcile(
                     |c| c.last_transition_time.clone(),
                 ),
                 message,
-                observed_generation: deployment.meta().generation,
+                observed_generation: object.meta().generation,
                 reason: reason.to_owned(),
                 status,
                 type_: kind.to_owned(),
@@ -361,20 +420,20 @@ async fn reconcile(
         .collect();
     if conditions.len() != held.len() || !conditions.iter().all(|c| held.contains(&c)) {
         let patch = json!({
-            "apiVersion": ModelDeployment::api_version(&()),
-            "kind": ModelDeployment::kind(&()),
+            "apiVersion": K::api_version(&()),
+            "kind": K::kind(&()),
             "status": {"conditions": conditions},
         });
         context
-            .deployments
+            .api
             .patch_status(
-                &deployment.name_any(),
+                &object.name_any(),
                 &PatchParams::apply(FIELD_MANAGER).force(),
                 &Patch::Apply(patch),
             )
             .await?;
     }
-    if let Some(uid) = deployment.uid() {
+    if let Some(uid) = object.uid() {
         context.failures.lock().remove(&uid);
     }
     Ok(Action::await_change())
@@ -384,12 +443,12 @@ async fn reconcile(
     clippy::needless_pass_by_value,
     reason = "the signature kube's Controller calls"
 )]
-fn error_policy(
-    deployment: Arc<ModelDeployment>,
+fn error_policy<K: Judged>(
+    object: Arc<K>,
     error: &kube::Error,
-    context: Arc<Context>,
+    context: Arc<Context<K>>,
 ) -> Action {
-    let uid = deployment.uid().unwrap_or_default();
+    let uid = object.uid().unwrap_or_default();
     let failures = {
         let mut failures = context.failures.lock();
         let count = failures.entry(uid.clone()).or_default();
@@ -398,11 +457,62 @@ fn error_policy(
     };
     tracing::event!(
         tracing::Level::WARN,
-        { error.r#type = api_failure(error), k8s.object.uid = uid, l8s.failures = failures },
-        "writing a ModelDeployment's status failed"
+        { l8s.kind = %K::kind(&()), error.r#type = api_failure(error), k8s.object.uid = uid, l8s.failures = failures },
+        "writing a status failed"
     );
     let retry = FIRST_RETRY.saturating_mul(1 << failures.saturating_sub(1).min(16));
     Action::requeue(retry.min(MAX_RETRY))
+}
+
+/// Keeps agentgateway's configuration, `config.yaml` in the `ConfigMap` `name`, equal to
+/// `tools_config`, once control's caches have synced, and again after each change to the Tools.
+/// The chart makes the `ConfigMap`; control owns its data, and writes only a change.
+async fn configure_tools(
+    api: Api<ConfigMap>,
+    name: String,
+    control: Control,
+    mut triggered: mpsc::Receiver<()>,
+) {
+    control.synced().await;
+    let mut written = None;
+    let mut failures = 0u32;
+    loop {
+        let wanted = control.tools_config().to_string();
+        if written.as_ref() != Some(&wanted) {
+            let patch = json!({
+                "apiVersion": "v1",
+                "kind": "ConfigMap",
+                "data": {"config.yaml": wanted},
+            });
+            match api
+                .patch(
+                    &name,
+                    &PatchParams::apply(FIELD_MANAGER).force(),
+                    &Patch::Apply(patch),
+                )
+                .await
+            {
+                Ok(_) => {
+                    written = Some(wanted);
+                    failures = 0;
+                }
+                Err(error) => {
+                    failures = failures.saturating_add(1);
+                    tracing::event!(
+                        tracing::Level::WARN,
+                        { error.r#type = api_failure(&error), l8s.failures = failures },
+                        "writing agentgateway's configuration failed"
+                    );
+                    let retry = FIRST_RETRY.saturating_mul(1 << failures.saturating_sub(1).min(16));
+                    tokio::time::sleep(retry.min(MAX_RETRY)).await;
+                    continue;
+                }
+            }
+        }
+        if triggered.next().await.is_none() {
+            return;
+        }
+    }
 }
 
 #[cfg(all(test, not(feature = "shuttle")))]
@@ -424,7 +534,7 @@ mod tests {
 
     use super::{api_failure, deadlines, watch_failure};
     use crate::control::{Control, STALE_AFTER, Stores};
-    use crate::crd::{Model, ModelDeployment, Session, SessionSpec, User};
+    use crate::crd::{Model, ModelDeployment, Session, SessionSpec, Tool, User};
 
     /// Control deleting sessions through `client`, with every kind but `EndpointSlice` listed.
     fn control_through(client: Client) -> (Control, Writer<Session>) {
@@ -437,6 +547,7 @@ mod tests {
                 deployments: reflector::store().0,
                 nodes: reflector::store().0,
                 endpoint_slices: reflector::store().0,
+                tools: reflector::store().0,
             },
             Api::namespaced(client, "lemonade"),
             "lemonade",
@@ -447,6 +558,7 @@ mod tests {
         control.observe::<Model>(&Ok(watcher::Event::InitDone));
         control.observe::<ModelDeployment>(&Ok(watcher::Event::InitDone));
         control.observe::<Node>(&Ok(watcher::Event::InitDone));
+        control.observe::<Tool>(&Ok(watcher::Event::InitDone));
         (control, writer)
     }
 

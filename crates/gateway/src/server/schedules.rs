@@ -32,6 +32,7 @@ fn requests_racing_for_the_last_places_take_one_on_each_engine_and_no_more() {
             deployments: reflector::store().0,
             nodes: reflector::store().0,
             endpoint_slices: reflector::store().0,
+            tools: reflector::store().0,
         },
         kube::Api::namespaced(client, "lemonade"),
         "lemonade",

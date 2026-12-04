@@ -38,7 +38,7 @@ runs:
       with:
         version: ${{ env.HELM_VERSION }}
 
-    - name: Build the gateway's image and the CLI, load the image into the cluster, and write the gateway's values
+    - name: Build the gateway's and the docs fetcher's images and the CLI, load the images into the cluster, and write the gateway's values
       if: inputs.gateway == 'true'
       shell: bash
       env:
@@ -48,14 +48,18 @@ runs:
         ENGINES: ${{ inputs.engines }}
         HOSTS: ${{ inputs.hosts }}
       run: |
-        # On Windows, the job has already loaded the image and the CLI that a Linux job built.
+        source .github/scripts/annotate-failures.sh
+        # On Windows, the job has already loaded the images and the CLI that a Linux job built.
         if [ "$RUNNER_OS" != Windows ]; then
           docker build -t l8s-gateway:ci crates
+          docker build -t l8s-docs-fetch:ci deploy/docs-fetch
           docker build --target cli --output "type=local,dest=$RUNNER_TEMP/bin" crates
           bash .github/scripts/load-image.sh "$FLAVOR" l8s-gateway:ci
+          bash .github/scripts/load-image.sh "$FLAVOR" l8s-docs-fetch:ci
         fi
         {
           echo "gateway: {enabled: true, image: l8s-gateway:ci}"
+          echo "tools: {docsFetch: {image: l8s-docs-fetch:ci}}"
           if [ "$LOAD_BALANCER" = true ]; then
             echo "service: {type: LoadBalancer}"
           else
@@ -90,6 +94,22 @@ runs:
         print(json.dumps(values))
         EOF
 
+    - name: Install agent-sandbox, which the gateway's tools need, as the playbook does
+      if: inputs.gateway == 'true'
+      shell: bash
+      env:
+        AGENT_SANDBOX: https://github.com/kubernetes-sigs/agent-sandbox/releases/download/v1.0.12/sandbox-with-extensions.yaml
+        AGENT_SANDBOX_SHA256: 1fe83dff2536a643edf7d001c4585d77155176f6d570204f408159d9ac9d0fe5
+      run: |
+        source .github/scripts/annotate-failures.sh
+        curl -fsSL -o "$RUNNER_TEMP/agent-sandbox.yaml" "$AGENT_SANDBOX"
+        echo "$AGENT_SANDBOX_SHA256  $RUNNER_TEMP/agent-sandbox.yaml" | sha256sum -c
+        kubectl apply --server-side -f "$RUNNER_TEMP/agent-sandbox.yaml"
+        # The code runner labels each sandbox's pod with its caller's kind, under l8s.io.
+        kubectl -n agent-sandbox-system create configmap agent-sandbox-config --from-literal=allowed-label-domains=l8s.io
+        kubectl -n agent-sandbox-system rollout restart deploy/agent-sandbox-controller
+        kubectl -n agent-sandbox-system rollout status deploy/agent-sandbox-controller --timeout=5m
+
     - name: Install Lemonnetes on the CPU with the test model, and the gateway unless the base chart comes first
       shell: bash
       env:
@@ -99,6 +119,7 @@ runs:
         INSTALL_AS: ${{ inputs.install-as }}
         HOSTS: ${{ inputs.hosts }}
       run: |
+        source .github/scripts/annotate-failures.sh
         kubectl create namespace lemonade
         kubectl label namespace lemonade pod-security.kubernetes.io/enforce=restricted
         values=(-f tests/e2e/models.yaml)
@@ -121,7 +142,8 @@ runs:
           kubectl -n lemonade create rolebinding ci-namespace-admin --clusterrole=admin --user=ci-namespace-admin
           cidrs=$(kubectl -n default get endpointslice kubernetes -o jsonpath='{range .endpoints[*].addresses[*]}{@}/32,{end}')
           ports=$(kubectl -n default get endpointslice kubernetes -o jsonpath='{range .ports[*]}{.port},{end}')
-          values+=(--skip-crds --set clusterResources=false --set "gateway.apiServer.cidrs={${cidrs%,}}" --set "gateway.apiServer.ports={${ports%,}}" --kube-as-user ci-namespace-admin)
+          dns=$(kubectl -n kube-system get service -l k8s-app=kube-dns -o jsonpath='{.items[0].spec.clusterIP}')
+          values+=(--skip-crds --set clusterResources=false --set "gateway.apiServer.cidrs={${cidrs%,}}" --set "gateway.apiServer.ports={${ports%,}}" --set "clusterDNS.serviceIP=$dns" --kube-as-user ci-namespace-admin)
         fi
         helm install lemonade "$CHART" --namespace lemonade "${values[@]}"
         if [ "$INSTALL_AS" = namespace-admin ]; then
@@ -142,6 +164,7 @@ runs:
       env:
         BASE_CHART: ${{ inputs.upgrade-from }}
       run: |
+        source .github/scripts/annotate-failures.sh
         helm lint --strict deploy/chart/lemonnetes -f "$BASE_CHART/tests/all-values.yaml"
         kubectl -n lemonade exec deploy/lemonade -- lemonade list --downloaded | grep -w "$MODEL"
         kubectl -n lemonade get secret lemonade-api-key -o jsonpath='{.data}' | sha256sum > "$RUNNER_TEMP/keys.sha256"
@@ -162,6 +185,7 @@ runs:
         PODMONITOR_CRD: https://raw.githubusercontent.com/prometheus-operator/prometheus-operator/v0.95.2/example/prometheus-operator-crd/monitoring.coreos.com_podmonitors.yaml
         PODMONITOR_CRD_SHA256: 29d555a01b8559d560376ecefc1bf84a15eca3066bf97020f81d87c552709cf6
       run: |
+        source .github/scripts/annotate-failures.sh
         curl -fsSL -o "$RUNNER_TEMP/podmonitors.yaml" "$PODMONITOR_CRD"
         echo "$PODMONITOR_CRD_SHA256  $RUNNER_TEMP/podmonitors.yaml" | sha256sum -c
         kubectl apply --server-side -f "$RUNNER_TEMP/podmonitors.yaml"
@@ -172,6 +196,7 @@ runs:
     - name: No other pod reaches Lemonade, unless its NetworkPolicy is removed or the playbook's metrics NetworkPolicy admits it
       shell: bash
       run: |
+        source .github/scripts/annotate-failures.sh
         ips=$(kubectl -n lemonade get pod -l app.kubernetes.io/component=lemonade -o jsonpath='{.items[*].status.podIP}')
         kubectl create namespace monitoring
         for pod in prometheus other; do
@@ -234,6 +259,7 @@ runs:
       env:
         GATEWAY: ${{ inputs.gateway }}
       run: |
+        source .github/scripts/annotate-failures.sh
         python -m pip install --require-hashes -r tests/requirements.txt
         export OPENAI_BASE_URL=http://localhost:13308/v1
         OPENAI_API_KEY=$(kubectl -n lemonade get secret lemonade-api-key -o jsonpath='{.data.api-key}' | base64 -d)
@@ -266,6 +292,7 @@ runs:
         SLOW: ${{ inputs.slow }}
         HOSTS: ${{ inputs.hosts }}
       run: |
+        source .github/scripts/annotate-failures.sh
         export PATH="$RUNNER_TEMP/bin:$PATH"
         l8s user add ana --clearance finance,legal
         l8s user add lee --clearance legal
@@ -274,6 +301,7 @@ runs:
         l8s user list
         # Keys are issued as a member of l8s:operators, as the admission policy requires.
         export L8S_AS=ci-operator L8S_AS_GROUPS=l8s:operators
+        KEY_PUBLIC=$(l8s key create --user ana --expires 1h)
         KEY_FINANCE=$(l8s key create --user ana --label finance --expires 1h)
         KEY_FINANCE_LEGAL=$(l8s key create --user ana --label finance,legal --expires 1h)
         KEY_LEGAL=$(l8s key create --user lee --label legal --expires 1h)
@@ -311,7 +339,7 @@ runs:
           exit 1
         fi
         grep -F 'no User nobody in lemonade: l8s user add nobody makes one' <<< "$missing"
-        export KEY_FINANCE KEY_FINANCE_LEGAL KEY_LEGAL KEY_CLOSED KEY_EXPIRED KEYS_TELLERS
+        export KEY_PUBLIC KEY_FINANCE KEY_FINANCE_LEGAL KEY_LEGAL KEY_CLOSED KEY_EXPIRED KEYS_TELLERS
         if [ "$LOAD_BALANCER" = true ]; then
           kubectl -n lemonade wait --for=jsonpath='{.status.loadBalancer.ingress}' svc/lemonade --timeout=2m
           if [ "$HOSTS" = true ]; then
@@ -336,15 +364,17 @@ runs:
         if [ "$SLOW" = true ]; then markers=""; else markers="not slow"; fi
         if [ "$HOSTS" = true ]; then
           export REGISTRY_CA=$RUNNER_TEMP/registry/ca.crt
-          python -m pytest tests/e2e/test_gateway.py tests/e2e/test_hosts.py --backend cpu --model Qwen3-0.6B --gateway "$url" --hosts -m "$markers"
+          python -m pytest tests/e2e/test_gateway.py tests/e2e/test_hosts.py tests/e2e/test_tools.py --backend cpu --model Qwen3-0.6B --gateway "$url" --hosts -m "$markers"
         else
-          python -m pytest tests/e2e/test_gateway.py --backend cpu --model Qwen3-0.6B --gateway "$url" --upgrades -m "$markers"
+          python -m pytest tests/e2e/test_gateway.py tests/e2e/test_tools.py --backend cpu --model Qwen3-0.6B --gateway "$url" --upgrades -m "$markers"
         fi
 
     - name: The download Job, which takes turns with Lemonade; a wrong pin fails the upgrade, and an added model downloads before Lemonade serves it
       if: inputs.hosts != 'true'
       shell: bash
-      run: python -m pytest tests/e2e/test_download.py --upgrades
+      run: |
+        source .github/scripts/annotate-failures.sh
+        python -m pytest tests/e2e/test_download.py --upgrades
 
     - name: The node's memory and CPU, when a step before failed
       if: failure()

@@ -21,17 +21,24 @@ metadata:
     {{- include "l8s.gatewayLabels" . | nindent 4 }}
 rules:
   - apiGroups: ["l8s.io"]
-    resources: ["users", "models", "modeldeployments"]
+    resources: ["users", "models", "modeldeployments", "tools"]
     verbs: ["list", "watch"]
   - apiGroups: ["l8s.io"]
     resources: ["sessions"]
     verbs: ["delete", "list", "watch"]
   - apiGroups: ["l8s.io"]
-    resources: ["modeldeployments/status"]
+    resources: ["modeldeployments/status", "tools/status"]
     verbs: ["patch"]
   - apiGroups: ["discovery.k8s.io"]
     resources: ["endpointslices"]
     verbs: ["list", "watch"]
+  {{- if .Values.tools.enabled }}
+  # agentgateway's configuration, which the chart makes.
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: [{{ printf "%s-agentgateway" .Release.Name | quote }}]
+    verbs: ["patch"]
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -101,6 +108,12 @@ spec:
               value: {{ .Values.gateway.connectionsPerSource | quote }}
             - name: L8S_ENGINE_PARALLEL
               value: {{ .Values.engineParallel | quote }}
+            {{- if .Values.tools.enabled }}
+            - name: L8S_TOOLS_CONFIGMAP
+              value: {{ .Release.Name }}-agentgateway
+            - name: L8S_AGENTGATEWAY_URL
+              value: {{ printf "http://%s-agentgateway.%s.svc:%s/mcp" .Release.Name .Release.Namespace (include "l8s.agentgatewayPort" .) }}
+            {{- end }}
             - name: LEMONADE_API_KEY
               valueFrom:
                 secretKeyRef:

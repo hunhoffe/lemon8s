@@ -24,7 +24,8 @@
           "resources": [
             "users",
             "models",
-            "modeldeployments"
+            "modeldeployments",
+            "tools"
           ],
           "verbs": [
             "list",
@@ -49,7 +50,8 @@
             "l8s.io"
           ],
           "resources": [
-            "modeldeployments/status"
+            "modeldeployments/status",
+            "tools/status"
           ],
           "verbs": [
             "patch"
@@ -65,6 +67,20 @@
           "verbs": [
             "list",
             "watch"
+          ]
+        },
+        {
+          "apiGroups": [
+            ""
+          ],
+          "resources": [
+            "configmaps"
+          ],
+          "resourceNames": [
+            "l8s-tools"
+          ],
+          "verbs": [
+            "patch"
           ]
         }
       ]

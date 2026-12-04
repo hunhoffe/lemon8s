@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use control::crd::{
     Checkpoint, Model, ModelDeployment, ModelDeploymentSpec, ModelSpec, ServiceRef, Session,
-    SessionSpec, User, UserSpec,
+    SessionSpec, Tool, User, UserSpec,
 };
 use control::{
     Control, DEFAULT_MAX_SESSION_LIFETIME, ErrorCode, ErrorReply, KeyHash, Name, Stores,
@@ -194,6 +194,7 @@ pub struct World {
     pub deployments: Writer<ModelDeployment>,
     pub nodes: Writer<Node>,
     pub endpoint_slices: Writer<EndpointSlice>,
+    pub tools: Writer<Tool>,
 }
 
 impl World {
@@ -206,6 +207,7 @@ impl World {
         let (deployments, deployments_writer) = reflector::store();
         let (nodes, nodes_writer) = reflector::store();
         let (endpoint_slices, endpoint_slices_writer) = reflector::store();
+        let (tools, tools_writer) = reflector::store();
         let client = Client::try_from(Config::new("http://127.0.0.1:1".parse().unwrap())).unwrap();
         let control = Control::new(
             Stores {
@@ -215,6 +217,7 @@ impl World {
                 deployments,
                 nodes,
                 endpoint_slices,
+                tools,
             },
             Api::namespaced(client, NAMESPACE),
             NAMESPACE,
@@ -226,6 +229,7 @@ impl World {
         control.observe::<ModelDeployment>(&Ok(watcher::Event::InitDone));
         control.observe::<Node>(&Ok(watcher::Event::InitDone));
         control.observe::<EndpointSlice>(&Ok(watcher::Event::InitDone));
+        control.observe::<Tool>(&Ok(watcher::Event::InitDone));
         let mut world = Self {
             control,
             users: users_writer,
@@ -234,6 +238,7 @@ impl World {
             deployments: deployments_writer,
             nodes: nodes_writer,
             endpoint_slices: endpoint_slices_writer,
+            tools: tools_writer,
         };
         let alice = user("alice", &["finance", "legal"]);
         let bob = user("bob", &["finance"]);

@@ -25,7 +25,7 @@ function Invoke-WithDeadline {
 # WSL gives its VM half the runner's 16 GB by default, which the end-to-end engines and K3s outgrow.
 # WSL reads this file as its VM starts, so no VM may be running yet.
 $wslconfig = Join-Path $env:USERPROFILE '.wslconfig'
-Set-Content -Encoding ascii $wslconfig @('[wsl2]', 'memory=12GB')
+Set-Content -Encoding ascii $wslconfig @('[wsl2]', 'memory=10GB')
 Write-Output "$($wslconfig):"
 Get-Content $wslconfig
 New-Item -ItemType Directory -Force $diagnostics | Out-Null

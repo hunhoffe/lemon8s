@@ -355,9 +355,100 @@ Without the gateway, a namespace admin installs with `--skip-crds --set gateway.
 kubectl apply --server-side -f deploy/chart/lemonnetes/crds/
 helm template lemonade deploy/chart/lemonnetes -n lemonade <values> --dry-run=server --show-only templates/cluster.yaml | kubectl apply -f -
 kubectl get endpointslice -n default kubernetes -o jsonpath='{.endpoints[*].addresses[*]} {.ports[*].port}'
+kubectl -n kube-system get service -l k8s-app=kube-dns -o jsonpath='{.items[0].spec.clusterIP}'
 ```
 
-The namespace admin then installs with `--skip-crds --set clusterResources=false`, sets `gateway.apiServer.cidrs` and `gateway.apiServer.ports` to the addresses, each with `/32`, and the ports the last command printed, and sets `node`, from `kubectl get nodes`, and the addresses apps use, in `tls.ipAddresses` or `tls.dnsNames`, since Helm can't read Nodes for them. To remove the cluster-scoped objects after an uninstall, the cluster admin runs the same `helm template` command into `kubectl delete -f -`.
+The namespace admin then installs with `--skip-crds --set clusterResources=false`, sets `gateway.apiServer.cidrs` and `gateway.apiServer.ports` to the addresses, each with `/32`, and the ports the third command printed, sets `clusterDNS.serviceIP` with tools on, to cluster DNS's address, which the last command printed, and sets `node`, from `kubectl get nodes`, and the addresses apps use, in `tls.ipAddresses` or `tls.dnsNames`, since Helm can't read Nodes for them. To remove the cluster-scoped objects after an uninstall, the cluster admin runs the same `helm template` command into `kubectl delete -f -`.
+
+## Give keys shared tools
+
+With tools on, the gateway serves MCP at `/mcp`, and each key sees and calls only the tools approved for every one of its tags. The chart's first tool is the code runner, which runs a Python program or a shell script in a sandbox of its own for each call, with no network, and deletes it after. The second, the docs fetcher, fetches pages from the sites you list, for public keys only. [design.md](../design.md#tools) describes how.
+
+1. A cluster admin installs agent-sandbox v1.0.12 once, from its release's manifest, checked against the SHA-256 CI uses:
+
+   ```bash
+   curl -fsSL -o agent-sandbox.yaml https://github.com/kubernetes-sigs/agent-sandbox/releases/download/v1.0.12/sandbox-with-extensions.yaml
+   echo "1fe83dff2536a643edf7d001c4585d77155176f6d570204f408159d9ac9d0fe5  agent-sandbox.yaml" | sha256sum -c
+   kubectl apply --server-side -f agent-sandbox.yaml
+   kubectl -n agent-sandbox-system create configmap agent-sandbox-config --from-literal=allowed-label-domains=l8s.io
+   kubectl -n agent-sandbox-system rollout restart deploy/agent-sandbox-controller
+   ```
+
+   The ConfigMap lets the code runner label each sandbox's pod with its caller's kind, `l8s.io/caller-kind`; without it, no sandbox starts, and each call fails after a minute with agent-sandbox's reason.
+
+2. Turn tools on, with the tags whose data the code runner may receive; without tags, it serves public keys only. A cluster admin who applies the chart's cluster-scoped objects for a namespace admin, as [above](#give-each-person-a-key), does so again with these values, since the sandboxes' namespace, `lemonade-sandboxes`, is among them:
+
+   ```bash
+   helm -n lemonade upgrade lemonade deploy/chart/lemonnetes --reset-then-reuse-values --set tools.enabled=true --set "tools.codeRunner.approvedFor={finance}"
+   kubectl -n lemonade get tools
+   ```
+
+   `get tools` shows each Tool's tags and whether it's ready; `kubectl -n lemonade describe tool code-runner` says whom it serves, or why control refuses it. A Tool's tags can't change: to change the code runner's, run `kubectl -n lemonade delete tool code-runner`, then upgrade with the new ones.
+
+   On [several hosts](#run-it-on-several-hosts), the code runner runs on the server, beside the gateway, since it runs from the gateway's image, which you imported there. agentgateway's image and the sandboxes' Python image are public, so their pods pull them wherever they land.
+
+3. Give the person their key and the certificate as [step 6](#give-each-person-a-key) does: with the key in `L8S_KEY`, `l8s env` sets `OPENAI_BASE_URL`, `L8S_CA`, and `NODE_EXTRA_CA_CERTS`. Apps reach the tools at the same address, at `/mcp` in place of `/v1`. The code runner's tool is `code-runner_run`.
+   - **Claude Code:** run the commands below in the shell that then starts it. The single quotes keep `${L8S_KEY}` for Claude Code to fill in when it connects, so its configuration holds no key; `claude mcp list` then shows the server as connected, as Claude Code 2.1.316 did. Claude Code leaves credential variables such as `ANTHROPIC_AUTH_TOKEN` empty in an MCP server's headers, as its documentation says: with the same key in both, `${ANTHROPIC_AUTH_TOKEN}` got a 401 and `${L8S_KEY}` connected. So in a Coder workspace, copy the key first: `export L8S_KEY="$ANTHROPIC_AUTH_TOKEN"`.
+
+     ```bash
+     export L8S_KEY=<their key>
+     eval "$(l8s env)"
+     claude mcp add --transport http -s user l8s "${OPENAI_BASE_URL%/v1}/mcp" --header 'Authorization: Bearer ${L8S_KEY}'
+     ```
+
+     On Windows, in PowerShell:
+
+     ```powershell
+     $env:L8S_KEY = '<their key>'
+     .\l8s.exe env | Invoke-Expression
+     claude mcp add --transport http -s user l8s "$($env:OPENAI_BASE_URL -replace '/v1$', '')/mcp" --header 'Authorization: Bearer ${L8S_KEY}'
+     ```
+
+   - **Open WebUI,** 0.6.31 or newer: in Settings, Admin, Integrations, under External Tool Servers, add a connection of type MCP (Streamable HTTP), with the URL, and Bearer auth with the key. The connection holds one key for everyone who uses it, so everyone works at its tags: give it to only the people cleared for them, with the connection's access control.
+
+4. To let public keys read documentation, list the sites the docs fetcher may read. With no sites, the default, there's no docs fetcher, and nothing reaches the internet for it. A name, such as `kubernetes.io`, matches that host alone, and `*.kubernetes.io` every name under it. Save this as `docs-fetch.yaml`:
+
+   ```yaml
+   tools:
+     docsFetch:
+       image: l8s-docs-fetch:dev
+       hosts: [kubernetes.io, helm.sh, docs.github.com]
+   ```
+
+   Build the docs fetcher's image, hand it to your cluster, and upgrade. On K3s, as `l8s install` set it up:
+
+   ```bash
+   docker build -t l8s-docs-fetch:dev deploy/docs-fetch
+   docker save l8s-docs-fetch:dev | sudo k3s ctr images import -
+   helm -n lemonade upgrade lemonade deploy/chart/lemonnetes --reset-then-reuse-values -f docs-fetch.yaml
+   ```
+
+   On kind, run `kind load docker-image l8s-docs-fetch:dev` in place of the second line, and on other distributions, the command for yours in [step 1's table](#give-each-person-a-key). On Windows, in PowerShell, `nerdctl` builds the image where Rancher Desktop's Kubernetes finds it, so nothing needs loading; an image built elsewhere loads with `nerdctl --namespace k8s.io load -i <archive>`:
+
+   ```powershell
+   nerdctl --namespace k8s.io build -t l8s-docs-fetch:dev deploy/docs-fetch
+   helm -n lemonade upgrade lemonade deploy/chart/lemonnetes --reset-then-reuse-values -f docs-fetch.yaml
+   ```
+
+   On [several hosts](#run-it-on-several-hosts), the docs fetcher and its proxy run on the server, beside the gateway, so import the image there.
+
+   Its tool is `docs-fetch_fetch`, and its description names the listed sites, so a model knows where it may look. It returns a page as Markdown, 5,000 characters at a time. It fetches over HTTPS only, through a proxy that connects only to the listed hosts, and keys with tags neither list nor call it. It honors each site's robots.txt, so a page that a site's robots.txt disallows comes back as an error. On kubernetes.io and helm.sh, the Markdown keeps no links, so a model reaches another page only by a URL it already knows, or through the tool's `raw` argument, which returns the page's HTML. It searches nothing itself, but docs.github.com's own search answers a fetch, in JSON, such as `https://docs.github.com/api/search/v1?query=workflow%20syntax&version=free-pro-team@latest&language=en&client_name=lemonnetes`; kubernetes.io's and helm.sh's search run in the browser, so a fetch of them finds nothing.
+
+To add a tool of your own, run its MCP server, in MCP's streamable HTTP, as a Deployment and Service in the gateway's namespace, with `l8s.io/tool-server: "true"` on its pods, so agentgateway reaches them, and a NetworkPolicy of its own for what else it reaches. Then declare it:
+
+```yaml
+apiVersion: l8s.io/v1alpha1
+kind: Tool
+metadata: {name: notes}
+spec:
+  server: {service: {name: notes}, port: 8000, path: /mcp}
+  capabilities: {internet: false, credential: false, sideEffects: false}
+  approvedFor: [finance]
+  isolation: perCall
+  approval: never
+```
+
+Its tools appear as `notes_<tool>`. An optional `descriptions`, by the server's name for each tool, replaces the description the server gives it, and can change in place. A tool with `internet: true` serves public keys only, whatever its tags. Until they're built, control refuses an `approval` other than `never`, and `isolation: perLabel` for a tool without `internet: true`.
 
 ## Run it without the gateway
 
@@ -433,7 +524,7 @@ Without the Prometheus Operator, admit your scraper with a NetworkPolicy like th
 
 ## Uninstall
 
-`helm -n lemonade uninstall lemonade` removes Lemonnetes and its keys but keeps the models' volume, so a reinstall doesn't download them again. `kubectl -n lemonade delete pvc lemonade-models` removes the volume, and `kubectl -n lemonade delete networkpolicy lemonade-metrics` removes the policy that admits Prometheus, if you made it. Helm doesn't remove its hooks' objects either: the download Job, its ConfigMap and NetworkPolicy, and the ServiceAccount, Role, RoleBinding, and NetworkPolicy of the Jobs that stop and start Lemonade. `kubectl -n lemonade delete job,configmap,networkpolicy,serviceaccount,role,rolebinding -l 'app.kubernetes.io/component in (download,scale)'` removes them. With hosts, Helm also leaves zot's volume, the ROCm build Jobs, which the same command removes, the registry-status Job and its ServiceAccount, Role, RoleBinding, and NetworkPolicy, the Secret `l8s-registry-tls` you made, and each host's copies of the images: `kubectl -n lemonade delete pvc lemonade-pvc-l8s-registry-0`, `kubectl -n lemonade delete job,networkpolicy,serviceaccount,role,rolebinding -l app.kubernetes.io/component=registry-status`, and `kubectl -n lemonade delete secret l8s-registry-tls` remove those, and on each host, `sudo k3s crictl rmi` each image that `sudo k3s crictl images` lists under the registry's address. With the gateway, the custom resource definitions, and the Users and keys made from them, stay; `kubectl delete -f deploy/chart/lemonnetes/crds/` removes them all. The certificate apps trust stays too, so they keep working after a reinstall: with cert-manager, the install's CA, which `kubectl -n lemonade delete secret lemonade-gateway-ca` removes; without it, the chart's own certificate, which `kubectl -n lemonade delete secret lemonade-gateway-tls` removes. K3s has its own [uninstall script](https://docs.k3s.io/installation/uninstall), which also deletes every volume on K3s's default storage, the models' included.
+`helm -n lemonade uninstall lemonade` removes Lemonnetes and its keys but keeps the models' volume, so a reinstall doesn't download them again. `kubectl -n lemonade delete pvc lemonade-models` removes the volume, and `kubectl -n lemonade delete networkpolicy lemonade-metrics` removes the policy that admits Prometheus, if you made it. Helm doesn't remove its hooks' objects either: the download Job, its ConfigMap and NetworkPolicy, and the ServiceAccount, Role, RoleBinding, and NetworkPolicy of the Jobs that stop and start Lemonade. `kubectl -n lemonade delete job,configmap,networkpolicy,serviceaccount,role,rolebinding -l 'app.kubernetes.io/component in (download,scale)'` removes them. With hosts, Helm also leaves zot's volume, the ROCm build Jobs, which the same command removes, the registry-status Job and its ServiceAccount, Role, RoleBinding, and NetworkPolicy, the Secret `l8s-registry-tls` you made, and each host's copies of the images: `kubectl -n lemonade delete pvc lemonade-pvc-l8s-registry-0`, `kubectl -n lemonade delete job,networkpolicy,serviceaccount,role,rolebinding -l app.kubernetes.io/component=registry-status`, and `kubectl -n lemonade delete secret l8s-registry-tls` remove those, and on each host, `sudo k3s crictl rmi` each image that `sudo k3s crictl images` lists under the registry's address. With tools, the uninstall removes the sandboxes' namespace; agent-sandbox stays, and `kubectl delete -f agent-sandbox.yaml` removes it. With the gateway, the custom resource definitions, and the Users and keys made from them, stay; `kubectl delete -f deploy/chart/lemonnetes/crds/` removes them all. The certificate apps trust stays too, so they keep working after a reinstall: with cert-manager, the install's CA, which `kubectl -n lemonade delete secret lemonade-gateway-ca` removes; without it, the chart's own certificate, which `kubectl -n lemonade delete secret lemonade-gateway-tls` removes. K3s has its own [uninstall script](https://docs.k3s.io/installation/uninstall), which also deletes every volume on K3s's default storage, the models' included.
 
 ## Troubleshooting
 
@@ -450,13 +541,19 @@ Without the Prometheus Operator, admit your scraper with a NetworkPolicy like th
 | 400 | `prompt_control` | Take `sd_cpp_extra_args` out of the image's prompt: it would set stable-diffusion.cpp's settings past the gateway's bounds |
 | 400 | `system_role` | On `/v1/messages`, put system text in the top-level `system` field, not in a `messages` entry; Claude Code does this itself when it retries |
 | 404 | `route_not_served` | The gateway doesn't serve that path; the message lists the paths it does |
-| 405 | `method_not_allowed` | Send `/v1/models` as GET and the other paths as POST |
+| 405 | `method_not_allowed` | Send `/v1/models` as GET, `/mcp` as POST or DELETE, and the other paths as POST |
 | 408, 413 | `body_timeout`, `body_too_large` | Send the body within 30 seconds, and under 16 MiB |
 | 429 | `engine_busy` | The engine has `engineParallel` requests running and 32 waiting, or one waited 30 seconds; retry after the `Retry-After` seconds |
 | 503 | `gateway_busy` | The gateway is reading 128 MiB of request bodies at once; retry shortly |
 | 502 | `engine_unreachable`, `engine_timeout`, `engine_answer_truncated` | Lemonade stopped or hung; `l8s logs` shows why. `engine_answer_truncated` also means an answer that isn't streamed passed 8 MiB, such as long speech as `wav`; ask for `mp3`, or less at once |
 | 502 | `engine_misconfigured` | Lemonade refused the gateway's key or didn't know the engine: restart the gateway after replacing Lemonade's keys, and check `l8s logs gateway` |
 | 503 | `deployment_not_ready`, `node_not_ready`, `not_ready`, `unavailable` | The engine or the gateway is starting or stopped; `l8s status` shows each engine's readiness, and why not |
+| 200 on `/mcp` | `unknown_tool`, `tool_serves_other_label`, `internet_tool_public_only` | A refused tool call comes back as a JSON-RPC error whose message starts with the code: the Tool doesn't exist or control refuses it, it isn't approved for one of the key's tags, or it reaches the internet and the key has tags. `kubectl -n lemonade get tools` shows each Tool's tags |
+| 400 on `/mcp` | `batch_not_served`, `method_not_served`, `invalid_message` | Send one JSON-RPC message per request, of the methods the message lists |
+| 404, 503 on `/mcp` | `tools_not_enabled`, `no_tools` | Turn tools on, as [Give keys shared tools](#give-keys-shared-tools) shows; or no Tool is served yet, which `kubectl -n lemonade get tools` shows |
+| 200 on `/mcp` | `too_many_tool_calls` | The key has 2 tool calls running: the call comes back as the tool's own error, `isError` true, saying so; try again once one ends. The gateway's metrics count it under this code |
+| 403, 404 on `/mcp` | `session_of_another_key`, `session_not_found` | An MCP session belongs to the key that began it, and the gateway forgets one after 30 minutes unused or a restart; begin a new session |
+| 502 on `/mcp` | `tools_unreachable`, `tools_timeout` | agentgateway didn't answer; `kubectl -n lemonade logs deploy/lemonade-agentgateway` shows why |
 | 500 | `unknown_request`, `request_not_unstarted`, `request_not_started` | The gateway lost track of the request, which is a bug: retry, then report it with `l8s logs gateway` |
 
 **Apps fail with an expired certificate.** The chart's own certificate lasts 825 days, and only an install or upgrade from its day 795 on replaces it; a rollback reapplies the old one. Check its dates as step 3 of [Give each person a key](#give-each-person-a-key) shows, upgrade with `helm -n lemonade upgrade lemonade deploy/chart/lemonnetes --reset-then-reuse-values`, and give apps the new certificate, as step 6 does.
@@ -508,7 +605,7 @@ To make that the default for every model, set `settings.ctx_size=8192` in an upg
 
 ## Questions
 
-**How safe is it?** Without the gateway, only its host can reach it, every request but Lemonade's liveness check needs the API key, and that key can't change Lemonade's settings, though with the Lemonade release the chart pins, it can still load and delete models, read Lemonade's log, its slots, and the latest request's token counts, and erase slots. Lemonade runs offline, and its pod reaches nothing: only the download Job reaches the internet. The pod runs without root, privileges, or a writable root filesystem. There's no TLS, everyone shares one key, and until llama.cpp's fix for [issue 27148](https://github.com/ggml-org/llama.cpp/issues/27148) ships in a Lemonade release, its cache can carry one conversation's content into another. With the gateway, [security.md](../security.md) states what Lemonnetes protects, and what it doesn't.
+**How safe is it?** Without the gateway, only its host can reach it, every request but Lemonade's liveness check needs the API key, and that key can't change Lemonade's settings, though with the Lemonade release the chart pins, it can still load and delete models, read Lemonade's log, its slots, and the latest request's token counts, and erase slots. Lemonade runs offline, and its pod reaches nothing: only the download Job reaches the internet, and, if you list hosts for it, the docs fetcher's proxy, only to those hosts. The pod runs without root, privileges, or a writable root filesystem. There's no TLS, everyone shares one key, and until llama.cpp's fix for [issue 27148](https://github.com/ggml-org/llama.cpp/issues/27148) ships in a Lemonade release, its cache can carry one conversation's content into another. With the gateway, [security.md](../security.md) states what Lemonnetes protects, and what it doesn't.
 
 **Does it run on Windows?** Yes, on the CPU, in Rancher Desktop, as the README's [Try it](../../README.md#try-it) shows.
 

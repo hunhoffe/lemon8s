@@ -18,6 +18,9 @@ use crate::fields::{Route, Usage};
 /// The route of `/v1/models`, which carries no prompt.
 pub const MODELS: &str = "models";
 
+/// The route of `/mcp`, the tools'.
+pub const TOOLS: &str = "mcp";
+
 /// The labels of Lemonade's metrics the relay keeps. It drops every other, such as `checkpoint`,
 /// whose repository path can name a person, and any a later Lemonade adds.
 const LEMONADE_LABELS: [&str; 7] = [
@@ -348,7 +351,10 @@ impl Metrics {
             let Some(tags) = engine.tags else {
                 continue;
             };
-            let routes = Route::ALL.map(Route::as_str).into_iter().chain([MODELS]);
+            let routes = Route::ALL
+                .map(Route::as_str)
+                .into_iter()
+                .chain([MODELS, TOOLS]);
             for route in routes {
                 drop(self.requests.get_or_create(&Answered {
                     route,

@@ -11,7 +11,10 @@ kubectl -n lemonade logs -l app.kubernetes.io/component=lemonade --all-container
 kubectl -n lemonade logs -l 'app.kubernetes.io/component in (download,scale)' --all-containers --prefix --tail=200
 kubectl -n lemonade logs -l app.kubernetes.io/name=zot --prefix --tail=200
 kubectl -n lemonade logs deploy/lemonade-gateway --tail=200
-kubectl -n lemonade get modeldeployments,models,users,sessions -o wide
+kubectl -n lemonade get modeldeployments,models,tools,users,sessions -o wide
+kubectl -n lemonade logs deploy/lemonade-agentgateway --tail=200
+kubectl -n lemonade logs deploy/lemonade-code-runner --tail=200
+kubectl -n lemonade-sandboxes get sandboxclaims,sandboxes,pods -o wide
 cat "$temp/port-forward.log"
 cat "$temp/port-forward-gateway.log"
 kubectl -n coder logs deploy/coder --tail=200

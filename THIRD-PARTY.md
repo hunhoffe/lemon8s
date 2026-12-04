@@ -1,25 +1,26 @@
 # Third-party software
 
-Lemonnetes is under the [Apache License 2.0](LICENSE). Its gateway and its `l8s` CLI hold third-party code, and its docs use third-party models; this page lists both.
+Lemonnetes is under the [Apache License 2.0](LICENSE). Its gateway, its docs fetcher, and its `l8s` CLI hold third-party code, and its docs use third-party models; this page lists both.
 
 ## What a release publishes
 
-- **The chart**, `lemonnetes-<version>.tgz`, also on ghcr.io: Lemonnetes's own templates, and [zot's chart](https://github.com/project-zot/helm-charts), under Apache-2.0, for the registry several hosts pull from. It runs Lemonade's image and zot's, which Lemonnetes doesn't publish, under their own licenses.
-- **The gateway's image**, `ghcr.io/lemonade-sdk/l8s-gateway`, for amd64 and arm64: on an empty base, only the gateway's statically linked binary and the notices, at `/licenses/NOTICES.html`.
+- **The chart**, `lemonnetes-<version>.tgz`, also on ghcr.io: Lemonnetes's own templates, and [zot's chart](https://github.com/project-zot/helm-charts), under Apache-2.0, for the registry several hosts pull from. It runs Lemonade's image and zot's, which Lemonnetes doesn't publish, under their own licenses. With tools on, it also runs agentgateway's image, under Apache-2.0, and the official Python image for the code runner's sandboxes, under Python's and Debian's licenses, and with the docs fetcher's hosts listed, Envoy's distroless image, under Apache-2.0; none of them is published by Lemonnetes. agent-sandbox, which a cluster admin installs from its own release, is under Apache-2.0.
+- **The gateway's image**, `ghcr.io/lemonade-sdk/l8s-gateway`, for amd64 and arm64: on an empty base, only the gateway's and the code runner's statically linked binaries and the notices, at `/licenses/NOTICES.html`.
+- **The docs fetcher's image**, `ghcr.io/lemonade-sdk/l8s-docs-fetch`, for amd64 and arm64: distroless Python's Debian 13 image, with Python 3.13 and the Debian packages it needs, each with its copyright file, glibc's LGPL among them; and the MCP project's fetch server, mcp-server-fetch, under MIT, with the 45 Python packages it needs, each with its license file beside its code. They're under MIT, MIT-0, BSD-3-Clause, Apache-2.0, PSF-2.0, CNRI-Python, and, for certifi, whose source the image carries, MPL-2.0; lxml carries libxml2 and libxslt, under MIT, and cryptography carries OpenSSL, under Apache-2.0. The image's SBOM lists each package.
 - **The `l8s` CLI**, for Linux, macOS, and Windows, each on amd64 and arm64.
 - **`NOTICES.html`**, the same notices the image carries: the license texts of all the third-party code below, and of zot's chart.
 - **`SHA256SUMS`**, each file's SHA-256.
 
 `docker build --target notices --output <directory> crates` writes the notices for any commit.
 
-## What the gateway and the CLI contain
+## What the gateway, the code runner, and the CLI contain
 
 Besides Lemonnetes's own code:
 
 - **Rust crates**, each under Apache-2.0, MIT, BSD-3-Clause, ISC, Zlib, or Unicode-3.0, and the root certificates' data under CDLA-Permissive-2.0. CI refuses any other license, with [cargo-deny](crates/deny.toml).
 - **Rust's standard library**, under Apache-2.0 or MIT, with the crates it's built from.
 - **Runtimes**, linked statically:
-  - in the gateway and the Linux CLI: musl and zig's own runtime code, under MIT, and LLVM's libunwind, under Apache-2.0 with LLVM's exception;
+  - in the gateway, the code runner, and the Linux CLI: musl and zig's own runtime code, under MIT, and LLVM's libunwind, under Apache-2.0 with LLVM's exception;
   - in the Windows CLI for amd64: the MinGW-w64 runtime, under the Zope Public License 2.1 and permissive licenses, winpthreads, under MIT and BSD-3-Clause, and GCC's runtime library, under the GPL version 3 with the GCC Runtime Library Exception;
   - in the Windows CLI for arm64: the MinGW-w64 runtime, zig's own runtime code, and LLVM's libunwind;
   - in the macOS CLI, none: it calls macOS's own libraries.

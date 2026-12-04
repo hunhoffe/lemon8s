@@ -97,6 +97,7 @@ fn world(client: Client) -> World {
             deployments,
             nodes,
             endpoint_slices,
+            tools: reflector::store().0,
         },
         Api::namespaced(client, "lemonade"),
         "lemonade",
@@ -154,6 +155,7 @@ fn world(client: Client) -> World {
     control.observe::<ModelDeployment>(&Ok(watcher::Event::InitDone));
     control.observe::<Node>(&Ok(watcher::Event::InitDone));
     control.observe::<EndpointSlice>(&Ok(watcher::Event::InitDone));
+    control.observe::<crate::crd::Tool>(&Ok(watcher::Event::InitDone));
     World {
         control,
         users: users_writer,

@@ -36,8 +36,8 @@ use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
-use hyper_util::server::graceful::GracefulShutdown;
-use tokio::net::TcpListener;
+use hyper_util::server::graceful::{GracefulShutdown, Watcher};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Runtime;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::Semaphore;
@@ -142,15 +142,19 @@ async fn run() -> Result<(), String> {
         kube_config,
         &namespace,
         Duration::from_secs(max_days.saturating_mul(86_400)),
+        std::env::var("L8S_TOOLS_CONFIGMAP").ok(),
     )
     .map_err(|e| e.to_string())?;
-    let gateway = Arc::new(Gateway::new(
-        control,
-        lemonade_key,
-        BODY_BUDGET,
-        Duration::from_secs(idle_seconds),
-        engine_parallel,
-    ));
+    let gateway = Arc::new(
+        Gateway::new(
+            control,
+            lemonade_key,
+            BODY_BUDGET,
+            Duration::from_secs(idle_seconds),
+            engine_parallel,
+        )
+        .with_tools(std::env::var("L8S_AGENTGATEWAY_URL").ok()),
+    );
     tokio::spawn(certificate.clone().watch());
     let listener = TcpListener::bind(LISTEN)
         .await
@@ -198,17 +202,7 @@ async fn run() -> Result<(), String> {
                 let watcher = graceful.watcher();
                 tokio::spawn(async move {
                     let _held = (permit, admitted);
-                    let Ok(Ok(tls)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await else {
-                        return;
-                    };
-                    let service = service_fn(move |request| gateway.clone().handle(request));
-                    let connection = http1::Builder::new()
-                        .timer(TokioTimer::new())
-                        .header_read_timeout(HEADER_TIMEOUT)
-                        .serve_connection(TokioIo::new(tls), service);
-                    if let Err(error) = watcher.watch(connection).await {
-                        tracing::debug!(%error, "a connection ended with an error");
-                    }
+                    serve_tls(stream, &acceptor, gateway, watcher).await;
                 });
             }
             ended = control_tasks.join_next() => {
@@ -225,6 +219,26 @@ async fn run() -> Result<(), String> {
         tracing::warn!("stopped with answers still streaming");
     }
     Ok(())
+}
+
+/// Serves one front-door connection over TLS until it ends, or until `watcher` says to stop.
+async fn serve_tls(
+    stream: TcpStream,
+    acceptor: &TlsAcceptor,
+    gateway: Arc<Gateway>,
+    watcher: Watcher,
+) {
+    let Ok(Ok(tls)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await else {
+        return;
+    };
+    let service = service_fn(move |request| gateway.clone().handle(request));
+    let connection = http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(HEADER_TIMEOUT)
+        .serve_connection(TokioIo::new(tls), service);
+    if let Err(error) = watcher.watch(connection).await {
+        tracing::debug!(%error, "a connection ended with an error");
+    }
 }
 
 /// Answers plain HTTP on `listener` with `respond`, with connections of its own: a TLS port whose

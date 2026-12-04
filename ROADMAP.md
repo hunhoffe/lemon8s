@@ -174,19 +174,20 @@ Lemonnetes aims to run on any host Lemonade serves from, with a GPU, an NPU, or 
 - **Evidence:** in its bring-your-own-key mode, PrimusClaw gives each sandbox the key the person brings, as its design intends, so a key made for it should reach one label only. It caches a valid key for 10 minutes, so after a revocation its own login passes for that long, though every model call fails at once (its source, read 2026-12-01).
 - **Brought in by:** the first agent host outside Lemonnetes that connects.
 
-### A code runner, through `/mcp`
+### The code runner's sandboxes in VMs
 
-- **What it is:** `/mcp` on the gateway passes tool calls to a code runner for the key's exact label, and each call runs in a cold-booted Firecracker VM with no network and no credentials, discarded after. `tools/list` shows only the label's tools; the gateway never retries a call, logs a keyed digest of its arguments, never their values, and cuts it on a revocation; a cancel kills the VM within 1 s.
-- **Why:** a chat client with no sandbox of its own can then run code without giving it the network or a key.
-- **Evidence:** none yet. Claude Code runs its tools in its own workspace, so the demo makes no `/mcp` call. Whether a bearer key on `/mcp` fits MCP's OAuth 2.1 authorization is open.
-- **Brought in by:** a chat client asking for code execution.
+- **What it is:** the code runner's sandboxes under a VM runtime class, through `tools.codeRunner.sandbox.runtimeClassName`, so a program from a tool call no longer shares the host's kernel; a call cut when its key is revoked, and its sandbox deleted within 1 s of a cancel; and an audit line with a keyed digest of a call's arguments, never their values.
+- **Why:** each call already runs in a new container with no network, deleted after it ([design.md](docs/design.md#a-sandbox-per-call-on-main)), but a kernel exploit from that container reaches the host, and a running call outlives a revocation or a cancel.
+- **Evidence:** the setting is in the chart; no VM runtime class is installed or measured on any distribution in CI.
+- **Brought in by:** [Agents in Firecracker microVMs](#agents-in-firecracker-microvms), or a team running code from untrusted sources.
 
 ### Tools beyond the code runner
 
-- **What it is:** web-fetch and data tools, each holding its own credential; a short-lived token from the gateway for each call, naming the person and the Session; pinned tool definitions, with a changed tool hidden until it's approved again, and idempotency keys with the first tool that has side effects; labels carried on tool results; and agentgateway or rmcp as the broker once a second tool server arrives.
-- **Why:** a tool with egress or a credential at a label other than the public one is a way out for that label's data.
-- **Evidence:** design analysis.
-- **Brought in by:** the code runner, plus a team asking for a tool with egress or a credential.
+- **What it is:** a tool server per label in use, with team documents search, each label's documents mounted read-only into its own instance; web search, through a self-hosted SearXNG or a search API, for public sessions only, with untrusted results; the gateway holding a call until the person approves it, through `l8s approvals` or MCP elicitation; agents' keys, which name the agent and the tools it may call; tools holding a credential of their own, with a short-lived token from the gateway for each call that names the person and the Session; pinned tool definitions, with a changed tool hidden until it's approved again, and idempotency keys with the first tool that has side effects; labels carried on tool results; and links kept in the docs fetcher's pages, through Readability.js under Node.js, which kept 35 of a kubernetes.io page's links where the image's Python extractor kept none ([findings](docs/findings.md#without-nodejs-the-docs-fetcher-kept-none-of-a-pages-links-on-kubernetesio-or-helmsh-with-nodejs-it-kept-them-for-165-mib-more-in-its-image)).
+- **Why:** the code runner keeps nothing between calls, and the docs fetcher reaches only listed sites for public sessions, but a tool with data, a credential, or side effects needs per-label instances and a person's approval.
+- **Evidence:** design analysis, agentgateway v1.8.1 and agent-sandbox v1.0.12, measured with the code runner, and Envoy 1.40.2, with the docs fetcher.
+- **Brought in by:** the code runner, plus a team asking for document search, web search, approvals, or a tool with a credential; for links, a model getting stuck navigating a listed site without them.
+- **Design:** [Shared tools](docs/proposals/tools.md), discussed in [issue 53](https://github.com/lemonade-sdk/lemonnetes/issues/53).
 
 ### Cloud models for public data
 

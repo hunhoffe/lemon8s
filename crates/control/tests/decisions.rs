@@ -1052,7 +1052,7 @@ async fn lists_that_keep_failing_keep_the_first_failures_clock() {
 async fn nothing_is_decided_before_every_cache_has_listed() {
     let unreachable = Config::new("http://127.0.0.1:1".parse().unwrap());
     let (control, _running) =
-        Control::start(unreachable, NAMESPACE, DEFAULT_MAX_SESSION_LIFETIME).unwrap();
+        Control::start(unreachable, NAMESPACE, DEFAULT_MAX_SESSION_LIFETIME, None).unwrap();
 
     assert_eq!(
         code(control.check_key(&key_hash("key-a"))),

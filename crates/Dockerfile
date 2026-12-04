@@ -1,4 +1,4 @@
-# The gateway's image: docker build -t l8s-gateway crates
+# The gateway's image, which also holds the code runner: docker build -t l8s-gateway crates
 # The CLI alone: docker build --target cli --output <directory> crates
 # The CLI for Windows: docker build --target cli-windows --output <directory> crates, or cli-windows-arm64 for Arm
 # The third-party notices alone: docker build --target notices --output <directory> crates
@@ -32,15 +32,15 @@ ENV PATH=/opt/zig:$PATH
 WORKDIR /src
 COPY . .
 
-# Linked statically with musl, so the image holds nothing else. cargo-auditable records the gateway's crates in
+# Linked statically with musl, so the image holds nothing else. cargo-auditable records each binary's crates in
 # it, for the image's SBOM and for scanners.
 FROM zigbuild AS build
 ARG TARGETARCH
 RUN case $TARGETARCH in amd64) target=x86_64-unknown-linux-musl ;; arm64) target=aarch64-unknown-linux-musl ;; esac; \
     rustup target add "$target"; \
-    cargo auditable zigbuild --release --locked --target "$target" -p gateway; \
-    cp "target/$target/release/l8s-gateway" /; \
-    touch -d @0 /l8s-gateway
+    cargo auditable zigbuild --release --locked --target "$target" -p gateway -p runner; \
+    cp "target/$target/release/l8s-gateway" "target/$target/release/l8s-code-runner" /; \
+    touch -d @0 /l8s-gateway /l8s-code-runner
 
 # Linked statically with musl, so it runs on any distribution.
 FROM zigbuild AS build-cli
@@ -87,8 +87,8 @@ ADD --checksum=sha256:eb4d9ff6ebd2518152a8308729431a04b3836e71d2bd5ead7aea69f91a
     https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/cargo-about-0.9.3-aarch64-unknown-linux-musl.tar.gz /about.tar.gz
 FROM about-$BUILDARCH AS about
 
-# The licenses of the crates in the gateway and the CLIs and of the runtimes linked into them, then Rust's own
-# notices for its standard library, which about.hbs takes as the partial rust-library.
+# The licenses of the crates in the gateway, the code runner, and the CLIs and of the runtimes linked into them,
+# then Rust's own notices for its standard library, which about.hbs takes as the partial rust-library.
 FROM rust AS build-notices
 COPY --from=about /about.tar.gz /tmp/
 RUN tar -xzf /tmp/about.tar.gz -C /usr/local/bin --strip-components=1 --wildcards '*/cargo-about'; \
@@ -108,6 +108,7 @@ COPY --from=build-notices /licenses/NOTICES.html /NOTICES.html
 # a layer cached from another commit's build must match one built at this commit's SOURCE_DATE_EPOCH.
 FROM scratch
 COPY --from=build /l8s-gateway /l8s-gateway
+COPY --from=build /l8s-code-runner /l8s-code-runner
 COPY --from=build-notices /licenses /licenses
 USER 10002:10002
 ENTRYPOINT ["/l8s-gateway"]

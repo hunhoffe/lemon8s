@@ -14,10 +14,14 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::call::{Candidate, Cut, ErrorCode, ErrorReply, ListedModel, ModelList, RequestOpened};
-use crate::crd::{Model, ModelDeployment, Session, User};
+use crate::crd::{Model, ModelDeployment, Session, Tool, User};
 use crate::sync::Mutex;
 use crate::watch::api_failure;
 use crate::wire::{KeyHash, Name};
+
+mod tools;
+
+pub use tools::{AGENTGATEWAY_PORT, TAGS_HEADER};
 
 /// How long a kind may fail before control stops deciding from its cache. An API server that
 /// stops answering fails each kind's round-trip within 15 s, so while it doesn't answer, a
@@ -26,8 +30,8 @@ pub const STALE_AFTER: Duration = Duration::from_secs(60);
 /// The longest a session lives unless the operator sets another maximum: 30 days.
 pub const DEFAULT_MAX_SESSION_LIFETIME: Duration = Duration::from_hours(30 * 24);
 /// The kinds `Control::start` watches, one per field of `Stores`.
-const WATCHED: usize = 6;
-/// The conditions control writes into a `ModelDeployment`'s status.
+const WATCHED: usize = 7;
+/// The conditions control writes into a `ModelDeployment`'s or a `Tool`'s status.
 pub(crate) const CONDITION_TYPES: [&str; 2] = ["Accepted", "Ready"];
 
 /// The caches control decides from: kube's reflector stores, one per kind.
@@ -39,6 +43,7 @@ pub struct Stores {
     pub deployments: Store<ModelDeployment>,
     pub nodes: Store<Node>,
     pub endpoint_slices: Store<EndpointSlice>,
+    pub tools: Store<Tool>,
 }
 
 /// The policy decision point, run inside the gateway's process. It decides on metadata only:
@@ -211,8 +216,9 @@ impl Control {
             }
             Ok(watcher::Event::Delete(_)) => true,
             Ok(watcher::Event::Apply(object)) => match kind.as_ref() {
-                // Readiness gates only new work, and only a deleted node cuts.
-                "Node" | "EndpointSlice" => false,
+                // Readiness gates only new work, and only a deleted node cuts. A tool call is
+                // decided once, as it arrives.
+                "Node" | "EndpointSlice" | "Tool" => false,
                 // A new session revokes nothing; one being deleted or losing its owner does.
                 "Session" => {
                     object.meta().deletion_timestamp.is_some()
@@ -989,6 +995,7 @@ struct Audit<'a> {
     model: Option<&'a str>,
     deployment: Option<&'a str>,
     node: Option<&'a str>,
+    tool: Option<&'a str>,
 }
 
 impl<'a> Audit<'a> {
@@ -1035,6 +1042,7 @@ impl<'a> Audit<'a> {
                 gen_ai.request.model = self.model,
                 l8s.deployment = self.deployment,
                 k8s.node.name = self.node,
+                gen_ai.tool.name = self.tool,
             }
         );
     }
@@ -1090,6 +1098,7 @@ mod tests {
                 deployments,
                 nodes,
                 endpoint_slices,
+                tools: reflector::store().0,
             },
             Api::namespaced(client, "lemonade"),
             "lemonade",
@@ -1151,6 +1160,7 @@ mod tests {
         control.observe::<ModelDeployment>(&Ok(watcher::Event::InitDone));
         control.observe::<Node>(&Ok(watcher::Event::InitDone));
         control.observe::<EndpointSlice>(&Ok(watcher::Event::InitDone));
+        control.observe::<crate::crd::Tool>(&Ok(watcher::Event::InitDone));
 
         let usable = control.open_request(&key, None).unwrap().request;
         control
@@ -1255,6 +1265,7 @@ mod tests {
                 deployments: reflector::store().0,
                 nodes: reflector::store().0,
                 endpoint_slices: reflector::store().0,
+                tools: reflector::store().0,
             },
             Api::namespaced(client, "lemonade"),
             "lemonade",

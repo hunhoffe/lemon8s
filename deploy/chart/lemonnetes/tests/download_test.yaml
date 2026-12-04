@@ -522,6 +522,13 @@ tests:
       - notExists:
           path: data["download.json"]
 
+  - it: puts a failed pin check's last lines in its container's terminated message
+    template: deployment.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].terminationMessagePolicy
+          value: FallbackToLogsOnError
+
   - it: drops the saved settings that reach the network before each Lemonade in its pod starts, and its beacon, so they stay offline
     template: deployment.yaml
     asserts:

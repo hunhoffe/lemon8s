@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use common::{DEPLOYMENT, MODEL, code, denial, deployment, key_hash, model, name, user};
-use control::crd::{self, Model, ModelDeployment, Session, User};
+use control::crd::{self, Model, ModelDeployment, Session, Tool, User};
 use control::{Control, DEFAULT_MAX_SESSION_LIFETIME, ErrorCode};
 use k8s_openapi::api::core::v1::{ConfigMap, Namespace, Node, Pod, Secret, Service};
 use k8s_openapi::api::discovery::v1::EndpointSlice;
@@ -196,7 +196,7 @@ impl Cluster {
     /// Control watching this namespace as `config` says, once its caches have synced.
     async fn control(&self, config: Config) -> (Control, JoinSet<()>) {
         let (control, running) =
-            Control::start(config, &self.namespace, DEFAULT_MAX_SESSION_LIFETIME).unwrap();
+            Control::start(config, &self.namespace, DEFAULT_MAX_SESSION_LIFETIME, None).unwrap();
         tokio::time::timeout(SYNC_TIMEOUT, control.synced())
             .await
             .expect("control's caches never synced");
@@ -332,6 +332,49 @@ impl Cluster {
             .await
             .unwrap_or_else(|_| panic!("{name}'s status never became {expected:?}"))
             .unwrap();
+    }
+
+    /// Waits until control's conditions in a `Tool`'s status are exactly `expected`, as (type,
+    /// status, reason).
+    async fn until_tool_conditions(&self, name: &str, expected: [(&str, &str, &str); 2]) {
+        let written = |tool: Option<&Tool>| {
+            tool.and_then(|t| t.status.as_ref()).is_some_and(|s| {
+                s.conditions
+                    .iter()
+                    .map(|c| (c.type_.as_str(), c.status.as_str(), c.reason.as_str()))
+                    .eq(expected)
+            })
+        };
+        tokio::time::timeout(SYNC_TIMEOUT, await_condition(self.api(), name, written))
+            .await
+            .unwrap_or_else(|_| panic!("{name}'s status never became {expected:?}"))
+            .unwrap();
+    }
+
+    /// Waits until agentgateway's configuration in `ConfigMap` `l8s-tools` has a route for each of
+    /// `routes`' target lists.
+    async fn until_tools_configured(&self, routes: Value) {
+        let configured = |config: Option<&ConfigMap>| {
+            config
+                .and_then(|c| c.data.as_ref())
+                .and_then(|d| d.get("config.yaml"))
+                .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                .is_some_and(|c| {
+                    c["binds"][0]["listeners"][0]["routes"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|r| &r["backends"][0]["mcp"]["targets"])
+                        .eq(routes.as_array().into_iter().flatten())
+                })
+        };
+        tokio::time::timeout(
+            SYNC_TIMEOUT,
+            await_condition(self.api(), "l8s-tools", configured),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("agentgateway's configuration never had {routes}"))
+        .unwrap();
     }
 
     /// Waits until `session` is deleted, by its UID; `what` says what didn't happen otherwise.
@@ -1207,6 +1250,168 @@ async fn control_runs_on_its_rbac_alone() {
         forbidden.iter().all(|(code, _)| *code == 403),
         "{forbidden:?}"
     );
+
+    for (api, name) in installed {
+        api.delete(&name, &DeleteParams::default()).await.unwrap();
+    }
+    cluster.delete_namespace().await;
+}
+
+#[tokio::test]
+#[ignore = "needs a Kubernetes API server (L8S_KUBECONFIG)"]
+async fn the_api_server_enforces_the_tool_rules() {
+    let cluster = Cluster::connect().await;
+    let raw: Api<DynamicObject> = Api::namespaced_with(
+        cluster.client.clone(),
+        &cluster.namespace,
+        &ApiResource::erase::<Tool>(&()),
+    );
+    let tool = |name: &str, spec: Value| {
+        serde_json::from_value::<DynamicObject>(json!({
+            "apiVersion": "l8s.io/v1alpha1",
+            "kind": "Tool",
+            "metadata": {"name": name},
+            "spec": spec,
+        }))
+        .unwrap()
+    };
+    let spec = json!({
+        "server": {"service": {"name": "runner"}, "port": 8080},
+        "capabilities": {"internet": false, "credential": false, "sideEffects": false},
+        "approvedFor": ["finance"],
+        "isolation": "perCall",
+    });
+    let mut unstated = spec.clone();
+    unstated["capabilities"] = json!({"internet": false});
+    let mut shared = spec.clone();
+    shared["isolation"] = json!("shared");
+    let mut odd_name = spec.clone();
+    odd_name["descriptions"] = json!({"run code": "Runs code."});
+    let mut long = spec.clone();
+    long["descriptions"] = json!({"run": "x".repeat(4097)});
+    let mut many = spec.clone();
+    many["descriptions"] = json!({"run": "x".repeat(4096), "list": "x".repeat(4096), "stop": "x"});
+    for (name, spec, refused) in [
+        ("code_runner", spec.clone(), "DNS label"),
+        ("runner", unstated, "credential"),
+        ("runner", shared, "isolation"),
+        ("runner", odd_name, "a tool's name is letters"),
+        ("runner", long, "4096"),
+        ("runner", many, "8,192 characters together"),
+    ] {
+        let (code, message) = refusal(raw.create(&PostParams::default(), &tool(name, spec)).await);
+        assert_eq!(code, 422, "{message}");
+        assert!(message.contains(refused), "{refused}: {message}");
+    }
+
+    let created = raw
+        .create(&PostParams::default(), &tool("runner", spec))
+        .await
+        .unwrap();
+    assert_eq!(created.data["spec"]["server"]["path"], "/mcp");
+    assert_eq!(created.data["spec"]["approval"], "never");
+    let tools = cluster.api::<Tool>();
+    for change in [
+        json!({"spec": {"approvedFor": ["finance", "legal"]}}),
+        json!({"spec": {"capabilities": {"internet": true}}}),
+        json!({"spec": {"server": {"port": 9090}}}),
+        json!({"spec": {"isolation": "perLabel"}}),
+    ] {
+        let (code, message) = refusal(
+            tools
+                .patch("runner", &PatchParams::default(), &Patch::Merge(&change))
+                .await,
+        );
+        assert_eq!(code, 422, "{change}");
+        assert!(
+            message.contains("only approval changes"),
+            "{change}: {message}"
+        );
+    }
+    for change in [
+        json!({"spec": {"approval": "always"}}),
+        json!({"spec": {"descriptions": {"run": "Runs Python."}}}),
+    ] {
+        tools
+            .patch("runner", &PatchParams::default(), &Patch::Merge(&change))
+            .await
+            .unwrap();
+    }
+
+    cluster.delete_namespace().await;
+}
+
+#[tokio::test]
+#[ignore = "needs a Kubernetes API server (L8S_KUBECONFIG)"]
+async fn control_judges_tools_and_configures_agentgateway_on_its_rbac() {
+    let cluster = Cluster::connect().await;
+    let installed = cluster.apply(RBAC).await;
+    let account = format!(
+        "system:serviceaccount:{}:{CONTROL_ACCOUNT}",
+        cluster.namespace
+    );
+    cluster
+        .api::<ConfigMap>()
+        .create(
+            &PostParams::default(),
+            &serde_json::from_value(json!({"metadata": {"name": "l8s-tools"}})).unwrap(),
+        )
+        .await
+        .unwrap();
+    let tool = |name: &str, isolation: &str| -> Tool {
+        serde_json::from_value(json!({
+            "metadata": {"name": name},
+            "spec": {
+                "server": {"service": {"name": name}, "port": 8080},
+                "capabilities": {"internet": false, "credential": false, "sideEffects": false},
+                "approvedFor": ["finance"],
+                "isolation": isolation,
+            },
+        }))
+        .unwrap()
+    };
+    cluster.create(&tool("runner", "perCall")).await;
+    cluster.create(&tool("docs", "perLabel")).await;
+    let (control, _running) = Control::start(
+        impersonating(cluster.config.clone(), &account, &[]),
+        &cluster.namespace,
+        DEFAULT_MAX_SESSION_LIFETIME,
+        Some("l8s-tools".to_owned()),
+    )
+    .unwrap();
+    tokio::time::timeout(SYNC_TIMEOUT, control.synced())
+        .await
+        .expect("control's caches never synced");
+
+    cluster
+        .until_tool_conditions(
+            "runner",
+            [
+                ("Accepted", "True", "Applied"),
+                ("Ready", "False", "NoEndpointSlices"),
+            ],
+        )
+        .await;
+    cluster
+        .until_tool_conditions(
+            "docs",
+            [
+                ("Accepted", "False", "PerLabelNotBuilt"),
+                ("Ready", "False", "NotAdmitted"),
+            ],
+        )
+        .await;
+    let host = format!("http://runner.{}.svc:8080/mcp", cluster.namespace);
+    cluster
+        .until_tools_configured(json!([[{"name": "runner", "mcp": {"host": host}}]]))
+        .await;
+
+    cluster
+        .api::<Tool>()
+        .delete("runner", &DeleteParams::default())
+        .await
+        .unwrap();
+    cluster.until_tools_configured(json!([])).await;
 
     for (api, name) in installed {
         api.delete(&name, &DeleteParams::default()).await.unwrap();

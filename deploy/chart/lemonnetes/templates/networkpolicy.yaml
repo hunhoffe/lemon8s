@@ -51,7 +51,7 @@ spec:
       ports:
         - port: metrics
     {{- end }}
-  # Cluster DNS, Lemonade, and the API server, which control watches: nothing else.
+  # Cluster DNS, Lemonade, agentgateway with tools, and the API server, which control watches: nothing else.
   egress:
     {{- include "l8s.clusterDNS" . | nindent 4 }}
     - to:
@@ -60,5 +60,13 @@ spec:
               {{- include "l8s.selectorLabels" . | nindent 14 }}
       ports:
         - port: http
+    {{- if .Values.tools.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "l8s.agentgatewaySelectorLabels" . | nindent 14 }}
+      ports:
+        - port: {{ include "l8s.agentgatewayPort" . }}
+    {{- end }}
     {{- include "l8s.apiServerEgress" . | nindent 4 }}
 {{- end }}

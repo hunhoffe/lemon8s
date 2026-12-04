@@ -1,0 +1,649 @@
+"""Tools through the gateway's /mcp: the code runner, for keys of the tags it's approved for, and the
+docs fetcher, for public keys, which reaches only the hosts it lists."""
+
+import concurrent.futures
+import http.client
+import json
+import secrets
+import subprocess
+import time
+import urllib.parse
+
+import pytest
+from conftest import Lemonade, kubectl
+from test_gateway import gateway_metrics, masked
+
+# The code runner's tool, as agentgateway names it: the Tool's name, then the server's own.
+RUN = "code-runner_run"
+FETCH = "docs-fetch_fetch"
+PROXY = "http://lemonade-docs-fetch-proxy.lemonade.svc:3128"
+CURL = "docker.io/curlimages/curl:8.17.0@sha256:935d9100e9ba842cdb060de42472c7ca90cfe9a7c96e4dacb55e79e560b3ff40"
+
+SANDBOXES = "lemonade-sandboxes"
+
+
+class Mcp:
+    """One MCP session through the gateway, in JSON-RPC over MCP's streamable HTTP."""
+
+    def __init__(
+        self, gateway: Lemonade, key: str, headers: dict[str, str] | None = None
+    ) -> None:
+        self.gateway = gateway
+        self.key = key
+        self.headers = headers or {}
+        self.session: str | None = None
+        self.next_id = 1
+
+    def post(
+        self, message: dict | list, timeout: float = 180
+    ) -> tuple[int, dict, list[dict]]:
+        """Sends one message, or a batch, and reads every JSON-RPC message of the answer.
+
+        Args:
+            message: The JSON-RPC message.
+            timeout: Seconds to wait for the answer.
+
+        Returns:
+            The HTTP status, the response headers, and the messages, from JSON or from each
+            event of a stream.
+        """
+        request = self.gateway.request("/mcp", message, key=self.key)
+        request.add_header("Accept", "application/json, text/event-stream")
+        if self.session:
+            request.add_header("Mcp-Session-Id", self.session)
+        for name, value in self.headers.items():
+            request.add_header(name, value)
+        status, headers, body = self.gateway.send(request, timeout=timeout)
+        self.session = headers.get("Mcp-Session-Id", self.session)
+        text = body.decode()
+        if headers.get("Content-Type", "").startswith("text/event-stream"):
+            messages = [
+                json.loads(line[5:])
+                for line in text.splitlines()
+                if line.startswith("data:") and line[5:].strip()
+            ]
+        else:
+            messages = [json.loads(text)] if text.strip() else []
+        return status, dict(headers), messages
+
+    def call(self, method: str, params: dict | None = None) -> dict:
+        """Sends one request and returns its response.
+
+        Args:
+            method: The JSON-RPC method.
+            params: Its parameters.
+
+        Returns:
+            The response with the request's id.
+        """
+        id_ = self.next_id
+        self.next_id += 1
+        status, _, messages = self.post(
+            {"jsonrpc": "2.0", "id": id_, "method": method, "params": params or {}}
+        )
+        answers = [m for m in messages if m.get("id") == id_]
+        assert answers, f"{method}: HTTP {status}, {messages}"
+        return answers[0]
+
+    def start(self) -> "Mcp":
+        """Initializes the session, as a client does before anything else.
+
+        Returns:
+            This session.
+        """
+        initialized = self.call(
+            "initialize",
+            {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": {"name": "l8s-e2e", "version": "0"},
+            },
+        )
+        assert "result" in initialized, initialized
+        status, _, _ = self.post(
+            {"jsonrpc": "2.0", "method": "notifications/initialized"}
+        )
+        assert status == 202, status
+        return self
+
+    def tools(self) -> list[str]:
+        listed = self.call("tools/list")
+        assert "result" in listed, listed
+        return sorted(t["name"] for t in listed["result"]["tools"])
+
+    def run(self, language: str, code: str) -> dict:
+        """Runs a program with the code runner.
+
+        Args:
+            language: python or shell.
+            code: The program.
+
+        Returns:
+            The JSON-RPC response.
+        """
+        return self.call(
+            "tools/call",
+            {"name": RUN, "arguments": {"language": language, "code": code}},
+        )
+
+
+def ran(response: dict) -> dict:
+    """What a program the code runner ran did."""
+    assert "result" in response, response
+    return response["result"]["structuredContent"]
+
+
+def test_a_key_runs_python_and_shell_through_mcp_with_its_label(gateway, keys):
+    mcp = Mcp(gateway, keys["finance"]).start()
+    assert RUN in mcp.tools()
+
+    python = ran(mcp.run("python", "print(6 * 7)"))
+    assert (python["exitCode"], python["stdout"]) == (0, "42\n"), python
+    shell = ran(mcp.run("shell", "echo out; echo err >&2; exit 3"))
+    assert (shell["exitCode"], shell["stdout"], shell["stderr"]) == (
+        3,
+        "out\n",
+        "err\n",
+    ), shell
+    _, headers, _ = mcp.post({"jsonrpc": "2.0", "id": 99, "method": "ping"})
+    assert json.loads(headers["l8s-label"])["confidentiality"] == ["finance"]
+
+
+@pytest.mark.parametrize("which", ["legal", "finance_legal"])
+def test_a_key_with_a_tag_the_tool_isnt_approved_for_neither_lists_nor_calls_it(
+    gateway, keys, which
+):
+    mcp = Mcp(gateway, keys[which]).start()
+    assert RUN not in mcp.tools()
+
+    refused = mcp.run("python", "print(1)")
+    assert refused["error"]["message"].startswith("tool_serves_other_label"), refused
+
+
+def test_the_tools_logs_and_the_gateways_metrics_hold_no_code_output_or_key(
+    gateway, keys
+):
+    nonce = secrets.token_hex(16)
+    code = f"print('{nonce}')"
+    result = ran(Mcp(gateway, keys["finance"]).start().run("python", code))
+    assert result["stdout"] == f"{nonce}\n", result
+    refused = Mcp(gateway, keys["legal"]).start().run("python", code)
+    assert refused["error"]["message"].startswith("tool_serves_other_label"), refused
+
+    hidden = {"nonce": nonce} | {f"KEY_{n.upper()}": key for n, key in keys.items()}
+    for deployment in ["gateway", "agentgateway", "code-runner"]:
+        logs = kubectl("logs", f"deploy/lemonade-{deployment}", "--all-containers")
+        leaked = masked(logs, hidden)
+        assert not leaked, (deployment, leaked)
+    leaked = masked(gateway_metrics(), hidden)
+    assert not leaked, leaked
+
+
+def test_a_label_header_the_client_sends_changes_nothing(gateway, keys):
+    forged = {
+        "l8s-tags": "",
+        "l8s-label": '{"version":1,"confidentiality":[],"integrity":"untrusted"}',
+    }
+    mcp = Mcp(gateway, keys["legal"], forged).start()
+    assert RUN not in mcp.tools()
+
+    refused = mcp.run("python", "print(1)")
+    assert refused["error"]["message"].startswith("tool_serves_other_label"), refused
+
+
+def test_a_sandbox_reaches_nothing_on_the_network(gateway, keys):
+    def address(namespace: str, selector: str) -> str:
+        return kubectl(
+            "-n",
+            namespace,
+            "get",
+            "svc",
+            *selector.split(),
+            "-o",
+            "jsonpath={.items[0].spec.clusterIP}",
+        )
+
+    targets = [
+        ("1.1.1.1", 443),
+        (address("default", "--field-selector metadata.name=kubernetes"), 443),
+        (address("kube-system", "-l k8s-app=kube-dns"), 53),
+        (address("lemonade", "--field-selector metadata.name=lemonade"), 13308),
+    ]
+    code = f"""
+import socket
+for host, port in {targets!r}:
+    try:
+        socket.create_connection((host, port), timeout=1).close()
+        print("reached", host, flush=True)
+    except OSError:
+        print("blocked", host, flush=True)
+"""
+    result = ran(Mcp(gateway, keys["finance"]).start().run("python", code))
+    lines = result["stdout"].splitlines()
+    assert lines == [f"blocked {host}" for host, _ in targets], result
+
+
+def test_each_call_runs_in_a_new_sandbox_deleted_after_it(gateway, keys):
+    mcp = Mcp(gateway, keys["finance"]).start()
+    first = ran(mcp.run("shell", "hostname; echo left > /tmp/marker"))
+    second = ran(mcp.run("shell", "hostname; cat /tmp/marker || echo none"))
+    used = {first["stdout"].split()[0], second["stdout"].split()[0]}
+
+    assert len(used) == 2, (first, second)
+    assert second["stdout"].split()[1] == "none", second
+    # Deleted after its call: only the warm pool's waiting sandboxes remain, none of them used.
+    deadline = time.monotonic() + 60
+    while True:
+        claims = kubectl("-n", SANDBOXES, "get", "sandboxclaims", "-o", "name").strip()
+        pods = set(
+            kubectl(
+                "-n",
+                SANDBOXES,
+                "get",
+                "pods",
+                "-o",
+                "jsonpath={.items[*].metadata.name}",
+            ).split()
+        )
+        if not claims and not pods & used:
+            break
+        assert time.monotonic() < deadline, (
+            f"a sandbox outlived its call: {claims} {pods}"
+        )
+        time.sleep(2)
+
+
+def claimed_sandboxes() -> dict[str, str]:
+    """Each sandbox pod a call has claimed, by name, to its caller's kind: the waiting ones carry
+    no kind."""
+    pods = json.loads(kubectl("-n", SANDBOXES, "get", "pods", "-o", "json"))["items"]
+    return {
+        pod["metadata"]["name"]: pod["metadata"]["labels"]["l8s.io/caller-kind"]
+        for pod in pods
+        if "l8s.io/caller-kind" in pod["metadata"].get("labels", {})
+    }
+
+
+def run_seconds() -> int:
+    """How long the code runner lets one program run."""
+    return int(
+        kubectl(
+            "get",
+            "deploy/lemonade-code-runner",
+            "-o",
+            'jsonpath={.spec.template.spec.containers[0].env[?(@.name=="L8S_RUN_SECONDS")].value}',
+        )
+    )
+
+
+def new_claims(earlier: set[str], count: int) -> dict[str, str]:
+    """Waits up to 60 s for `count` sandboxes claimed since `earlier`, each claimed only once the
+    gateway has admitted its call.
+
+    Args:
+        earlier: The claimed sandboxes before the calls.
+        count: How many new ones to wait for.
+
+    Returns:
+        The new ones, by name, to their caller's kind.
+    """
+    deadline = time.monotonic() + 60
+    while True:
+        ours = {
+            name: kind
+            for name, kind in claimed_sandboxes().items()
+            if name not in earlier
+        }
+        if len(ours) >= count:
+            return ours
+        assert time.monotonic() < deadline, f"{len(ours)} of {count} sandboxes came up"
+        time.sleep(0.5)
+
+
+def test_a_sandbox_carries_the_callers_kind_from_the_gateway_never_the_client(
+    gateway, keys
+):
+    # Sandboxes of earlier calls may still be going away.
+    earlier = set(claimed_sandboxes())
+    mcp = Mcp(gateway, keys["finance"], {"l8s-caller-kind": "person"}).start()
+    with concurrent.futures.ThreadPoolExecutor(1) as pool:
+        running = pool.submit(mcp.run, "shell", "sleep 8")
+        ours = new_claims(earlier, 1)
+        assert ran(running.result())["exitCode"] == 0
+    assert list(ours.values()) == ["unknown"], ours
+
+
+def test_a_call_whose_client_leaves_has_its_sandbox_deleted_at_once(gateway, keys):
+    runs_for = run_seconds()
+    mcp = Mcp(gateway, keys["finance"]).start()
+    earlier = set(claimed_sandboxes())
+    request = gateway.request(
+        "/mcp",
+        {
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": RUN,
+                "arguments": {"language": "shell", "code": f"sleep {runs_for + 20}"},
+            },
+        },
+        key=keys["finance"],
+    )
+    request.add_header("Accept", "application/json, text/event-stream")
+    request.add_header("Mcp-Session-Id", mcp.session)
+    url = urllib.parse.urlsplit(request.full_url)
+    connection = http.client.HTTPSConnection(
+        url.hostname, url.port, context=gateway.context
+    )
+    connection.request("POST", url.path, request.data, dict(request.header_items()))
+    new_claims(earlier, 1)
+    # The program has started; the client leaves while it runs.
+    started = time.monotonic()
+    connection.close()
+    # Sooner than the program could run out of time, so only the client's leaving explains it.
+    deadline = started + runs_for - 1
+    while kubectl("-n", SANDBOXES, "get", "sandboxclaims", "-o", "name").strip():
+        assert time.monotonic() < deadline, "a left call's sandbox ran on"
+        time.sleep(0.5)
+
+
+def test_a_key_runs_at_most_two_tool_calls_at_once(gateway, keys):
+    # The gateway admits a call before the code runner claims its sandbox, so two claimed
+    # sandboxes mean two admitted calls, which run until their programs end.
+    third = Mcp(gateway, keys["finance"]).start()
+    earlier = set(claimed_sandboxes())
+    call = {
+        "name": RUN,
+        "arguments": {"language": "shell", "code": f"sleep {run_seconds() - 2}"},
+    }
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        running = [
+            pool.submit(
+                lambda: Mcp(gateway, keys["finance"]).start().call("tools/call", call)
+            )
+            for _ in range(2)
+        ]
+        new_claims(earlier, 2)
+        status, _, messages = third.post(
+            {"jsonrpc": "2.0", "id": 99, "method": "tools/call", "params": call}
+        )
+        assert status == 200, messages
+        assert messages[0]["result"]["isError"], messages
+        assert messages[0]["result"]["structuredContent"]["error"].startswith(
+            "this key already runs 2 tool calls"
+        ), messages
+        for done in running:
+            assert ran(done.result())["exitCode"] == 0
+
+
+@pytest.mark.parametrize(
+    ("language", "first_line", "exit_code"),
+    [("shell", "exit 4", 4), ("python", ")", 1)],
+)
+def test_a_program_that_exits_before_reading_all_its_code_reports_its_exit(
+    gateway, keys, language, first_line, exit_code
+):
+    code = first_line + "\n" + "#" * 250_000 + "\n"
+    result = ran(Mcp(gateway, keys["finance"]).start().run(language, code))
+
+    assert (result["exitCode"], result["timedOut"]) == (exit_code, False), result
+
+
+@pytest.mark.parametrize(
+    ("language", "code"),
+    [
+        ("shell", "echo started; sleep {seconds}"),
+        # Python buffers what it prints to a pipe unless told not to.
+        ("python", "import time\nprint('started')\ntime.sleep({seconds})"),
+    ],
+)
+def test_a_program_out_of_time_returns_what_it_wrote_until_then(
+    gateway, keys, language, code
+):
+    runs_for = run_seconds()
+    response = (
+        Mcp(gateway, keys["finance"])
+        .start()
+        .run(language, code.format(seconds=runs_for + 20))
+    )
+
+    result = response["result"]
+    assert result["isError"], result
+    assert result["structuredContent"]["timedOut"], result
+    assert result["structuredContent"]["stdout"] == "started\n", result
+
+
+def test_a_sandbox_cant_write_past_its_64_mib_tmp(gateway, keys):
+    result = ran(
+        Mcp(gateway, keys["finance"])
+        .start()
+        .run("shell", "dd if=/dev/zero of=/tmp/fill bs=1M count=100")
+    )
+
+    assert result["exitCode"] != 0, result
+    assert "No space left on device" in result["stderr"], result
+
+
+def test_output_is_cut_to_its_first_64_kib_and_counted(gateway, keys):
+    result = ran(
+        Mcp(gateway, keys["finance"]).start().run("python", "print('x' * 100000)")
+    )
+
+    assert len(result["stdout"]) == 64 << 10, len(result["stdout"])
+    assert result["stdoutBytes"] == 100001, result["stdoutBytes"]
+
+
+def test_get_says_which_methods_mcp_takes(gateway, keys):
+    mcp = Mcp(gateway, keys["finance"]).start()
+    request = gateway.request("/mcp", key=keys["finance"])
+    request.add_header("Accept", "text/event-stream")
+    request.add_header("Mcp-Session-Id", mcp.session)
+    status, headers, _ = gateway.send(request)
+
+    assert (status, headers["Allow"]) == (405, "POST, DELETE")
+
+
+def test_a_batch_or_a_method_tools_dont_need_is_refused_and_unserved_lists_are_empty(
+    gateway, keys
+):
+    mcp = Mcp(gateway, keys["finance"]).start()
+    status, _, messages = mcp.post([{"jsonrpc": "2.0", "id": 1, "method": "ping"}])
+    assert status == 400 and messages[0]["error"]["message"].startswith(
+        "batch_not_served"
+    ), messages
+    refused = mcp.call("completion/complete")
+    assert refused["error"]["message"].startswith("method_not_served"), refused
+    for method, listed in [
+        ("prompts/list", "prompts"),
+        ("resources/list", "resources"),
+        ("resources/templates/list", "resourceTemplates"),
+    ]:
+        assert mcp.call(method)["result"] == {listed: []}, method
+
+
+def listed(gateway: Lemonade, key: str) -> list[str]:
+    """The tools a new session lists, none if there's no tool to start a session with."""
+    mcp = Mcp(gateway, key)
+    initialized = mcp.call(
+        "initialize",
+        {
+            "protocolVersion": "2025-11-25",
+            "capabilities": {},
+            "clientInfo": {"name": "l8s-e2e", "version": "0"},
+        },
+    )
+    if initialized.get("error", {}).get("message", "").startswith("no_tools"):
+        return []
+    return mcp.tools()
+
+
+def test_a_deleted_tool_is_refused_at_once_and_leaves_the_list_once_agentgateway_reloads(
+    gateway, keys
+):
+    mcp = Mcp(gateway, keys["finance"]).start()
+    saved = json.loads(kubectl("get", "tool", "code-runner", "-o", "json"))
+    kubectl("delete", "tool", "code-runner")
+    try:
+        refused = mcp.run("python", "print(1)")
+        assert refused["error"]["message"].startswith("unknown_tool"), refused
+        # kubelet updates a mounted ConfigMap within about a minute, then agentgateway reloads.
+        deadline = time.monotonic() + 180
+        while RUN in listed(gateway, keys["finance"]):
+            assert time.monotonic() < deadline, "agentgateway never dropped the tool"
+            time.sleep(5)
+    finally:
+        for field in [
+            "resourceVersion",
+            "uid",
+            "creationTimestamp",
+            "generation",
+            "managedFields",
+        ]:
+            saved["metadata"].pop(field, None)
+        saved.pop("status", None)
+        subprocess.run(
+            ["kubectl", "-n", "lemonade", "apply", "-f", "-"],
+            input=json.dumps(saved),
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    deadline = time.monotonic() + 180
+    while RUN not in listed(gateway, keys["finance"]):
+        assert time.monotonic() < deadline, "agentgateway never brought the tool back"
+        time.sleep(5)
+
+
+def fetch(mcp: Mcp, url: str) -> tuple[dict, dict]:
+    """Fetches a page with the docs fetcher.
+
+    Args:
+        mcp: A started session.
+        url: The page.
+
+    Returns:
+        The JSON-RPC response, and the answer's headers.
+    """
+    id_ = mcp.next_id
+    mcp.next_id += 1
+    status, headers, messages = mcp.post(
+        {
+            "jsonrpc": "2.0",
+            "id": id_,
+            "method": "tools/call",
+            "params": {"name": FETCH, "arguments": {"url": url, "max_length": 2000}},
+        }
+    )
+    answers = [m for m in messages if m.get("id") == id_]
+    assert answers, f"HTTP {status}, {messages}"
+    return answers[0], headers
+
+
+def test_a_public_key_fetches_a_listed_page_as_untrusted_text(gateway, keys):
+    mcp = Mcp(gateway, keys["public"]).start()
+    listed = mcp.call("tools/list")["result"]["tools"]
+    [described] = [t["description"] for t in listed if t["name"] == FETCH]
+    assert described.startswith(
+        "Fetches a web page over HTTPS from these sites only: "
+        "kubernetes.default.svc.cluster.local and kubernetes.io. "
+    ), described
+
+    page, headers = fetch(
+        mcp, "https://kubernetes.io/docs/concepts/services-networking/network-policies/"
+    )
+    assert "result" in page and not page["result"].get("isError"), page
+    assert "NetworkPolicy" in page["result"]["content"][0]["text"], page
+    assert json.loads(headers["l8s-label"]) == {
+        "version": 1,
+        "confidentiality": [],
+        "integrity": "untrusted",
+    }
+
+
+def test_the_docs_fetcher_refuses_a_host_it_doesnt_list(gateway, keys):
+    page, _ = fetch(Mcp(gateway, keys["public"]).start(), "https://example.com/")
+    assert page["result"]["isError"], page
+    assert "not one of the hosts" in page["result"]["content"][0]["text"], page
+
+
+@pytest.mark.parametrize("which", ["finance", "finance_legal"])
+def test_a_key_with_tags_neither_lists_nor_calls_the_docs_fetcher(gateway, keys, which):
+    mcp = Mcp(gateway, keys[which]).start()
+    assert FETCH not in mcp.tools()
+
+    refused, _ = fetch(mcp, "https://kubernetes.io/")
+    assert refused["error"]["message"].startswith("internet_tool_public_only"), refused
+
+
+@pytest.mark.usefixtures("gateway")
+def test_a_pod_with_the_docs_fetchers_labels_reaches_only_listed_hosts_through_the_proxy():
+    pod = {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+            "name": "as-docs-fetch",
+            "labels": {
+                "app.kubernetes.io/name": "l8s",
+                "app.kubernetes.io/instance": "lemonade",
+                "app.kubernetes.io/component": "docs-fetch",
+            },
+        },
+        "spec": {
+            "automountServiceAccountToken": False,
+            "securityContext": {
+                "runAsNonRoot": True,
+                "runAsUser": 65532,
+                "seccompProfile": {"type": "RuntimeDefault"},
+            },
+            "containers": [
+                {
+                    "name": "curl",
+                    "image": CURL,
+                    "command": ["sleep", "600"],
+                    "securityContext": {
+                        "allowPrivilegeEscalation": False,
+                        "capabilities": {"drop": ["ALL"]},
+                    },
+                }
+            ],
+        },
+    }
+    subprocess.run(
+        ["kubectl", "-n", "lemonade", "apply", "-f", "-"],
+        input=json.dumps(pod),
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    try:
+        kubectl("wait", "pod/as-docs-fetch", "--for=condition=Ready", "--timeout=3m")
+
+        def curl(*args: str) -> str:
+            """The CONNECT status and the HTTP status curl got, such as 403 000."""
+            return subprocess.run(
+                ["kubectl", "-n", "lemonade", "exec", "as-docs-fetch", "--"]
+                + ["curl", "-s", "-m", "10", "-o", "/dev/null"]
+                + ["-w", "%{http_connect} %{http_code}", *args],
+                check=False,
+                capture_output=True,
+                text=True,
+            ).stdout
+
+        # A new pod's first connections can wait for the network plugin, so the one allowed path is retried.
+        deadline = time.monotonic() + 60
+        while (listed := curl("-x", PROXY, "https://kubernetes.io/")) != "200 200":
+            assert time.monotonic() < deadline, listed
+            time.sleep(3)
+        assert curl("-x", PROXY, "https://example.com/") == "403 000"
+        assert curl("-x", PROXY, "https://kubernetes.io:8443/") == "403 000"
+        assert curl("-x", PROXY, "http://kubernetes.io/") == "000 403"
+        # Listed, but it resolves to the API server: the proxy's NetworkPolicy refuses the connection.
+        assert (
+            curl("-x", PROXY, "https://kubernetes.default.svc.cluster.local/")
+            == "503 000"
+        )
+        assert curl("https://kubernetes.io/") == "000 000"
+        assert curl("https://example.com/") == "000 000"
+    finally:
+        kubectl("delete", "pod", "as-docs-fetch", "--wait=false")

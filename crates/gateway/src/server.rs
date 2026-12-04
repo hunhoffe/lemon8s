@@ -11,7 +11,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use control::{Candidate, Control, KeyHash, Name};
 use http::header::{
-    ACCEPT, AUTHORIZATION, CACHE_CONTROL, CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, RETRY_AFTER,
+    ACCEPT, ALLOW, AUTHORIZATION, CACHE_CONTROL, CONNECTION, CONTENT_LENGTH, CONTENT_TYPE,
+    RETRY_AFTER,
 };
 use http::{HeaderValue, Method, Request, Response, StatusCode};
 use http_body::Frame;
@@ -30,8 +31,10 @@ use tokio::time::{Instant, Sleep};
 
 use crate::fields::{self, Route, Usage};
 use crate::label;
-use crate::metrics::{self, EngineLoad, MODELS, Metrics, Scrape};
+use crate::metrics::{self, EngineLoad, MODELS, Metrics, Scrape, TOOLS};
 use crate::refusal::Refusal;
+
+mod mcp;
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 pub type Body = BoxBody<Bytes, BoxError>;
@@ -59,19 +62,89 @@ const STICKY_SESSIONS: usize = 1024;
 /// How long Lemonade gets to serve its metrics, within Prometheus's 10 s scrape timeout.
 const LEMONADE_METRICS_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The paths the gateway serves: each route's, which takes POST, and the model list's, which takes
-/// GET.
-const PATHS: [(&str, Option<Route>); 9] = [
-    ("/v1/chat/completions", Some(Route::ChatCompletions)),
-    ("/v1/responses", Some(Route::Responses)),
-    ("/v1/messages", Some(Route::Messages)),
-    ("/v1/embeddings", Some(Route::Embeddings)),
-    ("/v1/rerank", Some(Route::Rerank)),
-    ("/v1/audio/transcriptions", Some(Route::Transcriptions)),
-    ("/v1/audio/speech", Some(Route::Speech)),
-    ("/v1/images/generations", Some(Route::ImageGenerations)),
-    ("/v1/models", None),
+/// What a path serves: an engine's route, which takes POST; the model list, which takes GET; or
+/// the tools, which take POST and DELETE.
+#[derive(Clone, Copy)]
+enum Served {
+    Engine(Route),
+    Models,
+    Tools,
+}
+
+/// The paths the gateway serves.
+const PATHS: [(&str, Served); 10] = [
+    (
+        "/v1/chat/completions",
+        Served::Engine(Route::ChatCompletions),
+    ),
+    ("/v1/responses", Served::Engine(Route::Responses)),
+    ("/v1/messages", Served::Engine(Route::Messages)),
+    ("/v1/embeddings", Served::Engine(Route::Embeddings)),
+    ("/v1/rerank", Served::Engine(Route::Rerank)),
+    (
+        "/v1/audio/transcriptions",
+        Served::Engine(Route::Transcriptions),
+    ),
+    ("/v1/audio/speech", Served::Engine(Route::Speech)),
+    (
+        "/v1/images/generations",
+        Served::Engine(Route::ImageGenerations),
+    ),
+    ("/mcp", Served::Tools),
+    ("/v1/models", Served::Models),
 ];
+
+/// What `path` serves to `method`, or the refusal that says which methods or paths it takes.
+fn served(method: &Method, path: &str, anthropic: bool) -> Result<Served, Box<Response<Body>>> {
+    match PATHS.iter().find(|(served, _)| *served == path) {
+        Some((_, served @ Served::Models)) if method == Method::GET => Ok(*served),
+        Some((_, served @ Served::Engine(_))) if method == Method::POST => Ok(*served),
+        Some((_, served @ Served::Tools)) if [Method::POST, Method::DELETE].contains(method) => {
+            Ok(*served)
+        }
+        Some((_, served)) => {
+            let mut refusal = refused(
+                &Refusal::new(
+                    StatusCode::METHOD_NOT_ALLOWED,
+                    "method_not_allowed",
+                    "this route doesn't take that method",
+                ),
+                anthropic,
+            );
+            let allowed = match served {
+                Served::Models => "GET",
+                Served::Engine(_) => "POST",
+                // GET would open MCP's stream for a server's own messages, which no tool sends yet.
+                Served::Tools => "POST, DELETE",
+            };
+            refusal
+                .headers_mut()
+                .insert(ALLOW, HeaderValue::from_static(allowed));
+            Err(Box::new(refusal))
+        }
+        None => {
+            let listed: Vec<String> = PATHS
+                .iter()
+                .enumerate()
+                .map(|(i, (served, _))| {
+                    if i + 1 == PATHS.len() {
+                        format!("and {served}")
+                    } else {
+                        (*served).to_owned()
+                    }
+                })
+                .collect();
+            Err(Box::new(refused(
+                &Refusal::new(
+                    StatusCode::NOT_FOUND,
+                    "route_not_served",
+                    format!("the gateway serves {}", listed.join(", ")),
+                ),
+                false,
+            )))
+        }
+    }
+}
 
 /// Told once how an engine's streamed answer ended.
 type End = Box<dyn FnOnce(Ended) + Send + Sync>;
@@ -99,6 +172,8 @@ pub struct Gateway {
     /// Each session's last engine, so its prompt cache stays warm.
     sticky: Mutex<Sticky>,
     metrics: Arc<Metrics>,
+    /// agentgateway, if this install serves tools.
+    tools: Option<mcp::Tools>,
 }
 
 /// Each session's last engine, with the order sessions last used theirs in, for forgetting the
@@ -278,7 +353,15 @@ impl Gateway {
             engines: Mutex::default(),
             sticky: Mutex::default(),
             metrics: Arc::default(),
+            tools: None,
         }
+    }
+
+    /// Serves `/mcp` through agentgateway at `url`, if there is one.
+    #[must_use]
+    pub fn with_tools(mut self, url: Option<String>) -> Self {
+        self.tools = url.map(mcp::Tools::new);
+        self
     }
 
     /// The session's last engine while it admits more, since it holds the session's prompt
@@ -475,40 +558,9 @@ impl Gateway {
                 Err(_) => full(StatusCode::SERVICE_UNAVAILABLE, "text/plain", "not ready"),
             });
         }
-        let route = match PATHS.iter().find(|(served, _)| *served == path) {
-            Some((_, None)) if request.method() == Method::GET => None,
-            Some((_, Some(route))) if request.method() == Method::POST => Some(*route),
-            Some(_) => {
-                return Ok(refused(
-                    &Refusal::new(
-                        StatusCode::METHOD_NOT_ALLOWED,
-                        "method_not_allowed",
-                        "this route doesn't take that method",
-                    ),
-                    anthropic,
-                ));
-            }
-            None => {
-                let listed: Vec<String> = PATHS
-                    .iter()
-                    .enumerate()
-                    .map(|(i, (served, _))| {
-                        if i + 1 == PATHS.len() {
-                            format!("and {served}")
-                        } else {
-                            (*served).to_owned()
-                        }
-                    })
-                    .collect();
-                return Ok(refused(
-                    &Refusal::new(
-                        StatusCode::NOT_FOUND,
-                        "route_not_served",
-                        format!("the gateway serves {}", listed.join(", ")),
-                    ),
-                    false,
-                ));
-            }
+        let served = match served(request.method(), path, anthropic) {
+            Ok(served) => served,
+            Err(refusal) => return Ok(*refusal),
         };
         let headers = request.headers();
         // Anthropic's clients send their key as x-api-key unless given a bearer token.
@@ -524,7 +576,11 @@ impl Gateway {
             .map(str::trim)
             .filter(|key| !key.is_empty())
             .map(KeyHash::of);
-        let name = route.map_or(MODELS, Route::as_str);
+        let name = match served {
+            Served::Engine(route) => route.as_str(),
+            Served::Models => MODELS,
+            Served::Tools => TOOLS,
+        };
         // A caller without a valid key gets its refusal and loses the connection.
         let unauthenticated = |refusal: &Refusal| {
             self.metrics.request(name, "", refusal.code);
@@ -542,11 +598,21 @@ impl Gateway {
             Err(reply) => return Ok(unauthenticated(&reply.into())),
         };
         let tags = label::tags(&label);
-        let answered = match route {
-            None => self
+        let answered = match served {
+            Served::Models => self
                 .models(&key)
                 .inspect(|_| self.metrics.request(name, &tags, "ok")),
-            Some(route) => self.forward(route, key, &tags, arrived, request).await,
+            Served::Engine(route) => self.forward(route, key, &tags, arrived, request).await,
+            Served::Tools => {
+                let response = self.call_tools(key, &label, request).await;
+                let outcome = match response.extensions().get::<mcp::Refused>() {
+                    Some(refused) => refused.0,
+                    None if response.status().is_success() => "ok",
+                    None => "tools_error",
+                };
+                self.metrics.request(name, &tags, outcome);
+                Ok(response)
+            }
         };
         let response = answered.unwrap_or_else(|refusal| {
             self.metrics.request(name, &tags, refusal.code);
@@ -570,8 +636,8 @@ impl Gateway {
         Ok(full(StatusCode::OK, "application/json", body.to_string()))
     }
 
-    /// Reads the body once the byte budget has room for it.
-    async fn read<B>(&self, request: Request<B>) -> Result<Received, Refusal>
+    /// Reads the body, of at most `max` bytes, once the byte budget has room for it.
+    async fn read<B>(&self, request: Request<B>, max: usize) -> Result<Received, Refusal>
     where
         B: http_body::Body<Data = Bytes>,
         B::Error: Into<BoxError>,
@@ -588,9 +654,9 @@ impl Gateway {
                 .to_str()
                 .ok()
                 .and_then(|v| v.parse::<usize>().ok())
-                .filter(|n| *n <= MAX_BODY)
+                .filter(|n| *n <= max)
                 .ok_or_else(too_large)?,
-            None => MAX_BODY,
+            None => max,
         };
         let budget = tokio::time::timeout(
             BODY_TIMEOUT,
@@ -615,7 +681,7 @@ impl Gateway {
         let content_type = request.headers().get(CONTENT_TYPE).cloned();
         let collected = tokio::time::timeout(
             BODY_TIMEOUT,
-            Limited::new(request.into_body(), MAX_BODY).collect(),
+            Limited::new(request.into_body(), max).collect(),
         )
         .await
         .map_err(|_| {
@@ -655,7 +721,7 @@ impl Gateway {
             content_type,
             budget,
             body,
-        } = self.read(request).await?;
+        } = self.read(request, MAX_BODY).await?;
         // A form moves in, so only its parts stay held; a JSON body is checked in place.
         let json;
         let checked = if route == Route::Transcriptions {
@@ -1084,7 +1150,7 @@ mod tests {
 
     use control::crd::{
         Checkpoint, Model, ModelDeployment, ModelDeploymentSpec, ModelSpec, ServiceRef, Session,
-        SessionSpec, User, UserSpec,
+        SessionSpec, Tool, User, UserSpec,
     };
     use control::{DEFAULT_MAX_SESSION_LIFETIME, Stores};
     use futures::stream::{self, StreamExt};
@@ -1188,6 +1254,7 @@ mod tests {
                 deployments,
                 nodes,
                 endpoint_slices,
+                tools: reflector::store().0,
             },
             kube::Api::namespaced(client, NAMESPACE),
             NAMESPACE,
@@ -1231,6 +1298,7 @@ mod tests {
         control.observe::<ModelDeployment>(&Ok(watcher::Event::InitDone));
         control.observe::<Node>(&Ok(watcher::Event::InitDone));
         control.observe::<EndpointSlice>(&Ok(watcher::Event::InitDone));
+        control.observe::<Tool>(&Ok(watcher::Event::InitDone));
         (control, sessions_writer, engines)
     }
 
@@ -1247,6 +1315,7 @@ mod tests {
                 deployments: reflector::store().0,
                 nodes: reflector::store().0,
                 endpoint_slices: reflector::store().0,
+                tools: reflector::store().0,
             },
             kube::Api::namespaced(client, NAMESPACE),
             NAMESPACE,
@@ -1899,36 +1968,48 @@ mod tests {
             IDLE,
             PARALLEL,
         ));
-        for (method, path, status, code) in [
+        for (method, path, status, code, allowed) in [
             (
                 Method::GET,
                 "/v1/embeddings",
                 StatusCode::METHOD_NOT_ALLOWED,
                 "method_not_allowed",
+                Some("POST"),
             ),
             (
                 Method::DELETE,
                 "/v1/models",
                 StatusCode::METHOD_NOT_ALLOWED,
                 "method_not_allowed",
+                Some("GET"),
             ),
             (
                 Method::GET,
                 "/v1/audio/speech",
                 StatusCode::METHOD_NOT_ALLOWED,
                 "method_not_allowed",
+                Some("POST"),
+            ),
+            (
+                Method::GET,
+                "/mcp",
+                StatusCode::METHOD_NOT_ALLOWED,
+                "method_not_allowed",
+                Some("POST, DELETE"),
             ),
             (
                 Method::POST,
                 "/v1/completions",
                 StatusCode::NOT_FOUND,
                 "route_not_served",
+                None,
             ),
             (
                 Method::POST,
                 "/v1/images/edits",
                 StatusCode::NOT_FOUND,
                 "route_not_served",
+                None,
             ),
         ] {
             let request = Request::builder()
@@ -1939,6 +2020,11 @@ mod tests {
                 .unwrap();
             let response = gateway.clone().handle(request).await.unwrap();
             assert_eq!(response.status(), status, "{method} {path}");
+            assert_eq!(
+                response.headers().get(ALLOW).map(|v| v.to_str().unwrap()),
+                allowed,
+                "{method} {path}"
+            );
             let body = response.into_body().collect().await.unwrap().to_bytes();
             let refused: Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(refused["error"]["code"], code, "{method} {path}");
@@ -1980,6 +2066,7 @@ mod tests {
                 r#"l8s_gateway_requests_total{route="responses",tags="finance",outcome="ok"} 0"#,
                 r#"l8s_gateway_requests_total{route="messages",tags="finance",outcome="ok"} 0"#,
                 r#"l8s_gateway_requests_total{route="models",tags="finance",outcome="ok"} 0"#,
+                r#"l8s_gateway_requests_total{route="mcp",tags="finance",outcome="ok"} 0"#,
                 r#"l8s_gateway_requests_total{route="embeddings",tags="finance",outcome="ok"} 0"#,
                 r#"l8s_gateway_requests_total{route="audio_transcriptions",tags="finance",outcome="ok"} 0"#,
                 r#"l8s_gateway_requests_total{route="images_generations",tags="finance",outcome="ok"} 0"#,
