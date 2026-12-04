@@ -182,7 +182,7 @@ kubectl apply --server-side --force-conflicts --field-manager=helm -f deploy/cha
 helm -n lemonade upgrade lemonade deploy/chart/lemonnetes --reset-then-reuse-values --set "devices.amd\.com/gpu=0" --set backend=cpu --set gateway.enabled=false
 ```
 
-The end-to-end tests in [`tests/e2e`](../tests/e2e) unload every model, so use a test install. Each test has 10 minutes; past that, pytest prints every thread's stack and ends the run. Against the README's install on a GPU, through a port-forward to Lemonade's pod as below, pass the backend and the model:
+The end-to-end tests in [`tests/e2e`](../tests/e2e) unload every model, so use a test install. Each test has 10 minutes; past that, pytest prints every thread's stack and ends the run. In GitHub Actions, the first 10 failures and timeouts, and the command that fails a step of the end-to-end action, also show as errors on the run's page, which anyone can read without signing in, with anything that looks like a key redacted. Against the README's install on a GPU, through a port-forward to Lemonade's pod as below, pass the backend and the model:
 
 ```bash
 .venv/bin/pytest tests --backend vulkan --model Qwen3-4B-Instruct-2507
