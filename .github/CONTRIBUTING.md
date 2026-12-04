@@ -72,7 +72,7 @@ A pull request merges once the **Checks** job passes, which needs the checks in 
 - Lemonade's [comment check](https://github.com/lemonade-sdk/lemonade/blob/main/tools/check_comment_slop.py) on changed lines;
 - promtool tests of the chart's alerts', the dashboard's, and the recording rules' queries;
 - a check that the agents workspace's image has CI's Helm and typos, since its unit tests run there;
-- until February 2027, the chart's lint and render with Helm 3;
+- the chart's lint and render with Helm 3 too;
 - the CLI natively on Windows, on x64 and Arm, and the crates' licenses, advisories, and notices.
 
 ### The end-to-end tests, on the CPU
