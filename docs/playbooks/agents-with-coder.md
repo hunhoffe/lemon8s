@@ -19,7 +19,7 @@ flowchart LR
 
 ## Run the demo
 
-The demo takes a host with one of the Kubernetes distributions the README lists, or Windows with Rancher Desktop, to Claude Code answering through the gateway in a Coder workspace. [demo.sh](../../deploy/coder/demo.sh) runs every step, and CI runs the same script on every distribution and on Windows, with a small workspace of its own in place of Claude Code's.
+The demo takes a host with one of the Kubernetes distributions that the playbook's [Run it on other distributions](lemonade-on-kubernetes.md#run-it-on-other-distributions) lists, or Windows with Rancher Desktop, to Claude Code answering through the gateway in a Coder workspace. [demo.sh](../../deploy/coder/demo.sh) runs every step, and CI runs the same script on every distribution and on Windows, with a small workspace of its own in place of Claude Code's.
 
 You need `kubectl`, [Helm](https://helm.sh/docs/intro/install/), [jq](https://jqlang.org/download/), `curl`, and `openssl`, and to build the images, Docker on Linux, or Rancher Desktop's `nerdctl` on Windows, where you run the script in Git Bash. On kind and minikube, their own CLI loads the images; on K3s, RKE2, kubeadm, and k0s, `sudo` does.
 

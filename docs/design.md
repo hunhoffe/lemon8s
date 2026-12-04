@@ -71,7 +71,7 @@ The chart supports Kubernetes 1.35 to 1.37. Every pull request runs the end-to-e
 
 ### NetworkPolicy, enforced (on main)
 
-Every boundary between pods rests on NetworkPolicy: only the gateway reaches Lemonade, and workspaces reach only the gateway, Coder, and DNS. So the cluster's network plugin must enforce it. The README says so, and CI checks it on every distribution: a probe pod is refused, then reaches Lemonade once the policy is deleted.
+Every boundary between pods rests on NetworkPolicy: only the gateway reaches Lemonade, and workspaces reach only the gateway, Coder, and DNS. So the cluster's network plugin must enforce it. The playbook's [Run it on other distributions](playbooks/lemonade-on-kubernetes.md#run-it-on-other-distributions) says so, and CI checks it on every distribution: a probe pod is refused, then reaches Lemonade once the policy is deleted.
 
 ### Linux and Windows (on main)
 
