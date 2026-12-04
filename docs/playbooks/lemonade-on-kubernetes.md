@@ -615,13 +615,11 @@ kubectl -n kube-system rollout restart deploy/coredns
 
 **Apps get "connection refused" after an upgrade or restart, without the gateway.** The port-forward ended with the old pod. Start it again; `l8s forward` follows the gateway's pod instead.
 
-**A small model takes most of the GPU's memory.** Lemonade sizes the context automatically. On a Strix Halo, Qwen3-4B-Instruct-2507 got a 262,144-token context and took about 39 GiB; with `--ctx-size 8192` it took under 4 GiB:
+**A small model takes most of the GPU's memory.** Lemonade sizes the context automatically. On a Strix Halo, Qwen3-4B-Instruct-2507 got a 262,144-token context and took about 39 GiB; with `--ctx-size 8192` it took under 4 GiB. Give the model a context in values, such as an engine's `ctxSize`, or `settings.ctx_size=8192` for every model, in an upgrade. To try a size before you set it:
 
 ```bash
 l8s models load Qwen3-4B-Instruct-2507 --ctx-size 8192
 ```
-
-To make that the default for every model, set `settings.ctx_size=8192` in an upgrade.
 
 **The pod restarts when it loads a model.** If `l8s status` shows `last ended OOMKilled`, Lemonade picked a context that doesn't fit. It sizes the context from the host's memory, which ignores the pod's memory limit, and the limit of a node that runs in a container, such as minikube's. Set a context small enough to fit, such as `--set settings.ctx_size=8192`, in an upgrade.
 
