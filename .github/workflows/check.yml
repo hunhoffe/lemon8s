@@ -319,24 +319,33 @@ jobs:
         timeout-minutes: 15
         run: bash .github/scripts/cluster.sh k3s
 
-      - name: Base chart
+      - name: Base chart, the latest release's, or before the first release, the previous commit's
         id: base
         env:
           CHART: deploy/chart/lemonnetes
         run: |
-          if ! git cat-file -e "HEAD^:$CHART" 2>/dev/null; then
-            echo "::notice::The previous commit has no chart at $CHART, so this job installs this commit's chart without an upgrade or a rollback."
+          latest=$(git ls-remote --tags --refs origin 'refs/tags/v*' | sed 's|.*refs/tags/v||' | sort -V | tail -n 1)
+          if [ -n "$latest" ]; then
+            git fetch --depth 1 --no-tags origin "refs/tags/v$latest:refs/tags/v$latest"
+            base=v$latest released=true
+          else
+            base=HEAD^ released=false
+          fi
+          if ! git cat-file -e "$base:$CHART" 2>/dev/null; then
+            echo "::notice::$base has no chart at $CHART, so this job installs this commit's chart without an upgrade or a rollback."
             exit 0
           fi
           mkdir "$RUNNER_TEMP/base"
-          git archive HEAD^ "$CHART" | tar -x -C "$RUNNER_TEMP/base"
+          git archive "$base" "$CHART" | tar -x -C "$RUNNER_TEMP/base"
           echo "chart=$RUNNER_TEMP/base/$CHART" >> "$GITHUB_OUTPUT"
+          echo "released=$released" >> "$GITHUB_OUTPUT"
 
       - name: Install the base chart, upgrade to this one, and run the end-to-end tests
         uses: ./.github/actions/e2e-cpu # zizmor: ignore[self-repository] actionlint 1.7.12 rejects $/
         timeout-minutes: 30
         with:
           upgrade-from: ${{ steps.base.outputs.chart }}
+          upgrade-from-release: ${{ steps.base.outputs.released }}
           flavor: k3s
           # K3s's built-in ServiceLB serves the gateway at the host's address, as the README installs it.
           load-balancer: "true"

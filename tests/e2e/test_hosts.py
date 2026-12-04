@@ -347,7 +347,9 @@ def available() -> dict[str, dict]:
             for c in item.get("status", {}).get("conditions", [])
             if c["type"] == "Available"
         )
-        for item in json.loads(kubectl("get", "l8smodel", "-o", "json"))["items"]
+        for item in json.loads(
+            kubectl("get", "models.l8s.lemonade-server.ai", "-o", "json")
+        )["items"]
     }
 
 

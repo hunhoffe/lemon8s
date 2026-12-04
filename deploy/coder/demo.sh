@@ -209,7 +209,7 @@ if [ "$issuer" != "$namespace" ]; then
   if [ -n "$issuer" ] && kubectl get namespace "$issuer" >/dev/null 2>&1; then
     # Its Session may be gone already: expired, closed by hand, or closed by a run that stopped before the new key.
     old=$(kubectl -n agents get secret "l8s-key-$ana_id" -o jsonpath='{.data.key}' | base64 -d | sha256sum | cut -d' ' -f1)
-    session=$(kubectl -n "$issuer" get session "$old" --ignore-not-found -o name)
+    session=$(kubectl -n "$issuer" get sessions.l8s.lemonade-server.ai "$old" --ignore-not-found -o name)
     if [ -n "$session" ]; then
       "$l8s" -n "$issuer" key close --as l8s-demo --as-group l8s:operators "$old"
     else

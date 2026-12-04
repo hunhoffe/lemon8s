@@ -21,7 +21,7 @@ key=$(kubectl -n lemonade get secret lemonade-api-key -o jsonpath='{.data.api-ke
 kubectl -n lemonade port-forward deploy/lemonade 13398:13305 >"$RUNNER_TEMP/port-forward-lemonade.log" 2>&1 &
 forward=$!
 curl -sf --retry 60 --retry-delay 1 --retry-all-errors -o /dev/null http://localhost:13398/live
-for engine in $(kubectl -n lemonade get modeldeployments -o jsonpath='{.items[*].metadata.name}'); do
+for engine in $(kubectl -n lemonade get modeldeployments.l8s.lemonade-server.ai -o jsonpath='{.items[*].metadata.name}'); do
   curl -fsS -o /dev/null --max-time 600 -H "Authorization: Bearer $key" -H 'Content-Type: application/json' \
     -d "{\"model\": \"user.$engine\", \"max_tokens\": 8, \"messages\": [{\"role\": \"user\", \"content\": \"Say hi.\"}]}" \
     http://localhost:13398/v1/chat/completions
