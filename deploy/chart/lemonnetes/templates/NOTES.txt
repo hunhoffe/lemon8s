@@ -27,8 +27,9 @@ tls.dnsNames{{ end }}.
 {{- $source := include "l8s.tlsSource" . }}
 {{- if eq $source "chart" }}
 
-The certificate is the gateway's own, self-signed. When its names or addresses change, or
-every two years or so, the chart makes a new one, and apps must trust it again.
+The certificate is the gateway's own, self-signed, for 825 days. The chart makes a new one when
+its names or addresses change, or at an install or upgrade from its day 795 on, and apps must
+trust it again; upgrade before day 825, as the playbook says.
 {{- else if eq $source "cert-manager" }}
 
 The certificate is a CA that may vouch only for the gateway's names and addresses. When they
@@ -49,5 +50,6 @@ model's name. A model's first request loads it, so it takes longer:
 
 The port-forward ends when the pod restarts, such as after an upgrade, so start it again then.
 {{- end }}
+
 To change a setting, give each person a key, or troubleshoot, see
 https://github.com/lemonade-sdk/lemonnetes/blob/main/docs/playbooks/lemonade-on-kubernetes.md
