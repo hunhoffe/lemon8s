@@ -2,11 +2,9 @@
 
 This page states what Lemonnetes's first release protects, from whom, what it trusts, and what remains. It's written so a reviewer can check each claim. [design.md](design.md) explains how each piece works, [findings.md](findings.md) gives each measurement's full conditions, and [ROADMAP.md](../ROADMAP.md) has the entries that close the gaps listed here. To report a vulnerability, follow [SECURITY.md](../.github/SECURITY.md).
 
-**Status.** This page describes the first release, 0.1.0-alpha. Each mitigation is marked **on main** (built, and in the release) or **after the release** (not built yet). A **stated risk** is a gap the first release ships with, and a roadmap entry closes it; an **accepted** risk is one no release plans to close. Most measurements come from one Strix Halo (Ryzen AI Max+ 395, 128 GB), a few from a second one, and the rest from CI on the CPU; each number names its device, and [findings.md](findings.md) gives its conditions.
-
-**Words,** as [design.md](design.md) defines them: a **host** is a computer running Lemonnetes; a **workstation** is a host someone also uses day to day, its **owner**. A **label** is the set of data tags a conversation carries, such as `{finance}`, fixed by the person's key. A person's **clearance** is the set of tags they may use. An **engine** is one model loaded for one label, running as its own process inside Lemonade. A **Session** is the record of one key, and an **operator** is a person in the `l8s:operators` group, who issues keys. **Control** is the policy library inside the gateway that decides each request.
-
 ## In short
+
+**Protects** conversations, the caches and GPU memory derived from them, keys, and policy, against another person with a key, a steered agent, injected content, a compromised engine, a LAN observer, an unauthenticated client, a tampered model or image, an operator's mistake, and a revoked key. **Trusts** cluster admins, who are root on the host, the hardware, the kernel and container runtime, the network plugin's NetworkPolicy, and the host's clock ([What it trusts](#what-it-trusts)).
 
 - **The key decides the label, and labels don't share engines.** A conversation reaches only an engine whose label is exactly its key's label, and engines of different labels share no process and no prompt cache.
 - **Within a label, engines share the prompt cache** (on main). Anyone with a key at a label can check whether someone else at that label recently sent a given prompt, a stated risk.
@@ -14,6 +12,20 @@ This page states what Lemonnetes's first release protects, from whom, what it tr
 - **Agents are contained, not isolated.** They run in hardened containers that reach only the gateway, Coder, and DNS, but they share the host's kernel and hold their person's key.
 - **A tool serves only labels it's approved for, and the code runner runs each call in a sandbox of its own,** a container with no network, deleted after the call, that shares the host's kernel. The docs fetcher serves public sessions only, and the network lets it reach only the hosts an operator lists.
 - **Revocation stops new requests at once, not answers already streaming.**
+
+**The stated risks that matter most,** each in [the table](#the-first-releases-risks-at-a-glance) with what closes it:
+
+- anyone at a label can test a guessed prompt against its shared prompt cache;
+- a revoked key's streaming answer runs to its end, and one request can hold an engine's slot for minutes;
+- agents and the code runner's sandboxes share the host's kernel, and an agent's key sits in its container;
+- engines in the Lemonade pod trust each other against a compromise, and each holds both of Lemonade's keys;
+- ROCm engines leave their GPU local memory for the next process to read.
+
+## How to read this page
+
+**Status.** This page describes the first release, 0.1.0-alpha. Each mitigation is marked **on main** (built, and in the release) or **after the release** (not built yet). A **stated risk** is a gap the first release ships with, and a roadmap entry closes it; an **accepted** risk is one no release plans to close. Most measurements come from one Strix Halo (Ryzen AI Max+ 395, 128 GB), a few from a second one, and the rest from CI on the CPU; each number names its device, and [findings.md](findings.md) gives its conditions.
+
+**Words,** as [design.md](design.md) defines them: a **host** is a computer running Lemonnetes; a **workstation** is a host someone also uses day to day, its **owner**. A **label** is the set of data tags a conversation carries, such as `{finance}`, fixed by the person's key. A person's **clearance** is the set of tags they may use. An **engine** is one model loaded for one label, running as its own process inside Lemonade. A **Session** is the record of one key, and an **operator** is a person in the `l8s:operators` group, who issues keys. **Control** is the policy library inside the gateway that decides each request.
 
 ## What it protects
 
