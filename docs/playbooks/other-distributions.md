@@ -32,7 +32,7 @@ The gateway's Service is a LoadBalancer, which needs one from the cluster, or it
 
 ## Windows
 
-Lemonnetes runs on Windows on the CPU, in Rancher Desktop, as the README's [Try it](../../README.md#try-it) installs it. On Windows, Rancher Desktop sets up kubectl's and Helm's own kubeconfig, so they need nothing more, and l8s's directory is `%APPDATA%\l8s`. There, `config.json` keeps l8s's settings, such as the namespace and release, `lemonade` by default; flags and `L8S_` variables override them, as `l8s --help` says.
+Lemonnetes runs on Windows on the CPU, in Rancher Desktop, as the README's [Try it](../../README.md#try-it) installs it. Rancher Desktop sets up kubectl's and Helm's own kubeconfig, so they need nothing more, and l8s's directory is `%APPDATA%\l8s`. There, `config.json` keeps l8s's settings, such as the namespace and release, `lemonade` by default; flags and `L8S_` variables override them, as `l8s --help` says.
 
 ## Install as a namespace admin
 
