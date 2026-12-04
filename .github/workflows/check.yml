@@ -573,7 +573,7 @@ jobs:
           name: windows
           path: ${{ runner.temp }}/windows
 
-      - name: Try it's Windows steps as written, in PowerShell, with windows-builds' image and CLI, and this pull request's packaged chart through L8S_CHART, in place of the release's
+      - name: Try it's Windows steps as written, in Windows PowerShell with Windows' own curl, with windows-builds' image and CLI, and this pull request's packaged chart through L8S_CHART, in place of the release's
         timeout-minutes: 40
         run: |
           script=$RUNNER_TEMP/try-it.ps1
@@ -594,11 +594,18 @@ jobs:
           [ "$(tr -d '\r' < "$values" | grep -c '^  image: ""$')" = 1 ]
           sed -i 's|^  image: ""\(\r\?\)$|  image: l8s-gateway:ci\1|' "$values"
           helm package deploy/chart/lemonnetes
+          # As a person's Windows 11 runs them: in Windows PowerShell 5.1, with System32 ahead of Git's tools on PATH.
+          # Each line checks its exit code, since Windows PowerShell can't stop on a failed command.
           {
-            echo "\$ErrorActionPreference = 'Stop'; \$PSNativeCommandUseErrorActionPreference = \$true"
-            grep -vxF "$download" "$script"
+            cat <<'EOF'
+          $env:Path = "$env:SystemRoot\System32;$env:Path"
+          $curl = (Get-Command curl.exe).Source
+          Write-Output "PowerShell $($PSVersionTable.PSVersion), $curl"
+          if ($PSVersionTable.PSVersion.Major -ne 5 -or $curl -ne "$env:SystemRoot\System32\curl.exe") { Write-Output 'Not Windows PowerShell 5.1 with Windows'' own curl'; exit 1 }
+          EOF
+            grep -vxF "$download" "$script" | sed "s/\$/\\nif (\$LASTEXITCODE) { exit \$LASTEXITCODE }/"
           } > "$script.ci.ps1"
-          L8S_CHART=lemonnetes-$version.tgz pwsh -NoProfile -File "$script.ci.ps1" | tee "$RUNNER_TEMP/windows.log"
+          L8S_CHART=lemonnetes-$version.tgz powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$script.ci.ps1" | tee "$RUNNER_TEMP/windows.log"
           grep -q '"object": *"chat.completion"' "$RUNNER_TEMP/windows.log"
 
       - name: Cluster state
