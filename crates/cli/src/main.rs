@@ -319,6 +319,7 @@ async fn run(cli: Cli) -> Result<ExitCode, String> {
             if dry_run {
                 print!("{plan}");
             } else {
+                install::check_helm(&installed.helm)?;
                 plan.run(&installed).await?;
                 eprintln!(
                     "l8s: installed. Add a person with l8s user add <name>, give them a key with l8s key create --user <name>, and connect apps with l8s env."

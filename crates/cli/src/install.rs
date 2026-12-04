@@ -99,6 +99,23 @@ impl Host {
     }
 }
 
+/// Refuses an install whose Helm doesn't run, before any step changes the host: K3s and Rancher
+/// Desktop bring none of their own.
+pub fn check_helm(helm: &Path) -> Result<(), String> {
+    match Command::new(helm).arg("version").output() {
+        Ok(output) if output.status.success() => Ok(()),
+        Ok(output) => Err(format!(
+            "{} version failed: {}",
+            helm.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+        Err(e) => Err(format!(
+            "l8s install runs Helm, and {} doesn't start ({e}): install Helm, as https://helm.sh/docs/intro/install/ says, or name it with --helm or L8S_HELM",
+            helm.display()
+        )),
+    }
+}
+
 fn render_gid() -> Result<u32, String> {
     let output = Command::new("getent")
         .args(["group", "render"])
@@ -704,6 +721,13 @@ mod tests {
                 .to_string()
                 .contains(&format!("{RELEASED_CHART} --version 0.1.0-alpha "))
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_install_without_helm_stops_before_it_starts() {
+        let refused = check_helm(Path::new("/nonexistent/l8s-test/helm")).unwrap_err();
+        golden("install-no-helm", &format!("{refused}\n"));
     }
 
     #[test]
