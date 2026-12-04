@@ -40,6 +40,9 @@ pub struct Run {
     pub stdout: Option<PathBuf>,
     /// How long the command may run before l8s stops it, and says `stuck` of it.
     pub deadline: Option<(Duration, &'static str)>,
+    /// Takes the command's output and errors in place of l8s's own, which a command may hand on
+    /// to a process that outlives l8s, as rdctl start does to Rancher Desktop.
+    pub log: Option<PathBuf>,
 }
 
 impl Run {
@@ -51,6 +54,7 @@ impl Run {
             stdin_sha256: None,
             stdout: None,
             deadline: None,
+            log: None,
         }
     }
 
@@ -78,6 +82,15 @@ impl Run {
                 let file = fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
                 command.stdin(Stdio::from(file));
             }
+        }
+        if let Some(path) = &self.log {
+            let dir = path.parent().unwrap_or(Path::new("."));
+            fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            let output = fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let errors = output
+                .try_clone()
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            command.stdout(output).stderr(errors);
         }
         let partial = match &self.stdout {
             Some(path) => {
@@ -127,9 +140,13 @@ impl Run {
                 if let Some(partial) = partial {
                     let _ = fs::remove_file(partial);
                 }
-                Err(match ran {
+                let failed = match ran {
                     Ok(status) => format!("{self} failed: {status}"),
                     Err(e) => e,
+                };
+                Err(match &self.log {
+                    Some(path) => format!("{failed}; its output is in {}", path.display()),
+                    None => failed,
                 })
             }
         }
@@ -196,6 +213,9 @@ impl fmt::Display for Run {
         }
         if let Some(path) = &self.stdin {
             write!(line, " < {}", quote(&path.display().to_string()))?;
+        }
+        if let Some(path) = &self.log {
+            write!(line, " > {} 2>&1", quote(&path.display().to_string()))?;
         }
         match &self.stdout {
             Some(path) => write!(
@@ -646,6 +666,35 @@ mod tests {
         let mut quick = Run::new(["true"]);
         quick.deadline = Some((Duration::from_secs(10), "quit it, and try again"));
         quick.run().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_logged_command_writes_its_output_and_errors_to_its_log_alone() {
+        let dir = scratch("log");
+        let log = dir.join("cache/rdctl-start.log");
+        let mut fails = Run::new(["sh", "-c", "echo out; echo err >&2; exit 3"]);
+        fails.log = Some(log.clone());
+        assert_eq!(
+            fails.to_string(),
+            format!(
+                "sh -c 'echo out; echo err >&2; exit 3' > {} 2>&1",
+                log.display()
+            )
+        );
+        assert_eq!(
+            fails.run().unwrap_err(),
+            format!(
+                "{fails} failed: exit status: 3; its output is in {}",
+                log.display()
+            )
+        );
+        assert_eq!(fs::read_to_string(&log).unwrap(), "out\nerr\n");
+        let mut again = Run::new(["echo", "again"]);
+        again.log = Some(log.clone());
+        again.run().unwrap();
+        assert_eq!(fs::read_to_string(&log).unwrap(), "again\n");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(unix)]

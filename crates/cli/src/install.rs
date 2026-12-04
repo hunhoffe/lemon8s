@@ -263,7 +263,7 @@ pub fn plan(
         file.context = None;
     }
     if rancher_desktop {
-        steps.extend(rancher_desktop_steps());
+        steps.extend(rancher_desktop_steps(settings));
         file.context = Some(RANCHER_DESKTOP_CONTEXT.to_owned());
     }
     steps.push(Step::Write {
@@ -385,8 +385,9 @@ fn chart_steps(
     steps
 }
 
-/// Rancher Desktop's settings checked, then its Kubernetes started.
-fn rancher_desktop_steps() -> [Step; 2] {
+/// Rancher Desktop's settings checked, then its Kubernetes started, with rdctl's output in a log in
+/// l8s's cache, since rdctl hands its output handles on to Rancher Desktop, which keeps them.
+fn rancher_desktop_steps(settings: &Settings) -> [Step; 2] {
     let mut start = Run::new([
         "rdctl".to_owned(),
         "start".to_owned(),
@@ -406,6 +407,7 @@ fn rancher_desktop_steps() -> [Step; 2] {
         RANCHER_DESKTOP_START,
         "Rancher Desktop may be stuck starting: quit it, run wsl --shutdown, and run l8s install again",
     ));
+    start.log = Some(settings.dirs.cache.join("rdctl-start.log"));
     [Step::RancherDesktop, Step::Run(start)]
 }
 
@@ -584,7 +586,8 @@ mod tests {
         let settings = settings(
             local_chart(),
             "C:/Users/ana/AppData/Roaming/l8s",
-            "C:/Users/ana/AppData/Local/l8s",
+            // Backslashes, as on Windows, so a path l8s quotes for a shell is quoted on every OS.
+            r"C:\Users\ana\AppData\Local\l8s",
         );
         golden(
             "install-windows",
@@ -716,7 +719,7 @@ mod tests {
         let settings = settings(
             Flags::default(),
             "C:/Users/ana/AppData/Roaming/l8s",
-            "C:/Users/ana/AppData/Local/l8s",
+            r"C:\Users\ana\AppData\Local\l8s",
         );
         golden(
             "install-windows-released",

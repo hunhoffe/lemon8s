@@ -576,6 +576,8 @@ jobs:
           grep -qF "$forward" README.md ||
             { echo "::error::Try it no longer says '$forward', which this job does in the background; update the job with it"; exit 1; }
           nerdctl --namespace k8s.io load < "$RUNNER_TEMP/windows/gateway.tar"
+          # Try it starts a stopped Rancher Desktop, as after a person installs it; the image stays loaded.
+          rdctl shutdown
           # The CLI where the download leaves it, and the chart with the gateway's image pinned, as the release packages it.
           cp "$RUNNER_TEMP/windows/l8s.exe" .
           values=deploy/chart/lemonnetes/values.yaml
@@ -598,7 +600,8 @@ jobs:
           kubectl -n lemonade logs deploy/lemonade --tail=200 || true
           kubectl -n lemonade logs -l 'app.kubernetes.io/component in (download,scale)' --prefix --tail=200 || true
           kubectl -n lemonade logs deploy/lemonade-gateway --tail=200 || true
-          tail -n 200 "$RUNNER_TEMP"/rd-logs/{k3s,background,wsl}.log 2>&1 | grep -v -i -e '"auths"' -e 'docker config' || true
+          tail -n 200 "$RUNNER_TEMP"/rd-logs/{k3s,background,wsl}.log "$LOCALAPPDATA"/rancher-desktop/logs/{k3s,background,wsl}.log "$LOCALAPPDATA/l8s/rdctl-start.log" 2>&1 |
+            grep -v -i -e '"auths"' -e 'docker config' || true
 
   e2e-flavors:
     name: End-to-end on ${{ matrix.flavor }}
