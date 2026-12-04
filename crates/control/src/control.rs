@@ -65,8 +65,16 @@ struct Inner {
     updates: watch::Sender<u64>,
     /// The kinds whose watch has listed everything once.
     listed: watch::Sender<BTreeSet<String>>,
-    /// Since when each failing watch has failed, by kind.
-    failing: Mutex<BTreeMap<String, Instant>>,
+    /// Since when each kind has failed, by what showed it.
+    failing: Mutex<BTreeMap<(String, Shown), Instant>>,
+}
+
+/// What showed a kind failing: its watch, or a round-trip of control's own, each cleared only by
+/// its own success.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Shown {
+    Watch,
+    RoundTrip,
 }
 
 #[derive(Default)]
@@ -191,7 +199,7 @@ impl Control {
         let kind = K::kind(&());
         match event {
             Err(_) => {
-                self.failed(&kind);
+                self.failed(&kind, Shown::Watch);
                 return;
             }
             // kube's watcher starts each list with `Init` before it reaches the API server, so
@@ -204,20 +212,37 @@ impl Control {
             }
             Ok(watcher::Event::Delete(_) | watcher::Event::Apply(_)) => {}
         }
-        self.inner.failing.lock().remove(kind.as_ref());
+        self.inner
+            .failing
+            .lock()
+            .remove(&(kind.to_string(), Shown::Watch));
         self.inner.updates.send_modify(|count| *count += 1);
     }
 
-    /// Records that `kind`'s watch, or a round-trip for it, failed. The first failure's time
-    /// stands until the watch shows it works again.
-    pub(crate) fn failed(&self, kind: &str) {
+    /// Records that `kind`'s watch, or a round-trip for it, as `by` says, failed. The first
+    /// failure's time stands until that same source shows it works again.
+    pub(crate) fn failed(&self, kind: &str, by: Shown) {
         let new = {
             let mut failing = self.inner.failing.lock();
-            let new = !failing.contains_key(kind);
-            failing.entry(kind.to_owned()).or_insert_with(Instant::now);
+            let key = (kind.to_owned(), by);
+            let new = !failing.contains_key(&key);
+            failing.entry(key).or_insert_with(Instant::now);
             new
         };
         if new {
+            self.inner.updates.send_modify(|count| *count += 1);
+        }
+    }
+
+    /// Records that a round-trip for `kind` was answered, so the API server works for it again.
+    pub(crate) fn answered(&self, kind: &str) {
+        let removed = self
+            .inner
+            .failing
+            .lock()
+            .remove(&(kind.to_owned(), Shown::RoundTrip))
+            .is_some();
+        if removed {
             self.inner.updates.send_modify(|count| *count += 1);
         }
     }
@@ -1044,9 +1069,11 @@ mod tests {
         );
 
         control.observe::<User>(&Err(watcher::Error::NoResourceVersion));
+        control.answered("User");
         assert_eq!(
             control.next_deadline((Timestamp::now(), Instant::now())),
-            Some(STALE_AFTER)
+            Some(STALE_AFTER),
+            "an answered round-trip doesn't clear a failed watch"
         );
         tokio::time::advance(STALE_AFTER).await;
         assert!(
