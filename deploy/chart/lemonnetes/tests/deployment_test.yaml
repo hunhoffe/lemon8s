@@ -388,6 +388,41 @@ tests:
           path: spec.template.spec.priorityClassName
           value: l8s-lemonade-lemonade-100000
 
+  - it: on the CPU, also requests each catalog model's weights once, and each engine's KV cache for its slots
+    template: deployment.yaml
+    set:
+      node: node-a
+      devices: null
+      backend: cpu
+      models: [Qwen3-0.6B, Qwen3-4B-Instruct-2507]
+      engines:
+        - {name: small, model: Qwen3-0.6B, tags: [], ctxSize: 4096}
+        - {name: small-finance, model: Qwen3-0.6B, tags: [finance], ctxSize: 8192}
+        - {name: large, model: Qwen3-4B-Instruct-2507, tags: [], ctxSize: 4096}
+      gateway.enabled: true
+      gateway.image: l8s-gateway:test
+    asserts:
+      # 512 + 3 × 1,024, plus weights 365 + 2,382, plus KV 112 KiB × (4,096 + 8,192) × 4 and 144 KiB × 4,096 × 4.
+      - equal:
+          path: spec.template.spec.containers[0].resources.requests.memory
+          value: 14011Mi
+
+  - it: on a device, requests no weights or KV cache, which the device's memory holds
+    template: deployment.yaml
+    set:
+      node: node-a
+      devices: {amd.com/gpu: 1}
+      deviceGroups: [992]
+      models: [Qwen3-4B-Instruct-2507]
+      engines:
+        - {name: large, model: Qwen3-4B-Instruct-2507, tags: [], ctxSize: 4096}
+      gateway.enabled: true
+      gateway.image: l8s-gateway:test
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources.requests.memory
+          value: 1536Mi
+
   - it: requests no memory of its own without the gateway, as before it
     template: deployment.yaml
     set:
