@@ -5,8 +5,10 @@ $env:WSL_UTF8 = '1'
 $env:WSLENV = 'K3S_VERSION/u:K3S_SHA256/u:LEMONADE_IMAGE/u'
 
 $NodeDir = 'C:\l8s\node'
-# K3s puts its data under \var\lib\rancher\k3s on the drive it starts from, as K3s's own Windows CI relies on.
+# K3s puts its data under \var\lib\rancher\k3s, and its kubeconfig under \etc\rancher\k3s, on the drive it starts
+# from, as K3s's own Windows CI relies on.
 $K3sBin = Join-Path (Split-Path -Qualifier $env:GITHUB_WORKSPACE) 'var\lib\rancher\k3s\data\current\bin\k3s.exe'
+$Kubeconfig = Join-Path (Split-Path -Qualifier $env:GITHUB_WORKSPACE) 'etc\rancher\k3s\k3s.yaml'
 $Distro = 'l8s'
 
 function Add-SpikeResult {
@@ -106,10 +108,10 @@ function Wait-Http {
     }
 }
 
-function Install-NodePayload {
+function Install-Lemonade {
     <#
     .SYNOPSIS
-    Puts Lemonade's embeddable build and ORAS, each checked against its pin, where the HostProcess pod's hostPath reads them.
+    Puts Lemonade's embeddable build, checked against its pin, where the HostProcess pods' hostPath reads it.
     #>
     $zip = Join-Path $env:RUNNER_TEMP 'lemonade.zip'
     Get-Pinned -Uri "https://github.com/lemonade-sdk/lemonade/releases/download/v$env:LEMONADE_VERSION/lemonade-embeddable-$env:LEMONADE_VERSION-windows-x64.zip" `
@@ -118,12 +120,15 @@ function Install-NodePayload {
     Expand-Archive -Path $zip -DestinationPath $unpacked -Force
     New-Item -ItemType Directory -Force $NodeDir | Out-Null
     Move-Item (Join-Path $unpacked "lemonade-embeddable-$env:LEMONADE_VERSION-windows-x64") (Join-Path $NodeDir 'lemonade')
+    "lemond $(& (Join-Path $NodeDir 'lemonade\lemond.exe') --version)"
+}
 
-    $oras = Join-Path $env:RUNNER_TEMP 'oras.zip'
+function Install-Oras {
+    $zip = Join-Path $env:RUNNER_TEMP 'oras.zip'
     Get-Pinned -Uri "https://github.com/oras-project/oras/releases/download/v$env:ORAS_VERSION/oras_$($env:ORAS_VERSION)_windows_amd64.zip" `
-        -Sha256 $env:ORAS_ZIP_SHA256 -OutFile $oras
-    Expand-Archive -Path $oras -DestinationPath (Join-Path $NodeDir 'oras') -Force
-    "lemond $(& (Join-Path $NodeDir 'lemonade\lemond.exe') --version), $(& (Join-Path $NodeDir 'oras\oras.exe') version | Select-Object -First 1)"
+        -Sha256 $env:ORAS_ZIP_SHA256 -OutFile $zip
+    Expand-Archive -Path $zip -DestinationPath (Join-Path $NodeDir 'oras') -Force
+    & (Join-Path $NodeDir 'oras\oras.exe') version | Select-Object -First 1
 }
 
 function Start-ModelRegistry {
@@ -157,16 +162,51 @@ function Start-ModelRegistry {
     }
 }
 
-function Get-LemonadeManifest {
+function Get-SpikeManifest {
     <#
     .SYNOPSIS
-    Returns lemonade-hostprocess.yaml with its ${...} values filled in from the job's environment.
+    Returns one of this directory's manifests with each ${NAME} in it replaced by that environment variable.
     #>
-    $yaml = Get-Content -Raw (Join-Path $PSScriptRoot 'lemonade-hostprocess.yaml')
-    foreach ($name in 'HOSTPROCESS_IMAGE', 'MODEL_REF', 'MODEL_FILE', 'MODEL_SHA256') {
-        $yaml = $yaml.Replace("`${$name}", [Environment]::GetEnvironmentVariable($name))
+    param([Parameter(Mandatory)][string]$Name)
+    $yaml = Get-Content -Raw (Join-Path $PSScriptRoot $Name)
+    foreach ($match in [regex]::Matches($yaml, '\$\{([A-Z0-9_]+)\}')) {
+        $value = [Environment]::GetEnvironmentVariable($match.Groups[1].Value)
+        if (-not $value) { throw "$Name needs $($match.Groups[1].Value), which is unset" }
+        $yaml = $yaml.Replace($match.Value, $value)
     }
     $yaml
+}
+
+function New-GatewayCertificate {
+    <#
+    .SYNOPSIS
+    Writes a self-signed ECDSA P-256 certificate and key for the gateway, as the chart's own TLS makes one,
+    with the certificate itself as ca.crt, the one apps trust.
+    #>
+    param(
+        [Parameter(Mandatory)][string]$Directory,
+        [Parameter(Mandatory)][string[]]$IpAddresses
+    )
+    $key = [Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve+NamedCurves]::nistP256)
+    $request = [Security.Cryptography.X509Certificates.CertificateRequest]::new(
+        'CN=lemonade.lemonade.svc', $key, [Security.Cryptography.HashAlgorithmName]::SHA256)
+    $names = [Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder]::new()
+    foreach ($name in 'lemonade', 'lemonade.lemonade', 'lemonade.lemonade.svc', 'localhost') { $names.AddDnsName($name) }
+    foreach ($address in $IpAddresses) { $names.AddIpAddress([Net.IPAddress]::Parse($address)) }
+    $request.CertificateExtensions.Add($names.Build())
+    $request.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509KeyUsageExtension]::new(
+        [Security.Cryptography.X509Certificates.X509KeyUsageFlags]::DigitalSignature, $true))
+    $serverAuth = [Security.Cryptography.OidCollection]::new()
+    $serverAuth.Add([Security.Cryptography.Oid]::new('1.3.6.1.5.5.7.3.1')) | Out-Null
+    $request.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]::new($serverAuth, $false))
+    $now = [DateTimeOffset]::UtcNow
+    $certificate = $request.CreateSelfSigned($now.AddMinutes(-5), $now.AddDays(825))
+    New-Item -ItemType Directory -Force $Directory | Out-Null
+    foreach ($file in 'tls.crt', 'ca.crt') {
+        Set-Content -Encoding Ascii -NoNewline -Path (Join-Path $Directory $file) -Value $certificate.ExportCertificatePem()
+    }
+    Set-Content -Encoding Ascii -NoNewline -Path (Join-Path $Directory 'tls.key') -Value $key.ExportPkcs8PrivateKeyPem()
+    "self-signed for localhost, lemonade.lemonade.svc, and $($IpAddresses -join ', '), until $($certificate.NotAfter.ToString('yyyy-MM-dd'))"
 }
 
 function Get-ChatBody {
@@ -220,4 +260,4 @@ function Start-WslServer {
     "server at ${wslIp}:6443; Windows at $hostIp from WSL"
 }
 
-Export-ModuleMember -Function * -Variable NodeDir, K3sBin, Distro
+Export-ModuleMember -Function * -Variable NodeDir, K3sBin, Kubeconfig, Distro

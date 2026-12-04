@@ -53,7 +53,7 @@ jobs:
       - name: Lemonade's embeddable build, checked against its pin
         run: |
           Import-Module ./.github/windows-node-spike/spike.psm1
-          Invoke-SpikeCheck 'Lemonade and ORAS downloaded, each matching its SHA-256' { Install-NodePayload }
+          Invoke-SpikeCheck 'Lemonade downloaded, matching its SHA-256' { Install-Lemonade }
 
       - name: lemond.exe as SYSTEM, from a scheduled task, in session 0
         run: |
@@ -163,10 +163,12 @@ jobs:
         name: Lemonade, ORAS, and the model in a local OCI registry
         run: |
           Import-Module ./.github/windows-node-spike/spike.psm1
-          Invoke-SpikeCheck 'Lemonade and ORAS downloaded, each matching its SHA-256' { Install-NodePayload }
+          Invoke-SpikeCheck 'Lemonade downloaded, matching its SHA-256' { Install-Lemonade }
+          Invoke-SpikeCheck 'ORAS downloaded, matching its SHA-256' { Install-Oras }
           Invoke-SpikeCheck "zot at 127.0.0.1:5000 holds $env:MODEL_FILE, pushed with ORAS" { Start-ModelRegistry }
 
-      - name: k3s.exe server, as K3s's Windows CI starts it
+      - &k3s-server
+        name: k3s.exe server, as K3s's Windows CI starts it
         run: |
           Import-Module ./.github/windows-node-spike/spike.psm1
           Invoke-SpikeCheck 'k3s.exe server starts and registers its node' {
@@ -188,7 +190,7 @@ jobs:
           Import-Module ./.github/windows-node-spike/spike.psm1
           $model = 'extra.' + ($env:MODEL_FILE -replace '\.gguf$')
           Invoke-SpikeCheck 'The HostProcess DaemonSet rolls out: an oras pull init container, then lemond.exe' {
-            Get-LemonadeManifest | Invoke-Checked $K3sBin kubectl apply -f -
+            Get-SpikeManifest lemonade-hostprocess.yaml | Invoke-Checked $K3sBin kubectl apply -f -
             Invoke-Checked $K3sBin kubectl rollout status ds/lemonade-windows --timeout=10m
           }
           Invoke-SpikeCheck 'The init container pulled the model with ORAS into the hostPath, matching its pin' {
@@ -219,6 +221,204 @@ jobs:
           Add-SpikeEvidence 'k3s.exe server, last 150 lines' { Get-Content -Tail 150 "$env:RUNNER_TEMP\k3s.log" }
           Add-SpikeEvidence 'zot' { Get-Content -Tail 50 "$env:RUNNER_TEMP\zot.log" }
           Write-SpikeSummary "2. k3s.exe single-node, Lemonade in a HostProcess pod, on $env:RUNNER_LABEL"
+
+  windows-builds:
+    name: The gateway, with control, and the CLI for Windows, from crates/Dockerfile
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build l8s-gateway.exe and l8s.exe with MinGW, and record any compiler errors
+        run: |
+          mkdir -p "$RUNNER_TEMP/l8s"
+          for target in gateway-windows cli-windows; do
+            if ! docker build --progress=plain --target "$target" --output "type=local,dest=$RUNNER_TEMP/$target" crates > "$RUNNER_TEMP/$target.log" 2>&1; then
+              {
+                printf '### %s did not build\n\n```text\n' "$target"
+                grep -E -A15 'error(\[E[0-9]+\])?:' "$RUNNER_TEMP/$target.log" | head -100
+                printf '```\n'
+              } >> "$GITHUB_STEP_SUMMARY"
+              tail -n 100 "$RUNNER_TEMP/$target.log"
+              exit 1
+            fi
+            cp "$RUNNER_TEMP/$target"/*.exe "$RUNNER_TEMP/l8s/"
+          done
+          (cd "$RUNNER_TEMP/l8s" && sha256sum ./*.exe) | sed 's/^/    /' > "$RUNNER_TEMP/sums"
+          { printf '### Lemonnetes for Windows\n\n'; cat "$RUNNER_TEMP/sums"; } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: l8s-windows
+          path: ${{ runner.temp }}/l8s
+          if-no-files-found: error
+          retention-days: 7
+
+  native:
+    name: 5. Lemonnetes natively on k3s.exe, no WSL and no Linux node (${{ matrix.runner }})
+    needs: [build-k3s, windows-builds]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2025, windows-2022]
+    env:
+      RUNNER_LABEL: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: k3s-windows
+          path: ${{ runner.temp }}/k3s
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: l8s-windows
+          path: ${{ runner.temp }}/l8s
+
+      - name: Lemonade and the gateway on the node's hostPath
+        run: |
+          Import-Module ./.github/windows-node-spike/spike.psm1
+          Invoke-SpikeCheck 'Lemonade downloaded, matching its SHA-256' { Install-Lemonade }
+          Invoke-SpikeCheck 'l8s-gateway.exe, built with MinGW, on the hostPath' {
+            New-Item -ItemType Directory -Force "$NodeDir\l8s" | Out-Null
+            Copy-Item "$env:RUNNER_TEMP\l8s\l8s-gateway.exe" "$NodeDir\l8s\"
+            "SHA-256 $((Get-FileHash "$NodeDir\l8s\l8s-gateway.exe").Hash.ToLower())"
+          }
+
+      - *k3s-server
+
+      - name: Lemonnetes on the node, with its CRDs, keys, certificate, Lemonade, and the gateway
+        run: |
+          Import-Module ./.github/windows-node-spike/spike.psm1
+          $env:L8S_KUBECONFIG = $Kubeconfig
+          $l8s = "$env:RUNNER_TEMP\l8s\l8s.exe"
+          $secrets = "$env:RUNNER_TEMP\secrets"
+          New-Item -ItemType Directory -Force $secrets | Out-Null
+          Invoke-SpikeCheck 'l8s crds: the four custom resource definitions, Established' {
+            Invoke-Checked $l8s crds | Invoke-Checked $K3sBin kubectl apply --server-side -f -
+            Invoke-Checked $K3sBin kubectl wait --for=condition=Established --timeout=1m `
+              crd/users.l8s.io crd/sessions.l8s.io crd/models.l8s.io crd/modeldeployments.l8s.io
+          }
+          Invoke-SpikeCheck 'The lemonade namespace, Lemonade''s keys, and the gateway''s certificate' {
+            Invoke-Checked $K3sBin kubectl create namespace lemonade
+            $api = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLower()
+            $admin = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLower()
+            Set-Content -NoNewline -Path "$secrets\admin-api-key" -Value $admin
+            Invoke-Checked $K3sBin kubectl -n lemonade create secret generic lemonade-api-key `
+              "--from-literal=api-key=$api" "--from-literal=admin-api-key=$admin"
+            $node = (Invoke-Checked $K3sBin kubectl get nodes -o json | ConvertFrom-Json).items[0]
+            $env:NODE_NAME = $node.metadata.name
+            $nodeIp = ($node.status.addresses | Where-Object type -EQ InternalIP).address
+            New-GatewayCertificate -Directory "$secrets\tls" -IpAddresses '127.0.0.1', $nodeIp
+            Invoke-Checked $K3sBin kubectl -n lemonade create secret generic lemonade-gateway-tls --type=kubernetes.io/tls `
+              "--from-file=$secrets\tls\tls.crt" "--from-file=$secrets\tls\tls.key" "--from-file=$secrets\tls\ca.crt"
+          }
+          # The gateway reaches an engine at its Service's cluster DNS name, but CoreDNS runs only on Linux and a
+          # HostProcess pod uses the host's resolver, so the name points at this node, where Lemonade listens.
+          Invoke-SpikeCheck 'lemonade-lemonade.lemonade.svc resolves to this node, through the hosts file' {
+            Add-Content -Path "$env:SystemRoot\System32\drivers\etc\hosts" -Value "`n127.0.0.1 lemonade-lemonade.lemonade.svc"
+            "resolves to $((Resolve-DnsName lemonade-lemonade.lemonade.svc -Type A).IPAddress)"
+          }
+          Invoke-SpikeCheck 'Lemonade, the gateway, the engine''s Service, a Model, and a ModelDeployment applied' {
+            Get-SpikeManifest native.yaml | Invoke-Checked $K3sBin kubectl apply -f -
+          }
+          Invoke-SpikeCheck 'Lemonade''s HostProcess Deployment is ready' {
+            Invoke-Checked $K3sBin kubectl -n lemonade rollout status deploy/lemonade --timeout=10m
+            Invoke-Checked $K3sBin kubectl -n lemonade logs deploy/lemonade | Select-String '^l8s:' | ForEach-Object Line
+          }
+          # As the chart's download Job registers an engine of ctxSize 4096, with engineParallel 4.
+          Invoke-SpikeCheck 'Lemonade registers the engine user.qwen3-public and downloads its model, matching the pin' {
+            $definition = @{
+              model_name = 'user.qwen3-public'
+              recipe = 'llamacpp'
+              checkpoints = @{ main = 'unsloth/Qwen3-0.6B-GGUF:Q4_0' }
+              recipe_options = @{ auto_update = $false; ctx_size = 16384; llamacpp_args = '--cache-ram 0 --no-cache-idle-slots --parallel 4' }
+            } | ConvertTo-Json -Depth 5
+            $admin = Get-Content -Raw "$secrets\admin-api-key"
+            Invoke-RestMethod -Method Post -Uri http://127.0.0.1:13305/v1/pull -Headers @{ Authorization = "Bearer $admin" } `
+              -ContentType application/json -Body $definition -TimeoutSec 1200 | Out-Null
+            $file = Get-ChildItem -Recurse -Filter $env:MODEL_FILE "$NodeDir\data\hub" | Select-Object -First 1
+            if (-not $file) { throw "no $env:MODEL_FILE under $NodeDir\data\hub" }
+            $hash = (Get-FileHash -Algorithm SHA256 $file.FullName).Hash
+            if ($hash -ne $env:MODEL_SHA256) { throw "$($file.FullName) is $hash, not $env:MODEL_SHA256" }
+            "$($file.FullName) matches its pin"
+          }
+          Invoke-SpikeCheck 'The gateway''s HostProcess Deployment, with control in it, is ready' {
+            Invoke-Checked $K3sBin kubectl -n lemonade rollout status deploy/lemonade-gateway --timeout=5m
+          }
+          Invoke-SpikeCheck 'Control marks the ModelDeployment Ready, from the engine''s EndpointSlice on this node' {
+            Invoke-Checked $K3sBin kubectl -n lemonade wait --for=condition=Ready modeldeployment/qwen3-public --timeout=5m
+          }
+          foreach ($service in 'default/kubernetes', 'lemonade/lemonade-lemonade') {
+            Invoke-SpikeCheck "The ClusterIP of $service answers on the host" -NonFatal {
+              $namespace, $name = $service -split '/'
+              $spec = (Invoke-Checked $K3sBin kubectl -n $namespace get service $name -o json | ConvertFrom-Json).spec
+              $test = Test-NetConnection -ComputerName $spec.clusterIP -Port $spec.ports[0].port -WarningAction SilentlyContinue
+              if (-not $test.TcpTestSucceeded) { throw "$($spec.clusterIP):$($spec.ports[0].port) doesn't answer" }
+              "$($spec.clusterIP):$($spec.ports[0].port) answers"
+            }
+          }
+
+      - name: A person's key, l8s status, and a chat through the gateway over TLS
+        run: |
+          Import-Module ./.github/windows-node-spike/spike.psm1
+          $env:L8S_KUBECONFIG = $Kubeconfig
+          $l8s = "$env:RUNNER_TEMP\l8s\l8s.exe"
+          $ca = "$env:RUNNER_TEMP\secrets\tls\ca.crt"
+          # Git for Windows' curl uses OpenSSL, which trusts the gateway's own certificate as its CA.
+          $curl = "$env:ProgramFiles\Git\mingw64\bin\curl.exe"
+          $body = "$env:RUNNER_TEMP\chat.json"
+          Get-ChatBody Qwen3-0.6B | Set-Content -NoNewline -Path $body
+          Invoke-SpikeCheck 'l8s user add alice' {
+            Invoke-Checked $l8s user add alice
+            Invoke-Checked $K3sBin kubectl -n lemonade get users.l8s.io alice -o name
+          }
+          Invoke-SpikeCheck 'l8s key create issues alice a key' {
+            $key = Invoke-Checked $l8s key create --user alice --expires 1d | Select-Object -Last 1
+            if ($key -notmatch '^\S{20,}$') { throw "no key in l8s's output: $key" }
+            "a key of $($key.Length) characters"
+          }
+          Invoke-SpikeCheck 'l8s status reports every part ready' {
+            Invoke-Checked $l8s status
+          }
+          Invoke-SpikeCheck 'The gateway refuses a key it never issued' {
+            $code = Invoke-Checked $curl -sS -o NUL -w '%{http_code}' --cacert $ca -H 'Authorization: Bearer not-a-key' `
+              -H 'Content-Type: application/json' --data-binary "@$body" https://localhost:13308/v1/chat/completions
+            if ($code -notin '401', '403') { throw "status $code" }
+            "status $code"
+          }
+          Invoke-SpikeCheck 'A chat completion through the gateway, over TLS with its CA and alice''s key, answered by lemond.exe on the CPU' {
+            $answer = Invoke-Checked $curl -sS --fail-with-body --max-time 1500 --cacert $ca -H "Authorization: Bearer $key" `
+              -H 'Content-Type: application/json' --data-binary "@$body" https://localhost:13308/v1/chat/completions
+            Assert-Answer ($answer | ConvertFrom-Json)
+          }
+
+      - name: Summary
+        if: always()
+        run: |
+          Import-Module ./.github/windows-node-spike/spike.psm1
+          $env:L8S_KUBECONFIG = $Kubeconfig
+          foreach ($part in 'Tools (agent-sandbox is Linux-only)', 'zot, the in-cluster model registry', 'The dashboard') {
+            Add-SpikeResult -Check $part -Result 'not on native Windows yet' -Detail 'left out of this job'
+          }
+          Add-SpikeEvidence 'l8s status' { & "$env:RUNNER_TEMP\l8s\l8s.exe" status }
+          Add-SpikeEvidence 'The ModelDeployment' { & $K3sBin kubectl -n lemonade get modeldeployment qwen3-public -o yaml }
+          Add-SpikeEvidence 'Pods' { & $K3sBin kubectl -n lemonade describe pods }
+          Add-SpikeEvidence 'The gateway, last 100 lines' { & $K3sBin kubectl -n lemonade logs deploy/lemonade-gateway --tail=100 }
+          Add-SpikeEvidence 'Lemonade, last 100 lines' { & $K3sBin kubectl -n lemonade logs deploy/lemonade --tail=100 }
+          Add-SpikeEvidence 'Events' { & $K3sBin kubectl get events -A --sort-by=.lastTimestamp }
+          Add-SpikeEvidence 'k3s.exe server, last 150 lines' { Get-Content -Tail 150 "$env:RUNNER_TEMP\k3s.log" }
+          Write-SpikeSummary "5. Lemonnetes natively on k3s.exe, no WSL and no Linux node, on $env:RUNNER_LABEL"
 
   mixed:
     name: 3. Mixed cluster on one runner, K3s in WSL2 and k3s.exe on the host (optional)
@@ -286,7 +486,7 @@ jobs:
           $model = 'extra.' + ($env:MODEL_FILE -replace '\.gguf$')
           $url = "http://$($env:WINDOWS_IP):13305/v1/chat/completions"
           Invoke-SpikeCheck 'The HostProcess DaemonSet, applied on the Linux side, rolls out on the Windows node' {
-            Get-LemonadeManifest | Invoke-Checked wsl.exe -d $Distro -u root -e k3s kubectl apply -f -
+            Get-SpikeManifest lemonade-hostprocess.yaml | Invoke-Checked wsl.exe -d $Distro -u root -e k3s kubectl apply -f -
             Invoke-Checked wsl.exe -d $Distro -u root -e k3s kubectl rollout status ds/lemonade-windows --timeout=15m
             Invoke-Checked wsl.exe -d $Distro -u root -e k3s kubectl get pods -l app=lemonade-windows -o wide
           }

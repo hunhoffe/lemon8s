@@ -1,0 +1,275 @@
+# Lemonnetes on a Windows node with no Linux at all: Lemonade and the gateway, with control inside it, as
+# HostProcess pods, in the chart's names and labels so l8s finds them. The job creates the namespace, the
+# Secrets lemonade-api-key and lemonade-gateway-tls, and the CRDs first; spike.psm1 fills in the ${...} values.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: lemonade-gateway
+  namespace: lemonade
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: lemonade-gateway
+  namespace: lemonade
+rules:
+  - apiGroups: ["l8s.io"]
+    resources: ["users", "models", "modeldeployments"]
+    verbs: ["list", "watch"]
+  - apiGroups: ["l8s.io"]
+    resources: ["sessions"]
+    verbs: ["delete", "list", "watch"]
+  - apiGroups: ["l8s.io"]
+    resources: ["modeldeployments/status"]
+    verbs: ["patch"]
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: lemonade-gateway
+  namespace: lemonade
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: lemonade-gateway
+subjects:
+  - kind: ServiceAccount
+    name: lemonade-gateway
+    namespace: lemonade
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: l8s-lemonade-lemonade
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: l8s-lemonade-lemonade
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: l8s-lemonade-lemonade
+subjects:
+  - kind: ServiceAccount
+    name: lemonade-gateway
+    namespace: lemonade
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: lemonade
+  namespace: lemonade
+  labels:
+    app.kubernetes.io/name: l8s
+    app.kubernetes.io/instance: lemonade
+    app.kubernetes.io/component: lemonade
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: l8s
+      app.kubernetes.io/instance: lemonade
+      app.kubernetes.io/component: lemonade
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: l8s
+        app.kubernetes.io/instance: lemonade
+        app.kubernetes.io/component: lemonade
+    spec:
+      nodeSelector:
+        kubernetes.io/os: windows
+      hostNetwork: true
+      securityContext:
+        windowsOptions:
+          hostProcess: true
+          runAsUserName: NT AUTHORITY\SYSTEM
+      containers:
+        - name: lemonade
+          image: ${HOSTPROCESS_IMAGE}
+          command: ['C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe', -NoProfile, -NonInteractive, -Command]
+          args:
+            - |
+              $ErrorActionPreference = 'Stop'
+              $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+              Write-Output "l8s: running as $me in session $((Get-Process -Id $PID).SessionId), with USERPROFILE '$env:USERPROFILE'"
+              # lemond reads USERPROFILE for its default directories before it reads its arguments, and fails without it.
+              if (-not $env:USERPROFILE) { $env:USERPROFILE = 'C:\lemonnetes\profile' }
+              $config = 'C:\lemonnetes\data\config'
+              New-Item -ItemType Directory -Force $config | Out-Null
+              @{ models_dir = 'C:\lemonnetes\data\hub'; llamacpp = @{ backend = 'cpu' } } |
+                ConvertTo-Json | Set-Content -Encoding Ascii (Join-Path $config 'config.json')
+              & C:\lemonnetes\lemonade\lemond.exe C:\lemonnetes\data\cache $config --host 0.0.0.0 --port 13305 --no-broadcast
+              exit $LASTEXITCODE
+          env:
+            - name: LEMONADE_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: lemonade-api-key
+                  key: api-key
+            - name: LEMONADE_ADMIN_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: lemonade-api-key
+                  key: admin-api-key
+          ports:
+            - name: http
+              containerPort: 13305
+          readinessProbe:
+            httpGet:
+              path: /live
+              port: 13305
+          volumeMounts:
+            - name: node
+              mountPath: C:\lemonnetes
+      volumes:
+        - name: node
+          hostPath:
+            path: C:\l8s\node
+            type: Directory
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: lemonade-lemonade
+  namespace: lemonade
+  labels:
+    app.kubernetes.io/name: engine
+    app.kubernetes.io/instance: lemonade
+    app.kubernetes.io/component: lemonade
+    app.kubernetes.io/part-of: l8s
+spec:
+  selector:
+    app.kubernetes.io/name: l8s
+    app.kubernetes.io/instance: lemonade
+    app.kubernetes.io/component: lemonade
+  ports:
+    - name: http
+      port: 13305
+      targetPort: 13305
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: lemonade-gateway
+  namespace: lemonade
+  labels:
+    app.kubernetes.io/name: l8s
+    app.kubernetes.io/instance: lemonade
+    app.kubernetes.io/component: gateway
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: l8s
+      app.kubernetes.io/instance: lemonade
+      app.kubernetes.io/component: gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: l8s
+        app.kubernetes.io/instance: lemonade
+        app.kubernetes.io/component: gateway
+    spec:
+      serviceAccountName: lemonade-gateway
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/os: windows
+      hostNetwork: true
+      securityContext:
+        windowsOptions:
+          hostProcess: true
+          runAsUserName: NT AUTHORITY\SYSTEM
+      containers:
+        - name: gateway
+          image: ${HOSTPROCESS_IMAGE}
+          command: ['C:\lemonnetes\l8s\l8s-gateway.exe']
+          # Windows resolves the gateway's /etc/l8s/tls and kube's /var/run/secrets on the drive it runs from.
+          workingDir: 'C:\'
+          env:
+            # On the host's network, the gateway reaches the API server on this node, not through its ClusterIP.
+            - name: KUBERNETES_SERVICE_HOST
+              value: 127.0.0.1
+            - name: KUBERNETES_SERVICE_PORT
+              value: "6443"
+            - name: L8S_MAX_SESSION_DAYS
+              value: "30"
+            - name: L8S_ENGINE_PARALLEL
+              value: "4"
+            - name: LEMONADE_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: lemonade-api-key
+                  key: api-key
+          ports:
+            - name: https
+              containerPort: 13308
+            - name: health
+              containerPort: 13309
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 13308
+              scheme: HTTPS
+            periodSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: 13309
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          volumeMounts:
+            - name: node
+              mountPath: C:\lemonnetes
+              readOnly: true
+            - name: tls
+              mountPath: C:\etc\l8s\tls
+              readOnly: true
+      volumes:
+        - name: node
+          hostPath:
+            path: C:\l8s\node
+            type: Directory
+        - name: tls
+          secret:
+            secretName: lemonade-gateway-tls
+---
+apiVersion: l8s.io/v1alpha1
+kind: Model
+metadata:
+  name: qwen3-0-6b
+  namespace: lemonade
+spec:
+  name: Qwen3-0.6B
+  recipe: llamacpp
+  checkpoints:
+    main:
+      checkpoint: unsloth/Qwen3-0.6B-GGUF:Q4_0
+      files:
+        Qwen3-0.6B-Q4_0.gguf: "${MODEL_SHA256}"
+  approvedFor: []
+---
+apiVersion: l8s.io/v1alpha1
+kind: ModelDeployment
+metadata:
+  name: qwen3-public
+  namespace: lemonade
+spec:
+  node: "${NODE_NAME}"
+  model: qwen3-0-6b
+  trustedFor: []
+  engineService:
+    name: lemonade-lemonade
