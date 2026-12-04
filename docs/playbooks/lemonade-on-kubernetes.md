@@ -141,7 +141,7 @@ This needs K3s v1.36.2 or later, since hosts mount models as image volumes; CI t
    helm install lemonade deploy/chart/lemonnetes --namespace lemonade -f hosts.yaml --set gateway.image=l8s-gateway:dev --timeout 30m
    ```
 
-   Anyone in `registry.clients` may pull from zot, and only the download and ROCm build Jobs push, with a password the chart makes, or the one in `registry.existingSecret`. `l8s status` shows each host's engines, and people get keys with `l8s user add` and `l8s key create`, and connect apps with `l8s env`, as in the README's [Try it](../../README.md#try-it) step 3; apps reach the gateway at the server's address.
+   Anyone in `registry.clients` may pull from zot, and only the download and ROCm build Jobs push, with a password the chart makes, or the one in `registry.existingSecret`. `l8s status` shows each host's engines, and people get keys with `l8s user add` and `l8s key create`, and connect apps with `l8s env`, as in the README's [Try it](../../README.md#try-it) step 3; apps reach the gateway at the server's address. Helm installed this release, not `l8s install`, so first set who issues keys, as [Give each person a key](#give-each-person-a-key) step 5 explains: `export L8S_AS=$USER L8S_AS_GROUPS=l8s:operators`.
 
    After each install and upgrade, `kubectl -n lemonade get l8smodel` shows whether zot holds every image of each served model, in its `Available` condition: `True` with reason `InRegistry`, or `False` with reason `NotInRegistry`, whose message names the images zot lacks. kube-state-metrics' custom-resource configuration can export the condition to a dashboard.
 

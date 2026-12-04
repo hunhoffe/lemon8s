@@ -23,7 +23,7 @@ Run these on the server, from the repository's root.
    engineParallel: 1
    ```
 
-   Both engines serve keys with no tags, so the gateway sends each conversation to one with room, and keeps it there while it has room. Each has one slot of 32,768 tokens, which Claude Code needs, as the agents playbook's [Run the demo](agents-with-coder.md#run-the-demo) says. `./l8s status` shows each host's Lemonade and engine ready once the model is on both.
+   Both engines serve keys with no tags, so the gateway sends each conversation to one with room, and keeps it there while it has room. Each has one slot of 32,768 tokens, which Claude Code needs, as the agents playbook's [Run the demo](agents-with-coder.md#run-the-demo) says. `./l8s status` shows each host's Lemonade and engine ready once the model is on both. Then set who issues keys, as `l8s install` would: `export L8S_AS=$USER L8S_AS_GROUPS=l8s:operators`.
 2. Give Claude Code its workspace. Put the same `models`, `engines`, and `engineParallel` in [demo.yaml](../../deploy/coder/demo.yaml), in place of its own, since the demo's script replaces the release's engines with demo.yaml's. Then run the script against the install, with the host of the first engine. It installs Coder, makes ana its first user, gives ana a Lemonnetes User and a key, and creates ana's workspace, `demo`, with Claude Code's answers capped at 4,096 tokens:
 
    ```bash
