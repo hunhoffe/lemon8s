@@ -308,10 +308,6 @@
                 "runtimeClassName": {
                   "type": "string"
                 },
-                "dnsServiceIP": {
-                  "type": "string",
-                  "pattern": "^([0-9.]+|[0-9a-fA-F:]+)?$"
-                },
                 "resources": {
                   "type": ["object", "null"]
                 }
@@ -350,6 +346,16 @@
               }
             }
           }
+        }
+      }
+    },
+    "clusterDNS": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "serviceIP": {
+          "type": "string",
+          "pattern": "^([0-9.]+|[0-9a-fA-F:]+)?$"
         }
       }
     },

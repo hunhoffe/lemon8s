@@ -163,8 +163,6 @@ tools:
     sandbox:
       # An image with python3, sh, and cat.
       image: docker.io/library/python:3.14-slim-trixie@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604
-      # Cluster DNS's Service address, which a sandbox must fail to reach before it runs. Empty: read at install.
-      dnsServiceIP: ""
       # A RuntimeClass for the sandboxes, such as a VM runtime's. Empty: the default, which shares the host's kernel.
       runtimeClassName: ""
       resources:
@@ -198,6 +196,12 @@ tools:
 # port 443, whatever a name resolves to: private, shared, loopback, link-local, IETF protocol,
 # benchmarking, reserved, and NAT64 ranges, which hold the LAN and, on most clusters, the pods and
 # Services. Add any of the cluster's or the LAN's own addresses outside them.
+# Cluster DNS's Service address, which a new code-runner sandbox must fail to reach before it takes a
+# program. Empty: read at install from kube-system's Service labeled k8s-app: kube-dns; set it where
+# Helm can't read the cluster, as with helm template or a namespace admin.
+clusterDNS:
+  serviceIP: ""
+
 egress:
   excludedCIDRs:
     - 0.0.0.0/8
