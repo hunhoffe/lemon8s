@@ -361,3 +361,16 @@ runs:
       if: inputs.hosts != 'true'
       shell: bash
       run: python -m pytest tests/e2e/test_download.py --upgrades
+
+    - name: The node's memory and CPU, when a step before failed
+      if: failure()
+      shell: bash
+      run: |
+        # On Windows, Kubernetes runs in Rancher Desktop's WSL VM, whose memory the runner's free doesn't show.
+        if [ "$RUNNER_OS" = Windows ]; then
+          timeout 60 rdctl shell free -m || true
+        else
+          timeout 60 free -m || true
+        fi
+        timeout 60 kubectl top node --request-timeout=30s || true
+        timeout 60 kubectl top pod -A --request-timeout=30s || true
