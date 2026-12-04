@@ -207,6 +207,10 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers",
         "smoke: one check of a route, tool, or host behaviour, which every distribution's job runs",
     )
+    config.addinivalue_line(
+        "markers",
+        "alone: takes away what other tests use, or an upgrade would undo it, so CI runs it with no other test at once",
+    )
 
 
 def declared_engines() -> set[str] | None:

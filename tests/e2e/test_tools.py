@@ -519,6 +519,7 @@ def project_now(runner_listed: bool) -> None:
     )
 
 
+@pytest.mark.alone
 def test_a_deleted_tool_is_refused_at_once_and_leaves_the_list_once_agentgateway_reloads(
     gateway, keys
 ):
