@@ -71,7 +71,8 @@ jobs:
           [ "$pushed" = "$(cat "$RUNNER_TEMP/image/digest")" ]
 
       - name: No HIGH or CRITICAL vulnerability with a fix, by Trivy, in either architecture
-        if: ${{ !matrix.again }}
+        # At the tag, matching the draft byte for byte shows these files passed; a newer database could only strand a published release.
+        if: ${{ !matrix.again && github.event_name != 'release' }}
         run: |
           mkdir "$RUNNER_TEMP/oci"
           tar -xf "$RUNNER_TEMP/image/gateway.tar" -C "$RUNNER_TEMP/oci"
@@ -135,7 +136,7 @@ jobs:
           [ "$pushed" = "$(cat "$RUNNER_TEMP/image/docs-fetch-digest")" ]
 
       - name: No HIGH or CRITICAL vulnerability with a fix, by Trivy, in either architecture
-        if: ${{ !matrix.again }}
+        if: ${{ !matrix.again && github.event_name != 'release' }}
         run: |
           mkdir "$RUNNER_TEMP/oci"
           tar -xf "$RUNNER_TEMP/image/docs-fetch.tar" -C "$RUNNER_TEMP/oci"
@@ -355,6 +356,7 @@ jobs:
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       - name: Licenses, advisories, and sources of the crates, by cargo-deny, as Checks runs it
+        if: github.event_name != 'release'
         working-directory: crates
         run: |
           rustup toolchain install
@@ -410,6 +412,7 @@ jobs:
           [ "$(find "$RUNNER_TEMP/sbom" -name '*.spdx.json' | wc -l)" = 6 ]
 
       - name: No HIGH or CRITICAL vulnerability with a fix, by Trivy, in any CLI
+        if: github.event_name != 'release'
         run: |
           docker run --rm -v "$RUNNER_TEMP/release:/release:ro" \
             "$(grep -om1 'docker.io/aquasec/trivy:[^ ]*' .github/pins/Dockerfile)" \

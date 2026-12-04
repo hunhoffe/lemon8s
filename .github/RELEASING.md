@@ -18,7 +18,7 @@ Check: **Releases** has a draft, `v<version>`, marked **Pre-release**, with note
 
 Edit the draft. Below the warning, say in a few lines what changed for people who run Lemonnetes, above the generated list; the first release has no list, so its lines say what it includes. For a breaking change, add the upgrade steps and the expected downtime there too. Keep the warning first and **Set as a pre-release** ticked. Then **Publish release**. In the **Release** run that starts, choose **Review deployments**, then **Approve and deploy**.
 
-The run builds every file again from the tag, and stops unless each matches the draft's byte for byte. Then it pushes the chart, the gateway's image, and the docs fetcher's image to ghcr.io, and attests them and the CLI.
+The run builds every file again from the tag, and stops unless each matches the draft's byte for byte. It doesn't run Trivy or cargo-deny again: they passed these same bytes at the draft, and an advisory published since then would only leave a public release without its chart and images. The weekly **Check** run reports such advisories in the crates. Then it pushes the chart, the gateway's image, and the docs fetcher's image to ghcr.io, and attests them and the CLI.
 
 Check: the run passes; the README's download URLs answer, as `curl -fsSIL -o /dev/null https://github.com/lemonade-sdk/lemonnetes/releases/download/v<version>/l8s-linux-amd64` and the same for `l8s-windows-amd64.exe` show, since they return 404 until the release is published; and [Verify a release](#verify-a-release) succeeds.
 
