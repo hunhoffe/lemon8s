@@ -203,11 +203,25 @@ jobs:
             Invoke-Checked $K3sBin kubectl rollout status ds/lemonade-windows --timeout=10m
           }
           Invoke-SpikeCheck 'The init container pulled the model with ORAS into the hostPath, matching its pin' {
-            Invoke-Checked $K3sBin kubectl logs ds/lemonade-windows -c model | Select-String '^l8s:' | ForEach-Object Line
+            $lines = Get-Content C:\l8s\node\logs\model.log
+            if (-not ($lines -match '^l8s: pulled ')) { throw "its log on the node has no pull: $($lines -join "`n")" }
+            $lines -match '^l8s:'
           }
           Invoke-SpikeCheck 'lemond.exe in the pod: who it runs as' {
-            Wait-Http -Uri http://127.0.0.1:13305/live -Seconds 300
-            Invoke-Checked $K3sBin kubectl logs ds/lemonade-windows -c lemonade | Select-String '^l8s:' | ForEach-Object Line
+            $deadline = (Get-Date).AddSeconds(120)
+            while (-not ((Test-Path C:\l8s\node\logs\lemonade.log) -and (Get-Content C:\l8s\node\logs\lemonade.log) -match '^l8s: running as ')) {
+              if ((Get-Date) -gt $deadline) { throw 'no line from the container in its log on the node after 120 s' }
+              Start-Sleep -Seconds 2
+            }
+            (Get-Content C:\l8s\node\logs\lemonade.log) -match '^l8s: (running as|in )' | Select-Object -First 2
+          }
+          Invoke-SpikeCheck 'lemond.exe in the pod answers /live on 13305' {
+            try {
+              Wait-Http -Uri http://127.0.0.1:13305/live -Seconds 300
+            } catch {
+              throw "$_`nIts log on the node:`n$((Get-Content -Tail 40 C:\l8s\node\logs\lemonade.log) -join "`n")"
+            }
+            'live'
           }
           Invoke-SpikeCheck "Lemonade lists $model from extra_models_dir" {
             $ids = (Invoke-RestMethod http://127.0.0.1:13305/v1/models).data.id
@@ -224,8 +238,9 @@ jobs:
         run: |
           Import-Module ./.github/windows-node-spike/spike.psm1
           Add-SpikeEvidence 'The Lemonade pod' -Exists { & $K3sBin kubectl get daemonset lemonade-windows -o name 2>$null } { & $K3sBin kubectl describe pod -l app=lemonade-windows }
-          Add-SpikeEvidence 'lemond.exe, last 100 lines' -Exists { & $K3sBin kubectl get daemonset lemonade-windows -o name 2>$null } { & $K3sBin kubectl logs ds/lemonade-windows -c lemonade --tail=100 }
-          Add-SpikeEvidence 'The model init container, last 50 lines' -Exists { & $K3sBin kubectl get daemonset lemonade-windows -o name 2>$null } { & $K3sBin kubectl logs ds/lemonade-windows -c model --tail=50 }
+          Add-SpikeEvidence 'lemond.exe, last 100 lines, from kubectl logs' -Exists { & $K3sBin kubectl get daemonset lemonade-windows -o name 2>$null } { & $K3sBin kubectl logs ds/lemonade-windows -c lemonade --tail=100 }
+          Add-SpikeEvidence 'The model init container, last 50 lines, from kubectl logs' -Exists { & $K3sBin kubectl get daemonset lemonade-windows -o name 2>$null } { & $K3sBin kubectl logs ds/lemonade-windows -c model --tail=50 }
+          Add-SpikeNodeLogEvidence
           Add-SpikeEvidence 'Events' -Exists { (& $K3sBin kubectl get --raw /readyz 2>$null) -eq 'ok' } { & $K3sBin kubectl get events -A --sort-by=.lastTimestamp }
           Add-SpikeEvidence 'HNS networks' { hnsdiag list networks }
           Add-SpikeServiceEvidence k3s-server
@@ -348,7 +363,7 @@ jobs:
           }
           Invoke-SpikeCheck 'Lemonade''s HostProcess Deployment is ready' {
             Invoke-Checked $K3sBin kubectl -n lemonade rollout status deploy/lemonade --timeout=10m
-            Invoke-Checked $K3sBin kubectl -n lemonade logs deploy/lemonade | Select-String '^l8s:' | ForEach-Object Line
+            (Get-Content C:\l8s\node\logs\lemonade.log) -match '^l8s: (running as|in )' | Select-Object -First 2
           }
           # As the chart's download Job registers an engine of ctxSize 4096, with engineParallel 4.
           Invoke-SpikeCheck 'Lemonade registers the engine user.qwen3-public and downloads its model, matching the pin' {
@@ -433,6 +448,7 @@ jobs:
           Add-SpikeEvidence 'The gateway, last 100 lines' -Exists { & $K3sBin kubectl -n lemonade get deployment lemonade-gateway -o name 2>$null } { & $K3sBin kubectl -n lemonade logs deploy/lemonade-gateway --tail=100 }
           Add-SpikeEvidence 'Lemonade, last 100 lines' -Exists { & $K3sBin kubectl -n lemonade get deployment lemonade -o name 2>$null } { & $K3sBin kubectl -n lemonade logs deploy/lemonade --tail=100 }
           Add-SpikeEvidence 'Events' -Exists { (& $K3sBin kubectl get --raw /readyz 2>$null) -eq 'ok' } { & $K3sBin kubectl get events -A --sort-by=.lastTimestamp }
+          Add-SpikeNodeLogEvidence
           Add-SpikeServiceEvidence k3s-server
           Write-SpikeSummary "5. Lemonnetes natively on k3s.exe, no WSL and no Linux node, on $env:RUNNER_LABEL"
 
@@ -567,6 +583,7 @@ jobs:
             wsl.exe -d $Distro -u root -e ip -4 addr
             wsl.exe -d $Distro -u root -e ip -4 route
           }
+          Add-SpikeNodeLogEvidence
           Add-SpikeServiceEvidence k3s-agent
           Add-SpikeEvidence 'K3s server in WSL2, last 100 lines' -Exists { Test-SpikeDistro } { wsl.exe -d $Distro -u root -e tail -n 100 /var/log/k3s.log }
           Write-SpikeSummary '3. Mixed cluster: K3s server in WSL2, k3s.exe agent on the windows-2025 host'

@@ -61,6 +61,8 @@ function Add-SpikeEvidence {
     } else {
         'not reached'
     }
+    # GitHub drops an annotation with an empty message, and an empty log is itself a finding.
+    if (-not $text) { $text = '(printed nothing)' }
     $global:LASTEXITCODE = 0
     $markdown = if ($reached) { @("<details><summary>$Title</summary>", '', '```text', $text, '```', '', '</details>', '') } else { @("$($Title): not reached", '') }
     $markdown | Add-Content -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'evidence.md')
@@ -293,6 +295,30 @@ function Assert-SpikeService {
     if (-not $status) { throw (Get-SpikeServiceFailure $Name 'not installed') }
     if ($status -notin 'Running', 'StartPending') { throw (Get-SpikeServiceFailure $Name $status) }
     "the $Name service is $status"
+}
+
+function Add-SpikeNodeLogEvidence {
+    <#
+    .SYNOPSIS
+    Records the logs the HostProcess pods write on the node, and the files kubelet keeps for their logs, to set
+    beside what kubectl logs returns.
+    #>
+    Add-SpikeEvidence "The pods' logs on the node, under $NodeDir\logs" -Exists { Test-Path (Join-Path $NodeDir 'logs') } {
+        foreach ($file in Get-ChildItem (Join-Path $NodeDir 'logs') -Filter *.log) {
+            "== $($file.Name)"
+            Get-Content -Tail 60 $file.FullName
+        }
+    }
+    Add-SpikeEvidence "Kubelet's files for pod logs" -Informational {
+        $roots = @('C:\var\log\pods', (Join-Path (Split-Path -Qualifier $env:GITHUB_WORKSPACE) 'var\log\pods')) | Select-Object -Unique
+        foreach ($root in $roots) {
+            if (Test-Path $root) {
+                Get-ChildItem -Recurse -File $root | ForEach-Object { "$($_.FullName)  $($_.Length) bytes" }
+            } else {
+                "No $root."
+            }
+        }
+    }
 }
 
 function Add-SpikeServiceEvidence {

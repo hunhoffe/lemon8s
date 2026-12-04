@@ -30,16 +30,28 @@ spec:
           args:
             - |
               $ErrorActionPreference = 'Stop'
-              # A HostProcess container sees the host's files, so it reads the node's paths; the volume's mount
-              # shows only whether this containerd maps a hostPath at its mountPath.
-              Write-Output "l8s: in $PWD, CONTAINER_SANDBOX_MOUNT_POINT '$env:CONTAINER_SANDBOX_MOUNT_POINT', the mount at C:\lemonnetes holds oras.exe: $(Test-Path C:\lemonnetes\oras\oras.exe)"
-              $models = 'C:\l8s\node\models'
-              New-Item -ItemType Directory -Force $models | Out-Null
-              & C:\l8s\node\oras\oras.exe pull --plain-http $env:MODEL_REF -o $models
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-              $hash = (Get-FileHash -Algorithm SHA256 (Join-Path $models $env:MODEL_FILE)).Hash
-              if ($hash -ne $env:MODEL_SHA256) { Write-Output "l8s: $env:MODEL_FILE is $hash, not $env:MODEL_SHA256"; exit 1 }
-              Write-Output "l8s: pulled $env:MODEL_REF into $models, SHA-256 $hash"
+              # Each container also writes what it prints to the node, where the job reads it whatever kubectl logs shows.
+              $log = 'C:\l8s\node\logs\model.log'
+              New-Item -ItemType Directory -Force (Split-Path $log) | Out-Null
+              try {
+                # A HostProcess container sees the host's files, so it reads the node's paths; the volume's mount
+                # shows only whether this containerd maps a hostPath at its mountPath.
+                "l8s: in $PWD, CONTAINER_SANDBOX_MOUNT_POINT '$env:CONTAINER_SANDBOX_MOUNT_POINT', the mount at C:\lemonnetes holds oras.exe: $(Test-Path C:\lemonnetes\oras\oras.exe)" |
+                  Tee-Object -FilePath $log -Append
+                $models = 'C:\l8s\node\models'
+                New-Item -ItemType Directory -Force $models | Out-Null
+                # Under Stop, Windows PowerShell turns each line a native command writes to stderr into an error.
+                $ErrorActionPreference = 'Continue'
+                & C:\l8s\node\oras\oras.exe pull --plain-http $env:MODEL_REF -o $models 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath $log -Append
+                $ErrorActionPreference = 'Stop'
+                if ($LASTEXITCODE -ne 0) { throw "oras pull exited $LASTEXITCODE" }
+                $hash = (Get-FileHash -Algorithm SHA256 (Join-Path $models $env:MODEL_FILE)).Hash
+                if ($hash -ne $env:MODEL_SHA256) { throw "$env:MODEL_FILE is $hash, not $env:MODEL_SHA256" }
+                "l8s: pulled $env:MODEL_REF into $models, SHA-256 $hash" | Tee-Object -FilePath $log -Append
+              } catch {
+                "l8s: $_" | Tee-Object -FilePath $log -Append
+                exit 1
+              }
           env:
             - name: MODEL_REF
               value: "${MODEL_REF}"
@@ -57,18 +69,30 @@ spec:
           args:
             - |
               $ErrorActionPreference = 'Stop'
-              $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-              $session = (Get-Process -Id $PID).SessionId
-              Write-Output "l8s: running as $me in session $session, with USERPROFILE '$env:USERPROFILE'"
-              Write-Output "l8s: in $PWD, the mount at C:\lemonnetes holds lemond.exe: $(Test-Path C:\lemonnetes\lemonade\lemond.exe)"
-              # lemond reads USERPROFILE for its default directories before it reads its arguments, and fails without it.
-              if (-not $env:USERPROFILE) { $env:USERPROFILE = 'C:\l8s\node\profile' }
-              $config = 'C:\l8s\node\pod\config'
-              New-Item -ItemType Directory -Force $config | Out-Null
-              @{ extra_models_dir = 'C:\l8s\node\models'; models_dir = 'C:\l8s\node\pod\hub'; ctx_size = 8192; llamacpp = @{ backend = 'cpu' } } |
-                ConvertTo-Json | Set-Content -Encoding Ascii (Join-Path $config 'config.json')
-              & C:\l8s\node\lemonade\lemond.exe C:\l8s\node\pod\cache $config --host 0.0.0.0 --port 13305 --no-broadcast
-              exit $LASTEXITCODE
+              $log = 'C:\l8s\node\logs\lemonade.log'
+              New-Item -ItemType Directory -Force (Split-Path $log) | Out-Null
+              try {
+                $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+                $session = (Get-Process -Id $PID).SessionId
+                "l8s: running as $me in session $session, with USERPROFILE '$env:USERPROFILE'" | Tee-Object -FilePath $log -Append
+                "l8s: in $PWD, the mount at C:\lemonnetes holds lemond.exe: $(Test-Path C:\lemonnetes\lemonade\lemond.exe)" | Tee-Object -FilePath $log -Append
+                "l8s: SystemRoot '$env:SystemRoot', TEMP '$env:TEMP', $((Get-ChildItem env:).Count) environment variables" | Tee-Object -FilePath $log -Append
+                # lemond reads USERPROFILE for its default directories before it reads its arguments, and fails without it.
+                if (-not $env:USERPROFILE) { $env:USERPROFILE = 'C:\l8s\node\profile' }
+                $config = 'C:\l8s\node\pod\config'
+                New-Item -ItemType Directory -Force $config | Out-Null
+                @{ extra_models_dir = 'C:\l8s\node\models'; models_dir = 'C:\l8s\node\pod\hub'; ctx_size = 8192; llamacpp = @{ backend = 'cpu' } } |
+                  ConvertTo-Json | Set-Content -Encoding Ascii (Join-Path $config 'config.json')
+                $ErrorActionPreference = 'Continue'
+                & C:\l8s\node\lemonade\lemond.exe C:\l8s\node\pod\cache $config --host 0.0.0.0 --port 13305 --no-broadcast 2>&1 |
+                  ForEach-Object { "$_" } | Tee-Object -FilePath $log -Append
+                $code = $LASTEXITCODE
+                "l8s: lemond.exe exited $code" | Tee-Object -FilePath $log -Append
+                exit $code
+              } catch {
+                "l8s: $_" | Tee-Object -FilePath $log -Append
+                exit 1
+              }
           volumeMounts:
             - name: node
               mountPath: C:\lemonnetes
