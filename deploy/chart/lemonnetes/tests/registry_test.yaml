@@ -122,6 +122,14 @@ tests:
       - failedTemplate:
           errorPattern: "with zot, set registry.clients"
 
+  - it: refuses a client address without its prefix length
+    template: registry.yaml
+    set:
+      registry.clients: [192.0.2.0]
+    asserts:
+      - failedTemplate:
+          errorPattern: "registry.clients.0.*does not match pattern"
+
   - it: refuses zot without hosts
     template: registry.yaml
     set:
