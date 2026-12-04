@@ -17,6 +17,10 @@ use kube::runtime::wait::await_condition;
 use kube::{Api, Client};
 
 use crate::config::{File, Settings};
+use crate::install::{
+    RANCHER_DESKTOP_ENGINE, RANCHER_DESKTOP_KUBERNETES, check_rancher_desktop,
+    rancher_desktop_settings,
+};
 
 pub const FIELD_MANAGER: &str = "l8s";
 const NODE_TIMEOUT: Duration = Duration::from_mins(5);
@@ -284,6 +288,8 @@ pub enum Step {
         file: Box<File>,
     },
     Kube(Kube),
+    /// Stops unless Rancher Desktop already runs, or will start, at the settings l8s starts it with.
+    RancherDesktop,
 }
 
 impl Step {
@@ -292,7 +298,7 @@ impl Step {
             Step::Run(run) if run.root => "sudo",
             Step::Run(_) => "you",
             Step::Helm(_) => "helm",
-            Step::Check { .. } => "check",
+            Step::Check { .. } | Step::RancherDesktop => "check",
             Step::Write { .. } => "write",
             Step::Kube(_) => "kube",
         }
@@ -314,6 +320,10 @@ impl fmt::Display for Step {
                 serde_json::to_string(file).map_err(|_| fmt::Error)?
             ),
             Step::Kube(kube) => write!(f, "{kube}"),
+            Step::RancherDesktop => write!(
+                f,
+                "stop unless Rancher Desktop, as rdctl list-settings or its settings.json says, runs {RANCHER_DESKTOP_ENGINE} with Kubernetes off or at {RANCHER_DESKTOP_KUBERNETES}"
+            ),
         }
     }
 }
@@ -362,6 +372,9 @@ impl Plan {
                 Step::Run(run) | Step::Helm(run) => run.run()?,
                 Step::Check { path, sha256 } => drop(checked_read(path, sha256)?),
                 Step::Write { path, file } => file.write(path)?,
+                Step::RancherDesktop => {
+                    check_rancher_desktop(rancher_desktop_settings()?.as_ref())?;
+                }
                 Step::Kube(kube) => {
                     if client.is_none() {
                         client = Some(settings.client(false).await?);

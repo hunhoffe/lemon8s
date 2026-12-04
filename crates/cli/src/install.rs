@@ -2,11 +2,12 @@
 //! chart on Windows.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::config::{Chart, File, OPERATORS, Settings};
 use crate::plan::{Kube, Plan, Run, Step};
@@ -19,6 +20,7 @@ pub const K3S_IMAGES: &str = "/var/lib/rancher/k3s/agent/images";
 pub const K3S_KUBECONFIG: &str = "/etc/rancher/k3s/k3s.yaml";
 /// The Kubernetes Rancher Desktop runs, as CI tests it.
 pub const RANCHER_DESKTOP_KUBERNETES: &str = "1.37.1";
+pub const RANCHER_DESKTOP_ENGINE: &str = "containerd";
 pub const RANCHER_DESKTOP_CONTEXT: &str = "rancher-desktop";
 /// How long Rancher Desktop may take to start, as CI allows it; its start can hang on Windows.
 pub const RANCHER_DESKTOP_START: Duration = Duration::from_mins(6);
@@ -97,6 +99,73 @@ impl Host {
             render_gid,
         })
     }
+}
+
+/// Rancher Desktop's settings: `rdctl list-settings`'s while it runs, else those it keeps in
+/// `%LOCALAPPDATA%`, else none, before it first starts.
+pub fn rancher_desktop_settings() -> Result<Option<Value>, String> {
+    let listed = Command::new("rdctl")
+        .arg("list-settings")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    if let Ok(output) = listed
+        && output.status.success()
+    {
+        return serde_json::from_slice(&output.stdout)
+            .map(Some)
+            .map_err(|e| format!("rdctl list-settings: {e}"));
+    }
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+        return Ok(None);
+    };
+    let path = Path::new(&local).join("rancher-desktop/settings.json");
+    match fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// Refuses to start Rancher Desktop at settings that change its Kubernetes, which can remove its
+/// workloads, or its container engine.
+pub fn check_rancher_desktop(settings: Option<&Value>) -> Result<(), String> {
+    let Some(settings) = settings else {
+        return Ok(());
+    };
+    // Rancher Desktop's own defaults fill a settings.json that lacks them.
+    let engine = settings
+        .pointer("/containerEngine/name")
+        .and_then(Value::as_str)
+        .unwrap_or("moby");
+    let on = settings
+        .pointer("/kubernetes/enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let version = settings
+        .pointer("/kubernetes/version")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let mut changes = Vec::new();
+    if engine != RANCHER_DESKTOP_ENGINE {
+        changes.push(format!(
+            "its container engine from {engine} to {RANCHER_DESKTOP_ENGINE}"
+        ));
+    }
+    if on && !version.is_empty() && version != RANCHER_DESKTOP_KUBERNETES {
+        changes.push(format!(
+            "its Kubernetes from {version} to {RANCHER_DESKTOP_KUBERNETES}, which can remove what runs there"
+        ));
+    }
+    if changes.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "l8s install would change Rancher Desktop's settings: {}. To let it, set them yourself, with rdctl set --kubernetes.version={RANCHER_DESKTOP_KUBERNETES} --container-engine.name={RANCHER_DESKTOP_ENGINE} or in its Preferences, and run l8s install again; to install on Rancher Desktop's Kubernetes as it is, run l8s install --no-k3s --cpu",
+        changes.join(", and ")
+    ))
 }
 
 /// Refuses an install whose Helm doesn't run, before any step changes the host: K3s and Rancher
@@ -194,26 +263,7 @@ pub fn plan(
         file.context = None;
     }
     if rancher_desktop {
-        let mut start = Run::new([
-            "rdctl".to_owned(),
-            "start".to_owned(),
-            "--no-modal-dialogs".to_owned(),
-            "--kubernetes.enabled".to_owned(),
-            format!("--kubernetes.version={RANCHER_DESKTOP_KUBERNETES}"),
-            "--container-engine.name=containerd".to_owned(),
-            "--wait".to_owned(),
-            format!(
-                "--wait-timeout={}s",
-                RANCHER_DESKTOP_START
-                    .saturating_sub(Duration::from_secs(30))
-                    .as_secs()
-            ),
-        ]);
-        start.deadline = Some((
-            RANCHER_DESKTOP_START,
-            "Rancher Desktop may be stuck starting: quit it, run wsl --shutdown, and run l8s install again",
-        ));
-        steps.push(Step::Run(start));
+        steps.extend(rancher_desktop_steps());
         file.context = Some(RANCHER_DESKTOP_CONTEXT.to_owned());
     }
     steps.push(Step::Write {
@@ -333,6 +383,30 @@ fn chart_steps(
         deployment: format!("{}-gateway", installed.release),
     }));
     steps
+}
+
+/// Rancher Desktop's settings checked, then its Kubernetes started.
+fn rancher_desktop_steps() -> [Step; 2] {
+    let mut start = Run::new([
+        "rdctl".to_owned(),
+        "start".to_owned(),
+        "--no-modal-dialogs".to_owned(),
+        "--kubernetes.enabled".to_owned(),
+        format!("--kubernetes.version={RANCHER_DESKTOP_KUBERNETES}"),
+        format!("--container-engine.name={RANCHER_DESKTOP_ENGINE}"),
+        "--wait".to_owned(),
+        format!(
+            "--wait-timeout={}s",
+            RANCHER_DESKTOP_START
+                .saturating_sub(Duration::from_secs(30))
+                .as_secs()
+        ),
+    ]);
+    start.deadline = Some((
+        RANCHER_DESKTOP_START,
+        "Rancher Desktop may be stuck starting: quit it, run wsl --shutdown, and run l8s install again",
+    ));
+    [Step::RancherDesktop, Step::Run(start)]
 }
 
 /// K3s's install script, downloaded, then checked and passed to root with `variables`, such as
@@ -555,6 +629,34 @@ mod tests {
         assert!(!plan.to_string().contains("992"));
         let recorded = installed.file.kubeconfig.unwrap();
         assert!(recorded.is_absolute() && recorded.ends_with("kind.yaml"));
+    }
+
+    #[test]
+    fn rancher_desktop_starts_only_at_settings_that_keep_what_runs_there() {
+        let settings = |engine: &str, on: bool, version: &str| {
+            json!({
+                "version": 17,
+                "containerEngine": {"allowedImages": {"enabled": false, "patterns": []}, "name": engine},
+                "kubernetes": {"version": version, "port": 6443, "enabled": on, "options": {"traefik": true, "flannel": true}}
+            })
+        };
+        assert_eq!(check_rancher_desktop(None), Ok(()));
+        let ok = |s: Value| check_rancher_desktop(Some(&s));
+        assert_eq!(ok(settings("containerd", true, "1.37.1")), Ok(()));
+        assert_eq!(ok(settings("containerd", false, "1.33.5")), Ok(()));
+        assert_eq!(ok(settings("containerd", true, "")), Ok(()));
+        assert!(
+            ok(settings("containerd", true, "1.37.2"))
+                .unwrap_err()
+                .contains("its Kubernetes from 1.37.2 to 1.37.1")
+        );
+        assert!(
+            ok(json!({"version": 17}))
+                .unwrap_err()
+                .contains("its container engine from moby to containerd")
+        );
+        let both = ok(settings("moby", true, "1.34.6")).unwrap_err();
+        golden("install-rancher-desktop-changed", &format!("{both}\n"));
     }
 
     #[test]
