@@ -132,6 +132,9 @@ engines; otherwise the one on node, holding every engine. */}}
 {{- if not .Values.zot.enabled }}
 {{- fail "with hosts, set zot.enabled=true: the download and ROCm build Jobs push each host's models and build there" }}
 {{- end }}
+{{- if not (or .Values.zot.nodeSelector .Values.zot.affinity) }}
+{{- fail (printf "with hosts, set zot.nodeSelector to the node that runs the registry, the one registry.address names, such as kubernetes.io/hostname: %s, so zot's volume and its port stay on that node" .Values.node) }}
+{{- end }}
 {{- if and .Release.IsUpgrade (lookup "apps/v1" "Deployment" .Release.Namespace .Release.Name) }}
 {{- fail "this install runs on one host, and an upgrade can't add hosts, since the download Job runs before the registry exists: uninstall it, which keeps its models' volume, then install with hosts" }}
 {{- end }}

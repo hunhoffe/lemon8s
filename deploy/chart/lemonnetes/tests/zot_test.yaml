@@ -34,6 +34,13 @@ tests:
           count: 0
         template: charts/zot/templates/serviceaccount.yaml
 
+  - it: keeps zot on the node its nodeSelector names
+    template: charts/zot/templates/statefulset.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.nodeSelector
+          value: {kubernetes.io/hostname: server-a}
+
   - it: renders none of zot's helm test pods, which run alpine by tag
     asserts:
       - hasDocuments:

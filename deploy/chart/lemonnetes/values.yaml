@@ -52,7 +52,7 @@ zot:
   persistence: true
   pvc:
     storage: 200Gi
-  # On the server's address only, where pulls keep the node's own address.
+  # On the address of the node that runs the registry only, where pulls keep the node's own address.
   service:
     type: NodePort
     nodePort: 30500
@@ -102,7 +102,8 @@ zot:
     capabilities:
       drop:
         - ALL
-  # Keeps zot on the server.
+  # With hosts, the node that runs the registry, which registry.address names, such as
+  # kubernetes.io/hostname: <node>; or affinity in its place.
   nodeSelector: {}
   # Off: helm test's pods would run alpine by tag, not by digest.
   test:
