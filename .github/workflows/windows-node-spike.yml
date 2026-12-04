@@ -404,11 +404,13 @@ jobs:
           $env:L8S_KUBECONFIG = $Kubeconfig
           $l8s = "$env:RUNNER_TEMP\l8s\l8s.exe"
           $ca = "$env:RUNNER_TEMP\secrets\tls\ca.crt"
-          # Git for Windows' curl uses OpenSSL, which trusts the gateway's own certificate as its CA.
-          $curl = "$env:ProgramFiles\Git\mingw64\bin\curl.exe"
-          $body = "$env:RUNNER_TEMP\chat.json"
-          Get-ChatBody Qwen3-0.6B | Set-Content -NoNewline -Path $body
+          $chat = 'https://localhost:13308/v1/chat/completions'
           Invoke-SpikeCheck 'The k3s.exe server service is still running' { Assert-SpikeService k3s-server }
+          # As a Windows app trusts the gateway: its certificate in the machine's trusted roots, which .NET checks.
+          Invoke-SpikeCheck 'The gateway''s CA, trusted as a root of this machine' {
+            $root = Import-Certificate -FilePath $ca -CertStoreLocation Cert:\LocalMachine\Root
+            "$($root.Subject), thumbprint $($root.Thumbprint)"
+          }
           Invoke-SpikeCheck 'l8s user add alice' {
             Invoke-Checked $l8s user add alice
             Invoke-Checked $K3sBin kubectl -n lemonade get users.l8s.io alice -o name
@@ -423,15 +425,14 @@ jobs:
             Invoke-Checked $l8s status
           }
           Invoke-SpikeCheck 'The gateway refuses a key it never issued' {
-            $code = Invoke-Checked $curl -sS -o NUL -w '%{http_code}' --cacert $ca -H 'Authorization: Bearer not-a-key' `
-              -H 'Content-Type: application/json' --data-binary "@$body" https://localhost:13308/v1/chat/completions
-            if ($code -notin '401', '403') { throw "status $code" }
-            "status $code"
+            $refused = Invoke-WebRequest -Method Post -Uri $chat -Headers @{ Authorization = 'Bearer not-a-key' } `
+              -ContentType application/json -Body (Get-ChatBody Qwen3-0.6B) -SkipHttpErrorCheck -TimeoutSec 60
+            if ($refused.StatusCode -notin 401, 403) { throw "status $($refused.StatusCode): $($refused.Content)" }
+            "status $($refused.StatusCode)"
           }
           Invoke-SpikeCheck 'A chat completion through the gateway, over TLS with its CA and alice''s key, answered by lemond.exe on the CPU' {
-            $answer = Invoke-Checked $curl -sS --fail-with-body --max-time 1500 --cacert $ca -H "Authorization: Bearer $key" `
-              -H 'Content-Type: application/json' --data-binary "@$body" https://localhost:13308/v1/chat/completions
-            Assert-Answer ($answer | ConvertFrom-Json)
+            Assert-Answer (Invoke-RestMethod -Method Post -Uri $chat -Headers @{ Authorization = "Bearer $key" } `
+              -ContentType application/json -Body (Get-ChatBody Qwen3-0.6B) -TimeoutSec 1500)
           }
 
       - name: Summary
