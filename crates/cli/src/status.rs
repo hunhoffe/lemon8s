@@ -293,15 +293,32 @@ impl Shell {
         match self {
             Shell::Sh => format!("export {name}='{}'\n", value.replace('\'', r"'\''")),
             Shell::Powershell => {
-                // PowerShell also ends a single-quoted string at U+2018 to U+201B.
-                let quoted: String = value
-                    .chars()
-                    .flat_map(|c| {
-                        let twice = c == '\'' || ('\u{2018}'..='\u{201B}').contains(&c);
-                        std::iter::repeat_n(c, if twice { 2 } else { 1 })
-                    })
-                    .collect();
-                format!("$env:{name} = '{quoted}'\n")
+                // PowerShell decodes a native command's output in the console's code page, and
+                // Invoke-Expression runs each line alone, so all but printable ASCII goes as
+                // [char] codes, which also leaves no quote but ' to double.
+                let mut pieces: Vec<String> = Vec::new();
+                for unit in value.encode_utf16() {
+                    let Some(byte) = u8::try_from(unit)
+                        .ok()
+                        .filter(|b| (b' '..=b'~').contains(b))
+                    else {
+                        pieces.push(format!("[char]0x{unit:04X}"));
+                        continue;
+                    };
+                    let text = if byte == b'\'' {
+                        "''".to_owned()
+                    } else {
+                        char::from(byte).to_string()
+                    };
+                    match pieces.last_mut().filter(|last| last.ends_with('\'')) {
+                        Some(quoted) => quoted.insert_str(quoted.len() - 1, &text),
+                        None => pieces.push(format!("'{text}'")),
+                    }
+                }
+                if pieces.first().is_none_or(|first| !first.starts_with('\'')) {
+                    pieces.insert(0, "''".to_owned());
+                }
+                format!("$env:{name} = {}\n", pieces.join(" + "))
             }
         }
     }
@@ -880,7 +897,17 @@ mod tests {
         assert_eq!(Shell::Powershell.set("A", "it's"), "$env:A = 'it''s'\n");
         assert_eq!(
             Shell::Powershell.set("A", "it\u{2019}s; rm"),
-            "$env:A = 'it\u{2019}\u{2019}s; rm'\n"
+            "$env:A = 'it' + [char]0x2019 + 's; rm'\n"
+        );
+        assert_eq!(
+            Shell::Powershell.set("L8S_CA", r"C:\Users\José\AppData\Roaming\l8s\ca.pem"),
+            r"$env:L8S_CA = 'C:\Users\Jos' + [char]0x00E9 + '\AppData\Roaming\l8s\ca.pem'"
+                .to_owned()
+                + "\n"
+        );
+        assert_eq!(
+            Shell::Powershell.set("A", "\u{1F34B}\n"),
+            "$env:A = '' + [char]0xD83C + [char]0xDF4B + [char]0x000A\n"
         );
     }
 
