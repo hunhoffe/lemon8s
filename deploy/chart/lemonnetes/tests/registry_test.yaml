@@ -384,6 +384,7 @@ tests:
     template: registry.yaml
     set:
       hosts: null
+      engines: null
       deviceGroups: [992]
       zot.enabled: false
     asserts:

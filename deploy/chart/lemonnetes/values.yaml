@@ -15,7 +15,8 @@ engines: []
 # Requests each engine works on at once, and a llama.cpp engine's slots, each of the engine's ctxSize.
 engineParallel: 4
 
-# Host memory each engine's process takes beyond the GPU's, in MiB, which Lemonade's pod requests.
+# Host memory each engine's process takes beyond the GPU's, in MiB, which Lemonade's pod requests; on
+# the CPU, also its weights and KV cache: docs/playbooks/models.md, Size engines.
 engineMemoryMiB: 1024
 
 # With the gateway, the PriorityClass value of its pod and Lemonade's, which never preempts. 0: none.
@@ -62,11 +63,26 @@ zot:
     scheme: HTTPS
   mountConfig: true
   # A layer is a model file or a build, up to tens of GB, so a push or a pull gets an hour, not zot's default minute.
+  # Each repository keeps the tag the chart's Jobs last checked, which is the current release's, and
+  # the last two pushed, for a rollback; zot's hourly collection deletes the rest.
   configFiles:
     config.json: |-
       {
         "distSpecVersion": "1.1.1",
-        "storage": {"rootDirectory": "/var/lib/registry", "dedupe": false, "gc": true},
+        "storage": {
+          "rootDirectory": "/var/lib/registry",
+          "dedupe": false,
+          "gc": true,
+          "retention": {
+            "policies": [
+              {
+                "repositories": ["**"],
+                "deleteUntagged": true,
+                "keepTags": [{"patterns": [".*"], "mostRecentlyPulledCount": 1, "mostRecentlyPushedCount": 2}]
+              }
+            ]
+          }
+        },
         "http": {
           "address": "0.0.0.0",
           "port": "5000",
@@ -233,9 +249,10 @@ sessions:
 # Make the cluster-scoped objects; false when a cluster admin applies them for a namespace admin.
 clusterResources: true
 
-# Devices for Lemonade's pod and the download Job, by resource name; 0 leaves one out, and null runs on the CPU.
-devices:
-  amd.com/gpu: 1
+# Devices for Lemonade's pod and the download Job, by resource name. Unset, one amd.com/gpu; a map
+# replaces it, such as {amd.com/gpu-pro-w7900: 1} under the device plugin's product naming; 0 leaves
+# one out, and null runs on the CPU. Left out here, since a default would merge with your map.
+# devices: {amd.com/gpu: 1}
 
 # The host groups that may open those devices, such as the render group's ID; [] if none.
 deviceGroups: null

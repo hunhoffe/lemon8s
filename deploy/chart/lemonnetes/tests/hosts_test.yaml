@@ -136,7 +136,7 @@ tests:
               name: lemonade-lemonade-host-b
         documentSelector:
           path: metadata.name
-          value: lemonade-qwen-b-47ecfe76
+          value: lemonade-qwen-b-a222779f
 
   - it: gives each host's Lemonade only its engines, their models, and its backend
     template: configmap.yaml

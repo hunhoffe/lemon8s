@@ -19,10 +19,13 @@
 {{- end }}
 
 {{- /* The engines in values, as JSON. With the gateway and none set, one for each model that serves
-chat, for the public label, at a context that fits a 4B model's four slots in a few GiB. */}}
+chat, for the public label: on a device, at a context that holds an agent's first request, 16,384,
+whose four slots take at most 9 GiB of KV cache for a catalog model; on the CPU, where that cache
+takes host memory, 4,096. */}}
 {{- define "l8s.engines" -}}
 {{- $engines := .Values.engines | default list }}
 {{- if and .Values.gateway.enabled (not $engines) }}
+{{- $ctxSize := ternary 4096 16384 (or (eq .Values.backend "cpu") (empty (include "l8s.devices" . | fromJson))) }}
 {{- range include "l8s.models" . | fromJsonArray }}
 {{- $labels := .labels | default list }}
 {{- if and (has .recipe (list "llamacpp" "llamacpp-hrx" "vllm" "flm")) (eq (len (without $labels "embeddings" "embedding" "reranking")) (len $labels)) }}
@@ -31,7 +34,7 @@ chat, for the public label, at a context that fits a 4B model's four slots in a 
 {{- if or (ne $name .name) (gt (len $name) 40) (regexMatch "-[0-9a-f]{6}$" $name) }}
 {{- $name = printf "%s-%s" ($name | trunc 33 | trimSuffix "-") (sha256sum .name | trunc 6) }}
 {{- end }}
-{{- $engines = append $engines (dict "name" $name "model" .name "tags" list "ctxSize" 4096) }}
+{{- $engines = append $engines (dict "name" $name "model" .name "tags" list "ctxSize" $ctxSize) }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -84,10 +87,11 @@ seccompProfile:
   type: RuntimeDefault
 {{- end }}
 
-{{- /* The devices with a count, as JSON, which Lemonade's pod and the download Job's both request. */}}
+{{- /* The devices with a count, as JSON, which Lemonade's pod and the download Job's both request;
+one amd.com/gpu unless devices is set, so a map of your own replaces it rather than joining it. */}}
 {{- define "l8s.devices" -}}
 {{- $devices := dict }}
-{{- range $name, $count := .Values.devices }}
+{{- range $name, $count := ternary .Values.devices (dict "amd.com/gpu" 1) (hasKey .Values "devices") }}
 {{- if $count }}
 {{- $_ := set $devices $name $count }}
 {{- end }}
@@ -110,12 +114,15 @@ engines; otherwise the one on node, holding every engine. */}}
 {{- $engines := include "l8s.engines" . | fromJsonArray }}
 {{- $lemonades := list }}
 {{- if not .Values.hosts }}
+{{- $node := include "l8s.node" . }}
 {{- range $engines }}
 {{- if .host }}
 {{- fail (printf "engine %s names a host, so list it in hosts" .name) }}
 {{- end }}
+{{- $_ := set . "node" $node }}
+{{- $_ := set . "service" (printf "%s-lemonade" $.Release.Name) }}
 {{- end }}
-{{- $lemonades = append $lemonades (dict "name" .Release.Name "node" (include "l8s.node" .) "host" "" "service" (printf "%s-lemonade" .Release.Name) "config" (printf "%s-defaults" .Release.Name) "devices" (include "l8s.devices" . | fromJson) "backend" .Values.backend "engines" $engines) }}
+{{- $lemonades = append $lemonades (dict "name" .Release.Name "node" $node "host" "" "service" (printf "%s-lemonade" .Release.Name) "config" (printf "%s-defaults" .Release.Name) "devices" (include "l8s.devices" . | fromJson) "backend" .Values.backend "engines" $engines) }}
 {{- else }}
 {{- if not .Values.gateway.enabled }}
 {{- fail "hosts needs the gateway, which sends each request to its engine's host: set gateway.enabled=true" }}
@@ -231,6 +238,8 @@ engines; otherwise the one on node, holding every engine. */}}
 {{- $on := list }}
 {{- range $engines }}
 {{- if eq .host $host }}
+{{- $_ := set . "node" $host }}
+{{- $_ := set . "service" $service }}
 {{- $on = append $on . }}
 {{- end }}
 {{- end }}
@@ -447,14 +456,18 @@ otherwise every tag its engines serve. */}}
 {{- $approved | uniq | sortAlpha | toJson }}
 {{- end }}
 
-{{- /* An engine's name also carries its label, its tags and its model's approvals, so a new label
-makes a new engine, and data of one label never reaches an engine that held another's. */}}
-{{- define "l8s.deploymentObject" -}}
+{{- /* A ModelDeployment's spec, as JSON, for an engine from l8s.lemonades, which sets its node and Service. */}}
+{{- define "l8s.deploymentSpec" -}}
 {{- $root := index . 0 }}
 {{- $engine := index . 1 }}
-{{- $model := include "l8s.modelObject" (list $root $engine.model) }}
-{{- $label := list ($engine.tags | default list | uniq | sortAlpha) (include "l8s.approvedFor" (list $root $engine.model) | fromJsonArray) | toJson }}
-{{- printf "%s-%s-%s" $root.Release.Name $engine.name (sha256sum (printf "%s/%s/%s" ($engine.host | default (include "l8s.node" $root)) $model $label) | trunc 8) }}
+{{- toJson (dict "node" $engine.node "model" (include "l8s.modelObject" (list $root $engine.model)) "trustedFor" ($engine.tags | default list | uniq | sortAlpha) "engineService" (dict "name" $engine.service)) }}
+{{- end }}
+
+{{- /* Named by its whole spec, which never changes, so any change to it makes a new one; the spec holds
+the engine's label, its tags and its model's approvals through the Model's name, so a new label makes
+a new engine, and data of one label never reaches an engine that held another's. */}}
+{{- define "l8s.deploymentObject" -}}
+{{- printf "%s-%s-%s" (index . 0).Release.Name (index . 1).name (include "l8s.deploymentSpec" . | sha256sum | trunc 8) }}
 {{- end }}
 
 {{- define "l8s.tlsSource" -}}
@@ -597,9 +610,15 @@ in Lemonade's JSON, and each role's pins, for sha256sum -c. */}}
 {{- /* As many slots as the gateway sends at once, each with the engine's whole context. */}}
 {{- $slots := printf "--parallel %d" (int $root.Values.engineParallel) }}
 {{- /* No host-memory prompt cache, which can restore one conversation into another (llama.cpp issue 27148). */}}
-{{- $cache := "--cache-ram 0 --no-cache-idle-slots" }}
+{{- $cache := "--cache-ram 0" }}
+{{- /* An embedding or reranking input can't be split across batches, so the batch holds a whole slot's context, past llama-server's 512 tokens. */}}
+{{- $batch := "" }}
+{{- $labels := $model.labels | default list }}
+{{- if and (ne (len (without $labels "embeddings" "embedding" "reranking")) (len $labels)) (not (regexMatch "(^|\\s)[\"']?(-b|--batch-size|-ub|--ubatch-size)[\"']?(\\s|=|$)" $args)) }}
+{{- $batch = printf "-b %d -ub %d" (int $engine.ctxSize) (int $engine.ctxSize) }}
+{{- end }}
 {{- $_ := set $options "ctx_size" (mul $engine.ctxSize $root.Values.engineParallel) }}
-{{- $_ := set $options $argsOption (join " " (compact (list $args $cache $slots))) }}
+{{- $_ := set $options $argsOption (join " " (compact (list $args $batch $cache $slots))) }}
 {{- end }}
 {{- $definition := dict "model_name" (printf "user.%s" (include "l8s.deploymentObject" (list $root $engine))) "recipe" $model.recipe "checkpoints" $checkpoints "recipe_options" $options }}
 {{- with $model.source }}

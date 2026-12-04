@@ -62,7 +62,7 @@ To configure Lemonade:
 - **`backend`:** the llama.cpp build: `auto`, `vulkan`, `rocm`, `cuda`, or `cpu`.
 - **`settings`:** Lemonade's settings, by their `config.json` names, such as `ctx_size` or `llamacpp.vulkan_args`.
 - **`recipeOptions`:** a model's own options, such as `ctx_size` or `llamacpp_args`.
-- **What the chart sets:** it refuses `settings.offline`, always on, and `settings.port`; use `service.port`. Lemonade's pod drops a saved `model_catalogs`, `telemetry`, or `cloud_providers` at each start, since they'd reach the network, and turns every model's `auto_update` off. An engine's `ctx_size` is its `ctxSize` times `engineParallel`; with engines, `max_loaded_models` defaults to their count. Every `llamacpp` and `llamacpp-hrx` model runs with `--cache-ram 0`, with or without the gateway, and its engines also with `--no-cache-idle-slots` ([why](../design.md#llamacpps-host-memory-cache-off)), after the model's own arguments. The chart refuses `--cache-ram` in any model's `llamacpp_args` or `hrx_args`, and slots or `--cache-idle-slots` in a model an engine serves, quoted or not, as `l8s models load` does in `--llamacpp-args`, `--hrx-args`, or `--rocmfpx-args`, after whose arguments it adds `--cache-ram 0`, since they replace the ones the chart registered. For a model an engine serves, `l8s models load` refuses `--llamacpp-args`, `--hrx-args`, `--rocmfpx-args`, and `--save-options` outright, since they'd replace the engine's; set `recipeOptions.llamacpp_args` or `hrx_args`, and `engineParallel`, in values.
+- **What the chart sets:** it refuses `settings.offline`, always on, and `settings.port`; use `service.port`. Lemonade's pod drops a saved `model_catalogs`, `telemetry`, or `cloud_providers` at each start, since they'd reach the network, and turns every model's `auto_update` off. An engine's `ctx_size` is its `ctxSize` times `engineParallel`; with engines, `max_loaded_models` defaults to their count. Every `llamacpp` and `llamacpp-hrx` model runs with `--cache-ram 0`, with or without the gateway ([why](../design.md#llamacpps-host-memory-cache-off)), after the model's own arguments. An engine of a model labeled `embeddings` or `reranking` also gets `-b` and `-ub` of its `ctxSize`, since llama-server can't split one input across batches and otherwise refuses one past 512 tokens; a model that sets either keeps its own. The chart refuses `--cache-ram` in any model's `llamacpp_args` or `hrx_args`, and slots or `--cache-idle-slots` in a model an engine serves, quoted or not, as `l8s models load` does in `--llamacpp-args`, `--hrx-args`, or `--rocmfpx-args`, after whose arguments it adds `--cache-ram 0`, since they replace the ones the chart registered. For a model an engine serves, `l8s models load` refuses `--llamacpp-args`, `--hrx-args`, `--rocmfpx-args`, and `--save-options` outright, since they'd replace the engine's; set `recipeOptions.llamacpp_args` or `hrx_args`, and `engineParallel`, in values.
 
 ## Size engines
 
@@ -73,6 +73,20 @@ Each engine is a full copy of its model in the GPU's memory, with KV cache for `
 | Qwen3-4B-Instruct-2507, Q4_K_M | about 3.9 GiB | about 1.1 GiB | about 7.3 GiB | about 8 |
 | Qwen3-30B-A3B-Instruct-2507, Q4_K_M | about 18.3 GiB | about 0.75 GiB | about 20.6 GiB | 3 |
 
-KV cache is computed from each model's layers and KV heads. A lower `engineParallel` fits more engines, with more requests waiting at the gateway. An engine past the GPU's memory still loads, into the host's, and runs slower ([findings](../findings.md#past-the-gtt-cap-a-new-engine-still-loads-with-no-warning-and-runs-slower-from-ordinary-memory)).
+KV cache is computed from each model's layers and KV heads. A default engine has a `ctxSize` of 16,384 on a device and 4,096 on the CPU; agents need at least 16,384, since Claude Code's first request alone is about 9,500 tokens. Per token, in f16, from each catalog model's attention layers, KV heads, and head size, counting only the layers that attend to the whole context:
+
+| Catalog model | KV cache per token | For 4 requests of 16,384 tokens |
+| --- | --- | --- |
+| Qwen3-0.6B, Llama-3.2-3B-Instruct | 112 KiB | 7 GiB |
+| Qwen3-4B-Instruct-2507 | 144 KiB | 9 GiB |
+| Qwen3-30B-A3B-Instruct-2507, Qwen3-Coder-30B-A3B-Instruct | 96 KiB | 6 GiB |
+| Phi-4-mini-instruct | 128 KiB | 8 GiB |
+| gpt-oss-120b, 18 of 36 layers | 36 KiB | 2.25 GiB |
+| gpt-oss-20b, 12 of 24 layers | 24 KiB | 1.5 GiB |
+| Qwen3.6-35B-A3B, 10 of 40 layers; Gemma-3-4b-it, 5 of 34 layers | 20 KiB | 1.25 GiB |
+
+The other layers of the last four keep a fixed window or state per request, whatever the context.
+
+With the gateway, Lemonade's pod requests `engineMemoryMiB` of host memory per engine, 1,024 by default, which covers an engine on a device. On the CPU, the weights and the KV cache are host memory too, so set `engineMemoryMiB` to the largest engine's: for Qwen3-4B-Instruct-2507 at the CPU's default `ctxSize`, 2,382 MiB of weights and 2,304 MiB of KV cache, so at least 4,686, before llama.cpp's working buffers. Otherwise the scheduler places more on the node than it holds, and the kernel's OOM killer may end every engine. A lower `engineParallel` fits more engines, with more requests waiting at the gateway. An engine past the GPU's memory still loads, into the host's, and runs slower ([findings](../findings.md#past-the-gtt-cap-a-new-engine-still-loads-with-no-warning-and-runs-slower-from-ordinary-memory)).
 
 An engine's label is its tags within its model's `approvedFor`, which defaults to every tag the model's engines serve. Changing either makes a new Model and new engines under new names. Old engines keep their label until the upgrade deletes them, and new ones take work once the old Model is gone. The upgrade restarts Lemonade, ending the old engines' processes and caches, so no engine holds data of two labels. The old registration stays on the volume until `kubectl -n lemonade exec deploy/lemonade -- lemonade delete user.<its name>`.
