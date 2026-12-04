@@ -55,8 +55,8 @@ const INSTALL_NAMESPACE: &str = "lemonade";
 const CONTROL_ACCOUNT: &str = "l8s-control";
 /// The group `rbac.json` and `admission.json` let create sessions, and no one else.
 const OPERATORS: &str = "l8s:operators";
-const READY_GATE: &str = "l8s.io/test-ready";
-const HOLD: &str = "l8s.io/test-hold";
+const READY_GATE: &str = "l8s.lemonade-server.ai/test-ready";
+const HOLD: &str = "l8s.lemonade-server.ai/test-hold";
 const READY: [(&str, &str, &str); 2] = [
     ("Accepted", "True", "Applied"),
     ("Ready", "True", "EngineReady"),
@@ -242,7 +242,7 @@ impl Cluster {
             &serde_json::from_value::<Service>(json!({
                 "metadata": {"name": name},
                 "spec": {
-                    "selector": {"l8s.io/test-engine": name},
+                    "selector": {"l8s.lemonade-server.ai/test-engine": name},
                     "ports": [{"port": 8080}],
                 },
             }))
@@ -251,7 +251,7 @@ impl Cluster {
         .await;
         self.create(
             &serde_json::from_value::<Pod>(json!({
-                "metadata": {"name": name, "labels": {"l8s.io/test-engine": name}},
+                "metadata": {"name": name, "labels": {"l8s.lemonade-server.ai/test-engine": name}},
                 "spec": {
                     "nodeName": self.node,
                     "readinessGates": [{"conditionType": READY_GATE}],
@@ -665,7 +665,7 @@ async fn the_api_server_enforces_the_model_rules() {
         ),
     ] {
         let object = json!({
-            "apiVersion": "l8s.io/v1alpha1",
+            "apiVersion": "l8s.lemonade-server.ai/v1alpha1",
             "kind": "Model",
             "metadata": {"name": "refused"},
             "spec": {"name": MODEL, "recipe": "llamacpp", "checkpoints": checkpoints,
@@ -682,7 +682,7 @@ async fn the_api_server_enforces_the_model_rules() {
         assert!(message.contains(refused), "{refused}: {message}");
     }
     let unpinned = json!({
-        "apiVersion": "l8s.io/v1alpha1",
+        "apiVersion": "l8s.lemonade-server.ai/v1alpha1",
         "kind": "Model",
         "metadata": {"name": "unpinned"},
         "spec": {"name": "Qwen3-0.6B-vLLM", "recipe": "vllm", "approvedFor": [],
@@ -1023,7 +1023,7 @@ async fn an_engine_is_ready_only_while_its_pod_is_and_its_status_says_so() {
             DEPLOYMENT,
             &PatchParams::apply("another-writer"),
             &Patch::Apply(json!({
-                "apiVersion": "l8s.io/v1alpha1",
+                "apiVersion": "l8s.lemonade-server.ai/v1alpha1",
                 "kind": "ModelDeployment",
                 "status": {"conditions": [{
                     "type": "Scheduled", "status": "True", "reason": "Placed", "message": "",
@@ -1247,7 +1247,7 @@ async fn the_api_server_enforces_the_tool_rules() {
     );
     let tool = |name: &str, spec: Value| {
         serde_json::from_value::<DynamicObject>(json!({
-            "apiVersion": "l8s.io/v1alpha1",
+            "apiVersion": "l8s.lemonade-server.ai/v1alpha1",
             "kind": "Tool",
             "metadata": {"name": name},
             "spec": spec,
@@ -1415,7 +1415,7 @@ async fn only_operators_create_sessions_each_with_one_user_owner() {
         .create(
             &serde_json::from_value::<Role>(json!({
                 "metadata": {"name": "session-writer"},
-                "rules": [{"apiGroups": ["l8s.io"], "resources": ["sessions"], "verbs": ["create"]}],
+                "rules": [{"apiGroups": ["l8s.lemonade-server.ai"], "resources": ["sessions"], "verbs": ["create"]}],
             }))
             .unwrap(),
         )

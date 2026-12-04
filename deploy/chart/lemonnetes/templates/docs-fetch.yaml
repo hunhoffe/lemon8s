@@ -146,7 +146,7 @@ spec:
     metadata:
       labels:
         {{- include "l8s.docsFetchSelectorLabels" . | nindent 8 }}
-        l8s.io/tool-server: "true"
+        l8s.lemonade-server.ai/tool-server: "true"
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
@@ -246,7 +246,7 @@ spec:
       ports:
         - port: 3128
 ---
-apiVersion: l8s.io/v1alpha1
+apiVersion: l8s.lemonade-server.ai/v1alpha1
 kind: Tool
 metadata:
   name: docs-fetch

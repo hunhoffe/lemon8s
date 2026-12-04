@@ -72,7 +72,7 @@ pub enum CallerKind {
 impl CallerKind {
     /// The header the gateway sets it in, and the label tool servers put it on.
     pub const HEADER: &str = "l8s-caller-kind";
-    pub const LABEL: &str = "l8s.io/caller-kind";
+    pub const LABEL: &str = "l8s.lemonade-server.ai/caller-kind";
 
     pub fn as_str(self) -> &'static str {
         match self {

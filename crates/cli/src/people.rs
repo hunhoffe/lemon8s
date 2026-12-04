@@ -343,7 +343,7 @@ mod tests {
     #[test]
     fn the_admission_policy_s_refusal_says_how_to_act_as_an_operator() {
         let denied = api_error(
-            r#"{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure","message":"sessions.l8s.io \"0000000000000000000000000000000000000000000000000000000000000000\" is forbidden: ValidatingAdmissionPolicy 'l8s-lemonade-lemonade-sessions' with binding 'l8s-lemonade-lemonade-sessions' denied request: only l8s:operators create sessions","reason":"Forbidden","details":{"name":"0000000000000000000000000000000000000000000000000000000000000000","group":"l8s.io","kind":"sessions","causes":[{"message":"ValidatingAdmissionPolicy 'l8s-lemonade-lemonade-sessions' with binding 'l8s-lemonade-lemonade-sessions' denied request: only l8s:operators create sessions"}]},"code":403}"#,
+            r#"{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure","message":"sessions.l8s.lemonade-server.ai \"0000000000000000000000000000000000000000000000000000000000000000\" is forbidden: ValidatingAdmissionPolicy 'l8s-lemonade-lemonade-sessions' with binding 'l8s-lemonade-lemonade-sessions' denied request: only l8s:operators create sessions","reason":"Forbidden","details":{"name":"0000000000000000000000000000000000000000000000000000000000000000","group":"l8s.lemonade-server.ai","kind":"sessions","causes":[{"message":"ValidatingAdmissionPolicy 'l8s-lemonade-lemonade-sessions' with binding 'l8s-lemonade-lemonade-sessions' denied request: only l8s:operators create sessions"}]},"code":403}"#,
         );
         assert_eq!(
             refusal(&denied, "issuing the key"),
@@ -365,11 +365,11 @@ mod tests {
     #[test]
     fn other_refusals_keep_the_api_server_s_message_alone() {
         let forbidden = api_error(
-            r#"{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure","message":"users.l8s.io is forbidden: User \"system:serviceaccount:default:l8s-cli-sa\" cannot list resource \"users\" in API group \"l8s.io\" in the namespace \"lemonade\"","reason":"Forbidden","details":{"group":"l8s.io","kind":"users"},"code":403}"#,
+            r#"{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure","message":"users.l8s.lemonade-server.ai is forbidden: User \"system:serviceaccount:default:l8s-cli-sa\" cannot list resource \"users\" in API group \"l8s.lemonade-server.ai\" in the namespace \"lemonade\"","reason":"Forbidden","details":{"group":"l8s.lemonade-server.ai","kind":"users"},"code":403}"#,
         );
         assert_eq!(
             refusal(&forbidden, "listing Users"),
-            "listing Users: users.l8s.io is forbidden: User \"system:serviceaccount:default:l8s-cli-sa\" cannot list resource \"users\" in API group \"l8s.io\" in the namespace \"lemonade\""
+            "listing Users: users.l8s.lemonade-server.ai is forbidden: User \"system:serviceaccount:default:l8s-cli-sa\" cannot list resource \"users\" in API group \"l8s.lemonade-server.ai\" in the namespace \"lemonade\""
         );
     }
 

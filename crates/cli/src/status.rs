@@ -141,16 +141,20 @@ async fn parts(client: Client, settings: &Settings) -> Result<(String, bool), St
         .map_err(|e| format!("listing Deployments: {e}"))?
         .items
         .into_iter()
-        .map(
-            |deployment| match deployment.labels().get("l8s.io/host").cloned() {
+        .map(|deployment| {
+            match deployment
+                .labels()
+                .get("l8s.lemonade-server.ai/host")
+                .cloned()
+            {
                 Some(host) => (
                     format!("Lemonade on {host}"),
                     deployment,
-                    format!("{lemonade},l8s.io/host={host}"),
+                    format!("{lemonade},l8s.lemonade-server.ai/host={host}"),
                 ),
                 None => ("Lemonade".to_owned(), deployment, lemonade.clone()),
-            },
-        )
+            }
+        })
         .collect();
     parts.sort_by(|a, b| a.0.cmp(&b.0));
     if parts.is_empty() {

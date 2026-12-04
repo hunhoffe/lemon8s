@@ -107,8 +107,8 @@ runs:
         echo "$AGENT_SANDBOX_SHA256  $RUNNER_TEMP/agent-sandbox.yaml" | sha256sum -c
         sed -i 's#image: registry.k8s.io/agent-sandbox/agent-sandbox-controller:v1.0.12$#&@sha256:b0ee91a42129919179baf5f429979fee3ab1a3dac6855110b4648a6ff4b44103#' "$RUNNER_TEMP/agent-sandbox.yaml"
         kubectl apply --server-side -f "$RUNNER_TEMP/agent-sandbox.yaml"
-        # The code runner labels each sandbox's pod with its caller's kind, under l8s.io.
-        kubectl -n agent-sandbox-system create configmap agent-sandbox-config --from-literal=allowed-label-domains=l8s.io
+        # The code runner labels each sandbox's pod with its caller's kind, under l8s.lemonade-server.ai.
+        kubectl -n agent-sandbox-system create configmap agent-sandbox-config --from-literal=allowed-label-domains=l8s.lemonade-server.ai
         kubectl -n agent-sandbox-system rollout restart deploy/agent-sandbox-controller
         kubectl -n agent-sandbox-system rollout status deploy/agent-sandbox-controller --timeout=5m
 
@@ -335,11 +335,11 @@ runs:
         expired=$(printf '%s' "$KEY_EXPIRED" | sha256sum | cut -d' ' -f1)
         uid=$(kubectl -n lemonade get user lee -o jsonpath='{.metadata.uid}')
         kubectl -n lemonade create --as ci-operator --as-group l8s:operators -f - <<EOF
-        apiVersion: l8s.io/v1alpha1
+        apiVersion: l8s.lemonade-server.ai/v1alpha1
         kind: Session
         metadata:
           name: $expired
-          ownerReferences: [{apiVersion: l8s.io/v1alpha1, kind: User, name: lee, uid: $uid}]
+          ownerReferences: [{apiVersion: l8s.lemonade-server.ai/v1alpha1, kind: User, name: lee, uid: $uid}]
         spec: {label: [legal], expiresAt: "2026-01-01T00:00:00Z"}
         EOF
         l8s key list

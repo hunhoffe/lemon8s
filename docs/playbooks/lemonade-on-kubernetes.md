@@ -121,7 +121,7 @@ The gateway serves HTTPS on port 13308 to any computer that reaches the host. Ea
 
      ```bash
      kubectl -n lemonade get secret lemonade-gateway-tls -o jsonpath='{.data.tls\.crt}' | base64 -d | openssl x509 -noout -enddate
-     date -d @"$(kubectl -n lemonade get secret lemonade-gateway-tls -o jsonpath='{.metadata.annotations.l8s\.io/renew-after}')"
+     date -d @"$(kubectl -n lemonade get secret lemonade-gateway-tls -o jsonpath='{.metadata.annotations.l8s\.lemonade-server\.ai/renew-after}')"
      ```
 
    - **With cert-manager,** the install's own CA signs it. cert-manager renews it, and the gateway rereads it every 30 seconds, so apps notice only a new CA. This prints the CA's expiry:

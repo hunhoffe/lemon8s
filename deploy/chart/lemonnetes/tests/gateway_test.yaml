@@ -858,7 +858,7 @@ tests:
           value: "true"
       - equal:
           path: rules[0].apiGroups
-          value: [l8s.io]
+          value: [l8s.lemonade-server.ai]
 
   - it: leaves the cluster-scoped objects to a cluster admin when told to
     template: cluster.yaml
@@ -875,10 +875,10 @@ tests:
       - equal:
           path: rules
           value:
-            - apiGroups: [l8s.io]
+            - apiGroups: [l8s.lemonade-server.ai]
               resources: [sessions]
               verbs: [create, delete, get, list]
-            - apiGroups: [l8s.io]
+            - apiGroups: [l8s.lemonade-server.ai]
               resources: [users]
               verbs: [get]
             - apiGroups: [apps]
@@ -901,7 +901,7 @@ tests:
           path: metadata.annotations["helm.sh/resource-policy"]
           value: keep
       - equal:
-          path: metadata.annotations["l8s.io/names"]
+          path: metadata.annotations["l8s.lemonade-server.ai/names"]
           value: b0aa735e8a616fda2a3ae480acf28935ac9f872bc110ce006aadcdbcf47190ad
 
   - it: keeps its self-signed certificate across upgrades while its names stay the same
@@ -921,8 +921,8 @@ tests:
             name: lemonade-gateway-tls
             namespace: lemonade
             annotations:
-              l8s.io/names: b0aa735e8a616fda2a3ae480acf28935ac9f872bc110ce006aadcdbcf47190ad
-              l8s.io/renew-after: "4102444800"
+              l8s.lemonade-server.ai/names: b0aa735e8a616fda2a3ae480acf28935ac9f872bc110ce006aadcdbcf47190ad
+              l8s.lemonade-server.ai/renew-after: "4102444800"
           data:
             tls.crt: a2VwdA==
             tls.key: a2VwdC1rZXk=
@@ -940,7 +940,7 @@ tests:
           path: data["ca.crt"]
           value: a2VwdA==
       - equal:
-          path: metadata.annotations["l8s.io/renew-after"]
+          path: metadata.annotations["l8s.lemonade-server.ai/renew-after"]
           value: "4102444800"
 
   - it: makes a new self-signed certificate when its names change, or as it nears its end
@@ -960,8 +960,8 @@ tests:
             name: lemonade-gateway-tls
             namespace: lemonade
             annotations:
-              l8s.io/names: b0aa735e8a616fda2a3ae480acf28935ac9f872bc110ce006aadcdbcf47190ad
-              l8s.io/renew-after: "1"
+              l8s.lemonade-server.ai/names: b0aa735e8a616fda2a3ae480acf28935ac9f872bc110ce006aadcdbcf47190ad
+              l8s.lemonade-server.ai/renew-after: "1"
           data:
             tls.crt: a2VwdA==
             tls.key: a2VwdC1rZXk=

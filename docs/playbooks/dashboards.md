@@ -69,7 +69,7 @@ The View at the top switches the CPU, memory, and share graphs between five scop
 | Agents' work | Coder's workspaces, as supervised, and tool sandboxes an agent called, supervised or unattended. |
 | Lemonnetes system | The gateway with control, the download Job, Coder's server, and the monitoring stack. |
 
-- **Unattributed,** in People's work and Agents' work, counts sandboxes whose caller's kind, their pod's `l8s.io/caller-kind` label, is unknown. Without Lemonnetes's tools, the sandboxes' series are 0.
+- **Unattributed,** in People's work and Agents' work, counts sandboxes whose caller's kind, their pod's `l8s.lemonade-server.ai/caller-kind` label, is unknown. Without Lemonnetes's tools, the sandboxes' series are 0.
 - **Each pod counts once:** a pod of Lemonnetes's chart that no recording rule names counts as Lemonnetes system. The recording rules, in `additionalPrometheusRulesMap` in [kube-prometheus-stack.yaml](../../deploy/monitoring/kube-prometheus-stack.yaml), sort the pods of the whole cluster, whatever Lemonnetes releases it holds.
 - **GPU memory isn't split by pod;** the GPU graphs show it per host.
 - **Lines and tables:** each host's line is named for its node, and each engine's for its ModelDeployment. A table lists only what's wrong: one row reading None when all is well.
@@ -119,7 +119,7 @@ Set `metrics.namespace` to your Prometheus's namespace, and `metrics.prometheusL
 - **The PodMonitor and the alerts' PrometheusRule** need the Prometheus Operator, and carry `metrics.podMonitor.labels` for its selectors. Without it, scrape the gateway's pod's port 13310 at `/metrics`, and at `/metrics/lemonade` as its own job.
 - **The CPU and memory graphs** need the kubelets' cAdvisor with the relabeling, and the recording rules.
 - **The host graphs** need node-exporter with `--collector.drm` and `--collector.hwmon`, with the node's name in the `instance` label, as the relabeling sets it.
-- **The cluster graphs** need kube-state-metrics with the `customResourceState` config, and permission to list and watch `models.l8s.io` and `modeldeployments.l8s.io`.
+- **The cluster graphs** need kube-state-metrics with the `customResourceState` config, and permission to list and watch `models.l8s.lemonade-server.ai` and `modeldeployments.l8s.lemonade-server.ai`.
 
 The dashboard's ConfigMap, `<release>-dashboard`, goes in `metrics.namespace` too, so put your Perses there. Mount it in a provisioning folder, as [perses.yaml](../../deploy/monitoring/perses.yaml) does for a release named `lemonade`, or let the Perses chart's sidecar find it by its label, `perses.dev/resource: "true"`.
 

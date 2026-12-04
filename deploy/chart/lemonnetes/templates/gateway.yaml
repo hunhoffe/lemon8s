@@ -20,13 +20,13 @@ metadata:
   labels:
     {{- include "l8s.gatewayLabels" . | nindent 4 }}
 rules:
-  - apiGroups: ["l8s.io"]
+  - apiGroups: ["l8s.lemonade-server.ai"]
     resources: ["users", "models", "modeldeployments", "tools"]
     verbs: ["list", "watch"]
-  - apiGroups: ["l8s.io"]
+  - apiGroups: ["l8s.lemonade-server.ai"]
     resources: ["sessions"]
     verbs: ["delete", "list", "watch"]
-  - apiGroups: ["l8s.io"]
+  - apiGroups: ["l8s.lemonade-server.ai"]
     resources: ["modeldeployments/status", "tools/status"]
     verbs: ["patch"]
   - apiGroups: ["discovery.k8s.io"]

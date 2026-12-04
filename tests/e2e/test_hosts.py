@@ -80,7 +80,12 @@ def scale(node: str, replicas: int) -> None:
         kubectl("rollout", "status", f"deploy/lemonade-{node}", "--timeout=10m")
     else:
         kubectl(
-            "wait", "--for=delete", "pod", "-l", f"l8s.io/host={node}", "--timeout=5m"
+            "wait",
+            "--for=delete",
+            "pod",
+            "-l",
+            f"l8s.lemonade-server.ai/host={node}",
+            "--timeout=5m",
         )
 
 
@@ -247,7 +252,14 @@ def test_a_host_whose_model_differs_from_its_pins_stops_and_a_copy_comes_from_th
         while terminated is None and time.monotonic() < deadline:
             time.sleep(2)
             for pod in json.loads(
-                kubectl("get", "pods", "-l", f"l8s.io/host={node}", "-o", "json")
+                kubectl(
+                    "get",
+                    "pods",
+                    "-l",
+                    f"l8s.lemonade-server.ai/host={node}",
+                    "-o",
+                    "json",
+                )
             )["items"]:
                 for state in pod["status"].get("initContainerStatuses", []):
                     ended = (state.get("lastState") or {}).get("terminated") or (

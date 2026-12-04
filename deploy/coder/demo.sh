@@ -42,7 +42,7 @@ if [ ! -f "$workspace/Dockerfile" ] || [ ! -f "$workspace/check.sh" ]; then
   exit 2
 fi
 if [ -z "$named" ] && helm -n "$namespace" status "$release" >/dev/null 2>&1 &&
-  [ -z "$(helm -n "$namespace" list --selector l8s.io/demo=true --filter "^$release\$" -q)" ]; then
+  [ -z "$(helm -n "$namespace" list --selector l8s.lemonade-server.ai/demo=true --filter "^$release\$" -q)" ]; then
   echo "Release $release in namespace $namespace isn't the demo's, so the script leaves it alone: pass --release $release" \
     "to add the demo's gateway and engine to it, or another --release and --namespace to install the demo beside it" >&2
   exit 2
@@ -109,7 +109,7 @@ first=()
 if ! helm -n "$namespace" status "$release" >/dev/null 2>&1; then
   kubectl create namespace "$namespace" --dry-run=client -o yaml | kubectl apply -f -
   kubectl label namespace "$namespace" pod-security.kubernetes.io/enforce=restricted --overwrite
-  first=(--labels l8s.io/demo=true --set devices=null --set backend=cpu --set service.type=ClusterIP)
+  first=(--labels l8s.lemonade-server.ai/demo=true --set devices=null --set backend=cpu --set service.type=ClusterIP)
 fi
 selector=app.kubernetes.io/instance=$release,app.kubernetes.io/component=lemonade
 hosts=$(helm -n "$namespace" get values "$release" --all -o json 2>/dev/null | jq -b -r '.hosts // [] | .[].node' || true)
@@ -164,7 +164,7 @@ echo "== The gateway's certificate for workspaces, and a Lemonnetes User for ana
 tls=$(kubectl -n "$namespace" get deploy "$release-gateway" -o jsonpath='{.spec.template.spec.volumes[?(@.name=="tls")].secret.secretName}')
 kubectl -n "$namespace" get secret "$tls" -o jsonpath='{.data.ca\.crt}' | base64 -d > .demo/l8s-ca.pem
 kubectl -n agents create configmap l8s-ca --from-file=ca.crt=.demo/l8s-ca.pem --dry-run=client -o yaml | kubectl apply -f -
-kubectl -n "$namespace" get users.l8s.io ana >/dev/null 2>&1 || "$l8s" -n "$namespace" user add ana
+kubectl -n "$namespace" get users.l8s.lemonade-server.ai ana >/dev/null 2>&1 || "$l8s" -n "$namespace" user add ana
 
 echo "== Coder's first user, ana, ana's key, and the template"
 # A new port-forward on every run, on a port kubectl picks and holds, so no other program answers there in Coder's place.
@@ -204,7 +204,7 @@ else
 fi
 ana_id=$("$coder" users show ana -o json | jq -b -e -r .id)
 # A key works only at the gateway in the namespace that issued it, so a run for another namespace issues another.
-issuer=$(kubectl -n agents get secret "l8s-key-$ana_id" -o jsonpath='{.metadata.annotations.l8s\.io/namespace}' 2>/dev/null || true)
+issuer=$(kubectl -n agents get secret "l8s-key-$ana_id" -o jsonpath='{.metadata.annotations.l8s\.lemonade-server\.ai/namespace}' 2>/dev/null || true)
 if [ "$issuer" != "$namespace" ]; then
   if [ -n "$issuer" ] && kubectl get namespace "$issuer" >/dev/null 2>&1; then
     # Its Session may be gone already: expired, closed by hand, or closed by a run that stopped before the new key.
@@ -219,7 +219,7 @@ if [ "$issuer" != "$namespace" ]; then
   key=$("$l8s" -n "$namespace" key create --as l8s-demo --as-group l8s:operators --user ana --expires 30d)
   kubectl -n agents delete secret "l8s-key-$ana_id" --ignore-not-found
   printf '%s' "$key" | jq -R -b --arg name "l8s-key-$ana_id" --arg namespace "$namespace" '{apiVersion: "v1", kind: "Secret",
-    metadata: {name: $name, annotations: {"l8s.io/namespace": $namespace}}, stringData: {key: .}}' | kubectl -n agents create -f -
+    metadata: {name: $name, annotations: {"l8s.lemonade-server.ai/namespace": $namespace}}, stringData: {key: .}}' | kubectl -n agents create -f -
 fi
 "$coder" templates push claude-code -d deploy/coder/template --variable image="$workspace_image" \
   --variable model="$(jq -b -r .model <<< "$engine")" --variable context_tokens="$(jq -b -r .ctxSize <<< "$engine")" \

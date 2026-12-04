@@ -11,11 +11,11 @@ With tools on, the gateway serves MCP at `/mcp`, and each key sees and calls onl
    echo "1fe83dff2536a643edf7d001c4585d77155176f6d570204f408159d9ac9d0fe5  sandbox-with-extensions.yaml" | sha256sum -c
    sed 's#image: registry.k8s.io/agent-sandbox/agent-sandbox-controller:v1.0.12$#&@sha256:b0ee91a42129919179baf5f429979fee3ab1a3dac6855110b4648a6ff4b44103#' sandbox-with-extensions.yaml > agent-sandbox.yaml
    kubectl apply --server-side -f agent-sandbox.yaml
-   kubectl -n agent-sandbox-system create configmap agent-sandbox-config --from-literal=allowed-label-domains=l8s.io
+   kubectl -n agent-sandbox-system create configmap agent-sandbox-config --from-literal=allowed-label-domains=l8s.lemonade-server.ai
    kubectl -n agent-sandbox-system rollout restart deploy/agent-sandbox-controller
    ```
 
-   The ConfigMap lets the code runner label each sandbox's pod `l8s.io/caller-kind`; without it, no sandbox starts, and each call fails after a minute with agent-sandbox's reason.
+   The ConfigMap lets the code runner label each sandbox's pod `l8s.lemonade-server.ai/caller-kind`; without it, no sandbox starts, and each call fails after a minute with agent-sandbox's reason.
 
 2. Turn tools on, with the tags whose data the code runner may receive; without tags, it serves only keys with no tags. A cluster admin who applies the cluster-scoped objects for a [namespace admin](other-distributions.md#install-as-a-namespace-admin) applies them again with these values:
 
@@ -65,10 +65,10 @@ With tools on, the gateway serves MCP at `/mcp`, and each key sees and calls onl
 
 ## Add a tool of your own
 
-Run its MCP server, in MCP's streamable HTTP, as a Deployment and Service in the gateway's namespace, with `l8s.io/tool-server: "true"` on its pods, so agentgateway reaches them, and its own NetworkPolicy for what else it reaches. Then declare it:
+Run its MCP server, in MCP's streamable HTTP, as a Deployment and Service in the gateway's namespace, with `l8s.lemonade-server.ai/tool-server: "true"` on its pods, so agentgateway reaches them, and its own NetworkPolicy for what else it reaches. Then declare it:
 
 ```yaml
-apiVersion: l8s.io/v1alpha1
+apiVersion: l8s.lemonade-server.ai/v1alpha1
 kind: Tool
 metadata: {name: notes}
 spec:

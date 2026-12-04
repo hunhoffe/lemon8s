@@ -100,11 +100,11 @@ tests:
             app.kubernetes.io/name: l8s
             app.kubernetes.io/instance: lemonade
             app.kubernetes.io/component: lemonade
-            l8s.io/host: host-b
+            l8s.lemonade-server.ai/host: host-b
         template: deployment.yaml
         documentIndex: 1
       - equal:
-          path: spec.template.metadata.labels["l8s.io/host"]
+          path: spec.template.metadata.labels["l8s.lemonade-server.ai/host"]
           value: host-b
         template: deployment.yaml
         documentIndex: 1
@@ -119,7 +119,7 @@ tests:
             app.kubernetes.io/name: l8s
             app.kubernetes.io/instance: lemonade
             app.kubernetes.io/component: lemonade
-            l8s.io/host: host-b
+            l8s.lemonade-server.ai/host: host-b
         template: service.yaml
         documentIndex: 2
 

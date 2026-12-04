@@ -296,7 +296,7 @@ tests:
       - equal:
           path: rules
           value:
-            - apiGroups: [l8s.io]
+            - apiGroups: [l8s.lemonade-server.ai]
               resources: [models/status]
               resourceNames: [lemonade-gemma-3-4b-eebda62e, lemonade-qwen3-0.6b-884e502f]
               verbs: [get, patch]

@@ -732,7 +732,12 @@ def test_the_gateways_log_and_metrics_hold_no_prompt_answer_key_or_person(
         "no grants at finance from these requests"
     )
     metrics = gateway_metrics()
-    people = kubectl("get", "users.l8s.io", "-o", "jsonpath={.items[*].metadata.name}")
+    people = kubectl(
+        "get",
+        "users.l8s.lemonade-server.ai",
+        "-o",
+        "jsonpath={.items[*].metadata.name}",
+    )
     assert people, "no Users to look for"
     leaked = masked(metrics, hidden) + [
         f"line {number}: a User's name"

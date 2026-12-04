@@ -138,7 +138,7 @@ tests:
             - helm.sh
             - kubernetes.io
       - equal:
-          path: spec.template.metadata.labels["l8s.io/tool-server"]
+          path: spec.template.metadata.labels["l8s.lemonade-server.ai/tool-server"]
           value: "true"
       - equal:
           path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem

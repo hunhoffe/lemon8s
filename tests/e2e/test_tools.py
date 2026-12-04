@@ -258,9 +258,11 @@ def claimed_sandboxes() -> dict[str, str]:
     no kind."""
     pods = json.loads(kubectl("-n", SANDBOXES, "get", "pods", "-o", "json"))["items"]
     return {
-        pod["metadata"]["name"]: pod["metadata"]["labels"]["l8s.io/caller-kind"]
+        pod["metadata"]["name"]: pod["metadata"]["labels"][
+            "l8s.lemonade-server.ai/caller-kind"
+        ]
         for pod in pods
-        if "l8s.io/caller-kind" in pod["metadata"].get("labels", {})
+        if "l8s.lemonade-server.ai/caller-kind" in pod["metadata"].get("labels", {})
     }
 
 

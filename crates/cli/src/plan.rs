@@ -795,11 +795,11 @@ mod tests {
         )
         .unwrap()
         .into_iter()
-        .find(|d| d.metadata.name.as_deref() == Some("users.l8s.io"))
+        .find(|d| d.metadata.name.as_deref() == Some("users.l8s.lemonade-server.ai"))
         .unwrap();
         users.spec.versions[0].additional_printer_columns = None;
         api.patch(
-            "users.l8s.io",
+            "users.l8s.lemonade-server.ai",
             &PatchParams::apply("kubectl").force(),
             &Patch::Apply(&users),
         )
@@ -808,7 +808,7 @@ mod tests {
         for _ in 0..2 {
             Kube::Crds(crds.clone()).run(client.clone()).await.unwrap();
         }
-        let applied = api.get("users.l8s.io").await.unwrap();
+        let applied = api.get("users.l8s.lemonade-server.ai").await.unwrap();
         assert!(
             applied.spec.versions[0]
                 .additional_printer_columns

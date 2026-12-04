@@ -105,7 +105,7 @@ tests:
             to:
               - podSelector:
                   matchLabels:
-                    l8s.io/tool-server: "true"
+                    l8s.lemonade-server.ai/tool-server: "true"
       - lengthEqual:
           path: spec.egress
           count: 2
@@ -148,7 +148,7 @@ tests:
           value: ["/l8s-code-runner"]
         documentIndex: 6
       - equal:
-          path: spec.template.metadata.labels["l8s.io/tool-server"]
+          path: spec.template.metadata.labels["l8s.lemonade-server.ai/tool-server"]
           value: "true"
         documentIndex: 6
       - equal:

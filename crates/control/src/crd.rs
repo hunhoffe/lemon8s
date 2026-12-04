@@ -1,4 +1,4 @@
-//! The operator's configuration as Kubernetes custom resources (`l8s.io/v1alpha1`), applied
+//! The operator's configuration as Kubernetes custom resources (`l8s.lemonade-server.ai/v1alpha1`), applied
 //! with Helm or kubectl and watched by control, and the sessions that hold people's keys. The API
 //! server enforces their shape and transition rules (`OpenAPI` patterns and CEL).
 
@@ -26,7 +26,7 @@ pub struct Tags(
 /// it, and a `User` created again under the same name is someone new, with no keys.
 #[derive(CustomResource, KubeSchema, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[kube(
-    group = "l8s.io",
+    group = "l8s.lemonade-server.ai",
     version = "v1alpha1",
     kind = "User",
     namespaced,
@@ -44,7 +44,7 @@ pub struct UserSpec {
 /// One conversation's key, named by the key's SHA-256 in lowercase hex and owned by its `User`.
 #[derive(CustomResource, KubeSchema, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[kube(
-    group = "l8s.io",
+    group = "l8s.lemonade-server.ai",
     version = "v1alpha1",
     kind = "Session",
     namespaced,
@@ -69,7 +69,7 @@ pub struct SessionSpec {
 /// `metadata.name`.
 #[derive(CustomResource, KubeSchema, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[kube(
-    group = "l8s.io",
+    group = "l8s.lemonade-server.ai",
     version = "v1alpha1",
     kind = "ModelDeployment",
     namespaced,
@@ -116,7 +116,7 @@ pub struct ServiceRef {
 /// checkpoints pass through to Lemonade untouched, whatever engine the recipe names.
 #[derive(CustomResource, KubeSchema, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[kube(
-    group = "l8s.io",
+    group = "l8s.lemonade-server.ai",
     version = "v1alpha1",
     kind = "Model",
     namespaced,
@@ -244,7 +244,7 @@ impl JsonSchema for Files {
 /// `metadata.name` is the prefix of its tools' names, as `NAME_tool`, so it holds no underscore.
 #[derive(CustomResource, KubeSchema, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[kube(
-    group = "l8s.io",
+    group = "l8s.lemonade-server.ai",
     version = "v1alpha1",
     kind = "Tool",
     namespaced,

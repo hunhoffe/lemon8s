@@ -750,7 +750,7 @@ mod tests {
             kube::Error::Api(Box::new(Status {
                 code: 403,
                 reason: "Forbidden".to_owned(),
-                message: r#"users.l8s.io "alice" is forbidden: User "system:serviceaccount:lemonade:l8s-control" cannot list resource"#.to_owned(),
+                message: r#"users.l8s.lemonade-server.ai "alice" is forbidden: User "system:serviceaccount:lemonade:l8s-control" cannot list resource"#.to_owned(),
                 ..Status::default()
             }))
         };

@@ -57,7 +57,7 @@ metadata:
   labels:
     {{- include "l8s.labels" . | nindent 4 }}
     {{- with $lemonade.host }}
-    l8s.io/host: {{ . }}
+    l8s.lemonade-server.ai/host: {{ . }}
     {{- end }}
 spec:
   {{- /* With models, Helm leaves the count to the Jobs that stop and start Lemonade around a download, and a first install
@@ -73,14 +73,14 @@ spec:
     matchLabels:
       {{- include "l8s.selectorLabels" . | nindent 6 }}
       {{- with $lemonade.host }}
-      l8s.io/host: {{ . }}
+      l8s.lemonade-server.ai/host: {{ . }}
       {{- end }}
   template:
     metadata:
       labels:
         {{- include "l8s.selectorLabels" . | nindent 8 }}
         {{- with $lemonade.host }}
-        l8s.io/host: {{ . }}
+        l8s.lemonade-server.ai/host: {{ . }}
         {{- end }}
       annotations:
         {{- if $lemonade.host }}

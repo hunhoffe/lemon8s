@@ -10,7 +10,7 @@
 {{- range include "l8s.models" $ | fromJsonArray }}
 {{- if hasKey $served .name }}
 ---
-apiVersion: l8s.io/v1alpha1
+apiVersion: l8s.lemonade-server.ai/v1alpha1
 kind: Model
 metadata:
   name: {{ include "l8s.modelObject" (list $ .name) }}
@@ -36,7 +36,7 @@ spec:
 {{- range include "l8s.lemonades" . | fromJsonArray }}
 {{- range .engines }}
 ---
-apiVersion: l8s.io/v1alpha1
+apiVersion: l8s.lemonade-server.ai/v1alpha1
 kind: ModelDeployment
 metadata:
   name: {{ include "l8s.deploymentObject" (list $ .) }}
