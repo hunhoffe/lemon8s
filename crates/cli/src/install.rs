@@ -283,15 +283,14 @@ fn chart_steps(
         chart_args,
         &installed.namespace,
     )));
-    for deployment in [
-        installed.release.clone(),
-        format!("{}-gateway", installed.release),
-    ] {
-        steps.push(Step::Kube(Kube::Rollout {
-            namespace: installed.namespace.clone(),
-            deployment,
-        }));
-    }
+    steps.push(Step::Kube(Kube::Lemonades {
+        namespace: installed.namespace.clone(),
+        selector: installed.selector("lemonade"),
+    }));
+    steps.push(Step::Kube(Kube::Rollout {
+        namespace: installed.namespace.clone(),
+        deployment: format!("{}-gateway", installed.release),
+    }));
     steps
 }
 

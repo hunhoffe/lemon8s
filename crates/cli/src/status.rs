@@ -37,13 +37,6 @@ pub fn condition(status: Option<&ResourceStatus>, kind: &str) -> Result<(), Stri
     }
 }
 
-fn selector(settings: &Settings, component: &str) -> String {
-    format!(
-        "app.kubernetes.io/name=l8s,app.kubernetes.io/instance={},app.kubernetes.io/component={component}",
-        settings.release
-    )
-}
-
 /// Why `pod` isn't ready: its scheduling, or a container's waiting or last ending.
 pub fn why_not_ready(pod: &Pod) -> Option<String> {
     let status = pod.status.as_ref()?;
@@ -141,7 +134,7 @@ async fn parts(client: Client, settings: &Settings) -> Result<(String, bool), St
     let pods: Api<Pod> = Api::namespaced(client.clone(), namespace);
     let mut rows = vec![["PART", "READY", "WHY NOT"].map(str::to_owned)];
     // One Lemonade, or with several hosts, one per host, each selecting its pods by its host.
-    let lemonade = selector(settings, "lemonade");
+    let lemonade = settings.selector("lemonade");
     let mut parts: Vec<(String, Deployment, String)> = deployments
         .list(&ListParams::default().labels(&lemonade))
         .await
@@ -177,7 +170,7 @@ async fn parts(client: Client, settings: &Settings) -> Result<(String, bool), St
         parts.push((
             "Gateway".to_owned(),
             deployment,
-            selector(settings, "gateway"),
+            settings.selector("gateway"),
         ));
     }
     for (part, deployment, pods_selector) in parts {
@@ -506,7 +499,7 @@ pub async fn logs(
     };
     let pods: Api<Pod> = Api::namespaced(client, &settings.namespace);
     let mut listed = pods
-        .list(&ListParams::default().labels(&selector(settings, component)))
+        .list(&ListParams::default().labels(&settings.selector(component)))
         .await
         .map_err(|e| format!("listing pods: {e}"))?
         .items;
@@ -563,7 +556,7 @@ pub async fn forward(
         .await
         .map_err(|e| format!("listening on localhost:{port}: {e}"))?;
     let pods: Api<Pod> = Api::namespaced(client.clone(), &settings.namespace);
-    let serving = tokio::spawn(serve(listener, pods, selector(settings, "gateway")));
+    let serving = tokio::spawn(serve(listener, pods, settings.selector("gateway")));
     match gateway_certificates(client, settings).await {
         Ok((ca, _)) => match probe(port, &ca).await {
             Ok(()) => {}

@@ -206,6 +206,14 @@ impl Settings {
         Ok(config)
     }
 
+    /// The labels of the release's pods and objects of one `component`, such as `lemonade`.
+    pub fn selector(&self, component: &str) -> String {
+        format!(
+            "app.kubernetes.io/name=l8s,app.kubernetes.io/instance={},app.kubernetes.io/component={component}",
+            self.release
+        )
+    }
+
     /// Helm's flags for the same cluster and namespace.
     pub fn helm_flags(&self) -> Vec<String> {
         let mut flags = vec!["--namespace".to_owned(), self.namespace.clone()];

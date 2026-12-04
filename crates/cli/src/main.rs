@@ -176,14 +176,24 @@ enum ModelsCommand {
         #[arg(required = true)]
         names: Vec<String>,
     },
-    /// Load a model in Lemonade, with Lemonade's own options after its name.
+    /// Load a model in Lemonade, with Lemonade's own options after its name: on each host whose
+    /// engines serve it, or every host if none does.
     Load {
+        /// Only on the Lemonade on this Node; give it before the model's name.
+        #[arg(long, value_name = "NODE")]
+        host: Option<String>,
         name: String,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         options: Vec<String>,
     },
-    /// Unload a model from Lemonade.
-    Unload { name: String },
+    /// Unload a model from Lemonade: on each host whose engines serve it, or every host if none
+    /// does.
+    Unload {
+        /// Only on the Lemonade on this Node.
+        #[arg(long, value_name = "NODE")]
+        host: Option<String>,
+        name: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -373,15 +383,20 @@ impl ModelsCommand {
                     plan.run(settings).await?;
                 }
             }
-            ModelsCommand::Load { name, options } => {
-                let args = ["load".to_owned(), name]
+            ModelsCommand::Load {
+                host,
+                name,
+                options,
+            } => {
+                let args = ["load".to_owned(), name.clone()]
                     .into_iter()
                     .chain(options)
                     .collect();
-                models::lemonade(settings, args, dry_run).await?;
+                models::lemonade(settings, &name, args, host.as_deref(), dry_run).await?;
             }
-            ModelsCommand::Unload { name } => {
-                models::lemonade(settings, vec!["unload".to_owned(), name], dry_run).await?;
+            ModelsCommand::Unload { host, name } => {
+                let args = vec!["unload".to_owned(), name.clone()];
+                models::lemonade(settings, &name, args, host.as_deref(), dry_run).await?;
             }
         }
         Ok(())

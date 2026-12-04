@@ -222,6 +222,11 @@ pub enum Kube {
         namespace: String,
         deployment: String,
     },
+    /// Every Deployment of Lemonade the release has: one, or with several hosts, one per host.
+    Lemonades {
+        namespace: String,
+        selector: String,
+    },
 }
 
 impl fmt::Display for Kube {
@@ -242,6 +247,11 @@ impl fmt::Display for Kube {
             } => write!(
                 f,
                 "wait for Deployment {namespace}/{deployment} to roll out, for at most {}",
+                spoken(ROLLOUT_TIMEOUT)
+            ),
+            Kube::Lemonades { namespace, .. } => write!(
+                f,
+                "wait for each host's Lemonade Deployment in {namespace} to roll out, for at most {}",
                 spoken(ROLLOUT_TIMEOUT)
             ),
         }
@@ -397,20 +407,51 @@ impl Kube {
                 deployment,
             } => {
                 let api: Api<Deployment> = Api::namespaced(client, namespace);
-                let done = await_condition(api, deployment, |d: Option<&Deployment>| {
-                    d.is_some_and(is_rolled_out)
-                });
-                match tokio::time::timeout(ROLLOUT_TIMEOUT, done).await {
-                    Ok(Ok(_)) => Ok(()),
-                    Ok(Err(e)) => Err(format!("watching Deployment {deployment}: {e}")),
-                    Err(_) => Err(format!(
-                        "Deployment {deployment} didn't roll out in {}; l8s status says why",
-                        spoken(ROLLOUT_TIMEOUT)
-                    )),
+                rollout(&api, std::slice::from_ref(deployment)).await
+            }
+            Kube::Lemonades {
+                namespace,
+                selector,
+            } => {
+                let api: Api<Deployment> = Api::namespaced(client, namespace);
+                let names: Vec<String> = api
+                    .list(&ListParams::default().labels(selector))
+                    .await
+                    .map_err(|e| format!("listing Lemonade's Deployments: {e}"))?
+                    .items
+                    .into_iter()
+                    .filter_map(|d| d.metadata.name)
+                    .collect();
+                if names.is_empty() {
+                    return Err(format!("{namespace} has no Deployment of Lemonade"));
                 }
+                rollout(&api, &names).await
             }
         }
     }
+}
+
+/// Waits for each of `deployments` to roll out, for at most `ROLLOUT_TIMEOUT` in all.
+async fn rollout(api: &Api<Deployment>, deployments: &[String]) -> Result<(), String> {
+    let all = async {
+        for deployment in deployments {
+            await_condition(api.clone(), deployment, |d: Option<&Deployment>| {
+                d.is_some_and(is_rolled_out)
+            })
+            .await
+            .map_err(|e| format!("watching Deployment {deployment}: {e}"))?;
+        }
+        Ok(())
+    };
+    tokio::time::timeout(ROLLOUT_TIMEOUT, all)
+        .await
+        .unwrap_or_else(|_| {
+            Err(format!(
+                "{} didn't roll out in {}; l8s status says why",
+                deployments.join(", "),
+                spoken(ROLLOUT_TIMEOUT)
+            ))
+        })
 }
 
 /// Whether every replica `deployment` asks for runs its newest template and is ready, as

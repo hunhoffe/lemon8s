@@ -7,5 +7,5 @@ Plan:
   [helm]  helm upgrade --install amd-gpu amd-gpu --repo https://rocm.github.io/k8s-device-plugin --version 0.22.0 --set dp.image.tag=1.31.0.9@sha256:26212c665aab415019cfca7a7f1a5c495a306c1e1e03c88f67dfcfda8e81b6e5 --namespace kube-system --kubeconfig /home/ana/kind.yaml
   [kube]  apply Namespace ai, labeled pod-security.kubernetes.io/enforce=restricted
   [helm]  helm upgrade --install lemonade deploy/chart/lemonnetes --reset-then-reuse-values --timeout 30m --set-json 'devices={"amd.com/gpu":1}' --set-json 'backend="auto"' --namespace ai --kubeconfig /home/ana/kind.yaml
-  [kube]  wait for Deployment ai/lemonade to roll out, for at most 15 min
+  [kube]  wait for each host's Lemonade Deployment in ai to roll out, for at most 15 min
   [kube]  wait for Deployment ai/lemonade-gateway to roll out, for at most 15 min
