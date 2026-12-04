@@ -336,8 +336,10 @@ jobs:
           fetch=$(cat "$RUNNER_TEMP/docs-fetch-image/docs-fetch-digest")
           [ "$(grep -c '^    image: ""$' "$values")" = 1 ]
           sed -i "s|^    image: \"\"$|    image: $FETCH_IMAGE:$version@$fetch|" "$values"
+          cp LICENSE deploy/chart/lemonnetes/
           SOURCE_DATE_EPOCH=$epoch helm package deploy/chart/lemonnetes -d "$RUNNER_TEMP/release"
           helm show chart "$RUNNER_TEMP/release/lemonnetes-$version.tgz"
+          tar -xOzf "$RUNNER_TEMP/release/lemonnetes-$version.tgz" lemonnetes/LICENSE | cmp - LICENSE
           helm show values "$RUNNER_TEMP/release/lemonnetes-$version.tgz" | grep -xF "  image: $IMAGE:$version@$digest"
           helm show values "$RUNNER_TEMP/release/lemonnetes-$version.tgz" | grep -xF "    image: $FETCH_IMAGE:$version@$fetch"
           cp "$RUNNER_TEMP/image/NOTICES.html" "$RUNNER_TEMP/release/"
