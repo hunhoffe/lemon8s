@@ -11,7 +11,7 @@ Every app needs four things, which the steps of the playbook's [Give each person
 
 [Open WebUI](https://github.com/open-webui/open-webui) is a chat app for the browser. Checked with Open WebUI 0.13.5, from its Helm chart 18.5.0, running in the cluster beside Lemonnetes, with its image pinned by digest in [deploy/open-webui/values.yaml](../../deploy/open-webui/values.yaml).
 
-Open WebUI's server sends one key to the gateway for all of its users, so everyone who signs in to it acts as that key's person, at its tags. A key per person would need Open WebUI's direct connections, from each person's browser, and those need CORS, which the gateway doesn't serve yet ([More routes](../../ROADMAP.md#more-routes)). Until then, install one Open WebUI for each person, or for people who may share a key, each in a namespace of its own.
+Open WebUI's server sends one key to the gateway for all of its users, so everyone who signs in to it acts as that key's person, at its tags. A key per person would need Open WebUI's direct connections, from each person's browser, and those need CORS, which the gateway doesn't serve yet ([More routes](../../ROADMAP.md#the-gateway)). Until then, install one Open WebUI for each person, or for people who may share a key, each in a namespace of its own.
 
 Run these from the repository's root, where the README's steps leave `l8s`, with `kubectl` and Helm:
 
@@ -110,7 +110,7 @@ models:
 
 The file holds the key, so only you should read it. `caBundlePath` adds the certificate to the public CAs for this model's requests only; Continue's other models and connections don't trust it. Without it, the chat fails with "Connection error.", since Continue can't verify the gateway's certificate.
 
-Chat works through the gateway's `/v1/chat/completions`, and so do edits and applies, which use chat. Autocomplete doesn't yet: it needs `/v1/completions`, which the gateway doesn't serve ([More routes](../../ROADMAP.md#more-routes)). Codebase indexing needs embeddings, which the gateway serves from an engine of an embedding model; it hasn't been tried with Continue.
+Chat works through the gateway's `/v1/chat/completions`, and so do edits and applies, which use chat. Autocomplete doesn't yet: it needs `/v1/completions`, which the gateway doesn't serve ([More routes](../../ROADMAP.md#the-gateway)). Codebase indexing needs embeddings, which the gateway serves from an engine of an embedding model; it hasn't been tried with Continue.
 
 ## n8n
 
