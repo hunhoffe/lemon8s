@@ -142,6 +142,24 @@ def kubectl(*args: str) -> str:
     ).stdout
 
 
+def pinned(image: str) -> str:
+    """Reads an image's tag and digest from the pins file, where Dependabot keeps them up to date.
+
+    Args:
+        image: The image's name, such as `docker.io/library/busybox`.
+
+    Returns:
+        The image, with its tag and digest.
+    """
+    pins = os.path.join(
+        os.path.dirname(__file__), "..", ".github", "pins", "Dockerfile"
+    )
+    with open(pins, encoding="utf-8") as lines:
+        return next(
+            line.split()[1] for line in lines if line.startswith(f"FROM {image}:")
+        )
+
+
 @dataclasses.dataclass(frozen=True)
 class LoadedModel:
     """A declared model the tests loaded, and the GPU memory loading it took."""

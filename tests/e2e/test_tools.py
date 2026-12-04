@@ -9,13 +9,13 @@ import time
 import urllib.parse
 
 import pytest
-from conftest import Lemonade, kubectl
+from conftest import Lemonade, kubectl, pinned
 
 # The code runner's tool, as agentgateway names it: the Tool's name, then the server's own.
 RUN = "code-runner_run"
 FETCH = "docs-fetch_fetch"
 PROXY = "http://lemonade-docs-fetch-proxy.lemonade.svc:3128"
-CURL = "docker.io/curlimages/curl:8.17.0@sha256:935d9100e9ba842cdb060de42472c7ca90cfe9a7c96e4dacb55e79e560b3ff40"
+CURL = pinned("docker.io/curlimages/curl")
 
 SANDBOXES = "lemonade-sandboxes"
 
