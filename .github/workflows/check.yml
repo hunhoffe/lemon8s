@@ -519,9 +519,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      # Pull requests only read: main's builds save the cache they read, and a run started by hand saves one that
-      # only later runs on its own branch read.
-      SAVE_CACHE: ${{ github.event_name != 'pull_request' }}
+      # Only runs by people with write access save; pull requests and anything else only read.
+      SAVE_CACHE: ${{ contains(fromJSON('["push", "workflow_dispatch", "schedule"]'), github.event_name) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
