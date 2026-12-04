@@ -179,6 +179,9 @@ const CALLS_PER_KEY: usize = 2;
 const SESSION_IDLE: Duration = Duration::from_mins(30);
 /// The most MCP sessions the gateway remembers; past that, it forgets the least recently used.
 const MAX_SESSIONS: usize = 65_536;
+/// The most MCP sessions one key may have; past that, the gateway forgets that key's least
+/// recently used, so one key can't push out everyone else's.
+const SESSIONS_PER_KEY: usize = 16;
 
 /// What the gateway keeps for `/mcp`: agentgateway's URL, each key's running tool calls, and each
 /// MCP session's key, so no other key uses the session.
@@ -242,12 +245,24 @@ impl Tools {
     fn began(&self, id: &str, key: &KeyHash) {
         let mut sessions = self.sessions.lock();
         sessions.retain(|_, (_, used)| used.elapsed() < SESSION_IDLE);
-        if sessions.len() >= MAX_SESSIONS
-            && let Some(oldest) = sessions
+        let own: Vec<(KeyHash, Instant)> = sessions
+            .iter()
+            .filter(|(_, (owner, _))| owner == key)
+            .map(|(id, (_, used))| (*id, *used))
+            .collect();
+        let oldest = if own.len() >= SESSIONS_PER_KEY {
+            own.into_iter()
+                .min_by_key(|(_, used)| *used)
+                .map(|(id, _)| id)
+        } else if sessions.len() >= MAX_SESSIONS {
+            sessions
                 .iter()
                 .min_by_key(|(_, (_, used))| *used)
                 .map(|(id, _)| *id)
-        {
+        } else {
+            None
+        };
+        if let Some(oldest) = oldest {
             sessions.remove(&oldest);
         }
         sessions.insert(KeyHash::of(id), (*key, Instant::now()));
@@ -961,6 +976,40 @@ mod tests {
         );
         assert!(!tools.sessions.lock().contains_key(&KeyHash::of("idle")));
         assert!(tools.owned("fresh", &key).is_ok());
+    }
+
+    #[test]
+    fn a_key_past_its_sessions_loses_its_own_oldest_and_no_one_elses() {
+        let tools = Tools::new(String::new());
+        let (key, other) = (KeyHash::of(KEY), KeyHash::of(OTHER_KEY));
+        tools.began("other", &other);
+        let now = Instant::now();
+        for n in 0..SESSIONS_PER_KEY {
+            let id = format!("own-{n}");
+            tools.began(&id, &key);
+            let used = now
+                .checked_sub(Duration::from_secs(100 - n as u64))
+                .unwrap();
+            tools.sessions.lock().get_mut(&KeyHash::of(&id)).unwrap().1 = used;
+        }
+        let used = now.checked_sub(Duration::from_secs(1_000)).unwrap();
+        tools
+            .sessions
+            .lock()
+            .get_mut(&KeyHash::of("other"))
+            .unwrap()
+            .1 = used;
+
+        tools.began("own-new", &key);
+        assert!(tools.owned("own-0", &key).is_err(), "its own oldest goes");
+        for n in 1..SESSIONS_PER_KEY {
+            assert!(tools.owned(&format!("own-{n}"), &key).is_ok());
+        }
+        assert!(tools.owned("own-new", &key).is_ok());
+        assert!(
+            tools.owned("other", &other).is_ok(),
+            "an older session of another key stays"
+        );
     }
 
     #[test]
