@@ -11,16 +11,30 @@ $K3sBin = Join-Path (Split-Path -Qualifier $env:GITHUB_WORKSPACE) 'var\lib\ranch
 $Kubeconfig = Join-Path (Split-Path -Qualifier $env:GITHUB_WORKSPACE) 'etc\rancher\k3s\k3s.yaml'
 $Distro = 'l8s'
 
-# A line that could carry a credential: a Docker config's auths, as Rancher Desktop's logs hold, a header, a token,
-# a key, or a PEM block. Such lines never reach the summary or the annotations, which anyone can read.
-$CredentialLine = '(?i)"auths"|"auth"\s*:|docker config|authorization|bearer\s|password|passwd|secret|token|api[-_]?key|private key|-----BEGIN'
+# What never reaches the summary or the annotations, which anyone can read. A line with a Docker config's auths, as
+# Rancher Desktop's logs hold, or a PEM block goes whole. Elsewhere, the value after a credential's name goes: a
+# token, password, secret, or API key given with = or :, as a flag, or as a Bearer or Basic header, so a line that
+# only names one, such as "Node password rejected", stays.
+$CredentialLine = '(?i)"auths"|"auth"\s*:|docker config|private key|-----BEGIN'
+$CredentialValues = @(
+    '(?i)((?:token|password|passwd|secret|api[-_]?key)["'']?\s*[:=]\s*["'']?)[^\s"'',;}]+'
+    # An Authorization header's value is its scheme and its credential, so all of it goes.
+    '(?i)(authorization["'']?\s*[:=]\s*).*$'
+    '(?i)(--(?:[a-z-]*token|password|secret|api-key)[\s=]+)\S+'
+    '(?i)((?:bearer|basic)\s+)[A-Za-z0-9._~+/=-]+'
+)
 # A line worth reading first when something failed.
-$DiagnosticLine = '(?i)error|fail|denied|refused|unable|cannot|can''t|couldn''t|not found|no such|timed? ?out|deadline|backoff|crashloop|invalid|forbidden|unauthorized|panic|fatal|exited|warning|not ready|pending'
+$DiagnosticLine = '(?i)error|fail|denied|refused|unable|cannot|can''t|couldn''t|not found|no such|timed? ?out|deadline|backoff|crashloop|invalid|forbidden|unauthorized|panic|fatal|exited|warning|not ready|pending|rejected'
 
 function Protect-SpikeText {
     param([AllowEmptyString()][string]$Text)
     $kept = foreach ($line in $Text -split '\r?\n') {
-        if ($line -match $CredentialLine) { '[a line that could hold a credential, withheld]' } else { $line }
+        if ($line -match $CredentialLine) {
+            '[a line that could hold a credential, withheld]'
+        } else {
+            foreach ($pattern in $CredentialValues) { $line = $line -replace $pattern, '$1[withheld]' }
+            $line
+        }
     }
     $kept -join "`n"
 }
@@ -95,7 +109,8 @@ function Write-SpikeAnnotation {
 function Format-Diagnostic {
     <#
     .SYNOPSIS
-    Shortens a log to about $Budget characters: its last lines that look like a failure first, then its last lines.
+    Shortens a log to about $Budget characters: its last lines that look like a failure first, within half the
+    budget, each once with how often it repeated, then its last lines.
     #>
     param(
         [AllowEmptyString()][string]$Text,
@@ -103,8 +118,30 @@ function Format-Diagnostic {
         [switch]$TailOnly
     )
     $lines = @($Text -split '\r?\n' | Where-Object { $_.Trim() } | ForEach-Object { if ($_.Length -gt 300) { $_.Substring(0, 300) + '...' } else { $_ } })
-    $diagnostic = if ($TailOnly) { @() } else { @($lines | Where-Object { $_ -match $DiagnosticLine } | Select-Object -Unique | Select-Object -Last 20) }
-    $head = if ($diagnostic) { @('Lines that look like a failure:') + $diagnostic + @('', 'Last lines:') } else { @() }
+    $head = @()
+    if (-not $TailOnly) {
+        # The same message at another time is one finding: logrus's time="...", klog's "E1204 18:55:25.959520 658 ",
+        # and WinSW's "2026-12-04 18:28:27,541 " prefixes don't count.
+        $seen = [ordered]@{}
+        foreach ($line in $lines | Where-Object { $_ -match $DiagnosticLine }) {
+            $message = $line -replace '^time="[^"]*"\s*', '' -replace '^[IWEF]\d{4} [\d:.]+\s+\d+\s+', '' -replace '^\d{4}-\d{2}-\d{2}[ T][\d:.,Z]+\s*', ''
+            # Moving a repeat to the end keeps the findings in the order of their latest occurrence.
+            $count = 0
+            if ($seen.Contains($message)) {
+                $count = $seen[$message].count
+                $seen.Remove($message)
+            }
+            $seen[$message] = @{ line = $line; count = $count + 1 }
+        }
+        $found = @($seen.Values | ForEach-Object { if ($_.count -gt 1) { "$($_.line) (x$($_.count))" } else { $_.line } })
+        $kept = [Collections.Generic.List[string]]::new()
+        $left = [int]($Budget / 2)
+        for ($i = $found.Count - 1; $i -ge 0 -and $left -gt $found[$i].Length; $i--) {
+            $kept.Insert(0, $found[$i])
+            $left -= $found[$i].Length + 1
+        }
+        if ($kept.Count) { $head = @('Lines that look like a failure, the latest of each:') + $kept + @('', 'Last lines:') }
+    }
     $left = $Budget - ($head -join "`n").Length
     $tail = [Collections.Generic.List[string]]::new()
     for ($i = $lines.Count - 1; $i -ge 0 -and $left -gt $lines[$i].Length; $i--) {
