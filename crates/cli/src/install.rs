@@ -174,7 +174,7 @@ pub fn plan(
         namespace: Some(settings.namespace.clone()),
         release: Some(settings.release.clone()),
         chart: named.then(|| chart.clone()),
-        chart_version: chart_version.clone().filter(|_| named),
+        chart_version: settings.chart_version.clone(),
         as_user: Some(host.login.clone()),
         as_groups: vec![OPERATORS.to_owned()],
         ..settings.file.clone()
@@ -625,101 +625,85 @@ mod tests {
     }
 
     #[test]
-    fn config_json_keeps_a_named_chart_but_not_the_default() {
-        let released = plan(
-            &linux(),
-            &Options::default(),
-            &linux_settings(Flags::default()),
-            Some("0.1.0-alpha"),
-        )
-        .unwrap()
-        .1;
+    fn config_json_keeps_a_named_chart_and_a_given_version_but_not_the_defaults() {
+        let kept = |flags: Flags, release: &str| {
+            let file = plan(
+                &linux(),
+                &Options::default(),
+                &linux_settings(flags),
+                Some(release),
+            )
+            .unwrap()
+            .1
+            .file;
+            (file.chart, file.chart_version)
+        };
+        assert_eq!(kept(Flags::default(), "0.1.0-alpha"), (None, None));
+        let version = Flags {
+            chart_version: Some("0.1.1-alpha".to_owned()),
+            ..Flags::default()
+        };
         assert_eq!(
-            (released.file.chart, released.file.chart_version),
-            (None, None)
+            kept(version, "0.1.0-alpha"),
+            (None, Some("0.1.1-alpha".to_owned()))
         );
         let named = Flags {
             chart: Some(RELEASED_CHART.to_owned()),
             chart_version: Some("0.1.0-alpha".to_owned()),
             ..Flags::default()
         };
-        let named = plan(
-            &linux(),
-            &Options::default(),
-            &linux_settings(named),
-            Some("0.2.0-alpha"),
-        )
-        .unwrap()
-        .1;
         assert_eq!(
+            kept(named, "0.2.0-alpha"),
             (
-                named.file.chart.as_deref(),
-                named.file.chart_version.as_deref()
-            ),
-            (Some(RELEASED_CHART), Some("0.1.0-alpha"))
+                Some(RELEASED_CHART.to_owned()),
+                Some("0.1.0-alpha".to_owned())
+            )
         );
     }
 
     #[test]
-    fn a_default_an_earlier_l8s_kept_counts_as_none() {
-        let kept = File {
-            chart: Some(RELEASED_CHART.to_owned()),
-            chart_version: Some("0.1.0-alpha".to_owned()),
-            ..File::default()
-        };
+    fn a_kept_version_holds_for_later_commands_and_a_newer_l8s_until_another_is_given() {
         let dirs = Dirs {
             config: PathBuf::from("/home/ana/.config/l8s"),
             cache: PathBuf::from("/home/ana/.cache/l8s"),
         };
-        let settings = Settings::resolve(Flags::default(), kept.clone(), dirs.clone());
-        let (steps, installed) = plan(
-            &linux(),
-            &Options::default(),
-            &settings,
-            Some("0.2.0-alpha"),
-        )
-        .unwrap();
-        assert!(
-            steps
-                .to_string()
-                .contains(&format!("{RELEASED_CHART} --version 0.2.0-alpha "))
-        );
-        assert_eq!(installed.file.chart, None);
-        let pinned = Flags {
+        let upgrade = |flags: Flags, kept: &File, release: &str| {
+            let settings = Settings::resolve(flags, kept.clone(), dirs.clone());
+            let steps = plan(&linux(), &Options::default(), &settings, Some(release))
+                .unwrap()
+                .0
+                .to_string();
+            let (_, chart) = steps.split_once("upgrade --install lemonade ").unwrap();
+            chart
+                .split(" --reset-then-reuse-values")
+                .next()
+                .unwrap()
+                .to_owned()
+        };
+        let version = File {
             chart_version: Some("0.1.1-alpha".to_owned()),
-            ..Flags::default()
+            ..File::default()
         };
-        let settings = Settings::resolve(pinned, kept.clone(), dirs.clone());
-        let steps = plan(
-            &linux(),
-            &Options::default(),
-            &settings,
-            Some("0.2.0-alpha"),
-        )
-        .unwrap()
-        .0;
-        assert!(
-            steps
-                .to_string()
-                .contains(&format!("{RELEASED_CHART} --version 0.1.1-alpha "))
+        assert_eq!(
+            upgrade(Flags::default(), &version, "0.1.0-alpha"),
+            format!("{RELEASED_CHART} --version 0.1.1-alpha")
         );
-        let same_as_kept = Flags {
+        let named = File {
+            chart: Some(RELEASED_CHART.to_owned()),
             chart_version: Some("0.1.0-alpha".to_owned()),
+            ..File::default()
+        };
+        assert_eq!(
+            upgrade(Flags::default(), &named, "0.2.0-alpha"),
+            format!("{RELEASED_CHART} --version 0.1.0-alpha")
+        );
+        let given = Flags {
+            chart_version: Some("0.2.0-alpha".to_owned()),
             ..Flags::default()
         };
-        let settings = Settings::resolve(same_as_kept, kept, dirs);
-        let steps = plan(
-            &linux(),
-            &Options::default(),
-            &settings,
-            Some("0.2.0-alpha"),
-        )
-        .unwrap()
-        .0;
-        assert!(
-            steps
-                .to_string()
-                .contains(&format!("{RELEASED_CHART} --version 0.1.0-alpha "))
+        assert_eq!(
+            upgrade(given, &named, "0.2.0-alpha"),
+            format!("{RELEASED_CHART} --version 0.2.0-alpha")
         );
     }
 

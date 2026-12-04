@@ -124,8 +124,6 @@ pub struct Settings {
     pub helm: PathBuf,
     pub as_user: Option<String>,
     pub as_groups: Vec<String>,
-    /// What the command line and `L8S_*` variables gave, before config.json.
-    pub flags: Flags,
     pub file: File,
     pub dirs: Dirs,
 }
@@ -134,7 +132,6 @@ impl Settings {
     /// Each setting from `flags`, which clap takes from the command line, then from `L8S_*`
     /// variables, else from `file`, else the default; an empty one counts as unset.
     pub fn resolve(flags: Flags, file: File, dirs: Dirs) -> Self {
-        let given = flags.clone();
         let text = |given: Option<String>, saved: &Option<String>| {
             given.filter(|v| !v.is_empty()).or_else(|| saved.clone())
         };
@@ -165,20 +162,16 @@ impl Settings {
             } else {
                 as_groups
             },
-            flags: given,
             file,
             dirs,
         }
     }
 
-    /// The chart `--chart`, `L8S_CHART`, or config.json names, with its version; otherwise, for a
-    /// released l8s, built for `release`, that release's chart. An earlier l8s kept that default in
-    /// config.json, so a kept default counts as none, and so does its kept version; a version
-    /// `--version` or `L8S_CHART_VERSION` gives always counts.
+    /// The chart `--chart`, `L8S_CHART`, or config.json names; otherwise, for a released l8s,
+    /// built for `release`, that release's chart. Either is at the version `--version`,
+    /// `L8S_CHART_VERSION`, or config.json gives, else the released chart at `release`.
     pub fn chart(&self, release: Option<&str>) -> Result<Chart, String> {
-        let kept_default = self.flags.chart.as_deref().is_none_or(str::is_empty)
-            && self.file.chart.as_deref() == Some(RELEASED_CHART);
-        if let Some(reference) = self.chart.clone().filter(|_| !kept_default) {
+        if let Some(reference) = self.chart.clone() {
             return Ok(Chart {
                 reference,
                 version: self.chart_version.clone(),
@@ -188,14 +181,13 @@ impl Settings {
         let release = release.ok_or(
             "this l8s is a development build, with no release's chart to install by default: name the chart with --chart, such as deploy/chart/lemonnetes in a clone of the repository",
         )?;
-        let given = if kept_default {
-            self.flags.chart_version.clone().filter(|v| !v.is_empty())
-        } else {
-            self.chart_version.clone()
-        };
         Ok(Chart {
             reference: RELEASED_CHART.to_owned(),
-            version: Some(given.unwrap_or_else(|| release.to_owned())),
+            version: Some(
+                self.chart_version
+                    .clone()
+                    .unwrap_or_else(|| release.to_owned()),
+            ),
             named: false,
         })
     }

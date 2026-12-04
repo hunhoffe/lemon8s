@@ -76,7 +76,8 @@ struct ChartArgs {
     /// [default: config.json's, else this l8s's release's, from ghcr.io].
     #[arg(long, env = "L8S_CHART")]
     chart: Option<String>,
-    /// The chart's version, for a released one [default: config.json's].
+    /// The chart's version, for a released one, which config.json keeps [default: config.json's,
+    /// else this l8s's release's].
     #[arg(long, env = "L8S_CHART_VERSION")]
     version: Option<String>,
     /// Helm [default: config.json's, or helm].
