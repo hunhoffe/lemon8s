@@ -251,14 +251,10 @@ On main, each label gets its own engines, and the prompt cache is shared only wi
   - With the cache, the same turns took 54.4, 70.4, and 100.8 ms (n = 10 turns each). That's 46, 84, and 176 times as long without the cache (derived).
   - Through Lemonade, a repeated 1,995-token prompt's first token came in 16 ms with the cache and 1.03 s without it.
 - **Conditions:** llama-server b12109, `-np 4 --kv-unified -c 81920`, Qwen3-4B, with flash attention and batch sizes at the build's defaults; two conversations sharing four slots; Lemonade v2026.47.1 passed `cache_prompt` through unchanged.
-- **Preliminary, from a run still in progress:**
-  - At 32K tokens, with two conversations alternating on one engine, a later turn's median prompt reading took 45.0 s without the cache against 0.13 s with it on Qwen3-4B. On Qwen3-30B-A3B, it took 54.2 s against 0.23 s.
-  - Engine: llama-server b12233 with `-fa on`.
-  - Its n and full conditions will follow with the run.
 - **Limits:**
   - Only reading the prompt was timed. The answers' lengths weren't recorded, so the change in whole-turn time isn't known.
   - Published coding-agent calls carry 68K–122K prompt tokens (section 7), past these lengths.
-- **Grade:** one session; the 32K numbers are preliminary.
+- **Grade:** one session.
 
 ### Each label's engine holds its own copy of the model's weights
 
@@ -763,7 +759,7 @@ On main, each label gets its own engines, and the prompt cache is shared only wi
   - The longest turn measured with its full conditions recorded is 34,708 tokens (section 3), and the cache-off runs reach 17,606.
   - The published median coding-agent calls, 68K (Copilot) and 122.1K (FreeInference), are 2.0 and 3.5 times longer (derived).
   - The earlier prototype's engine held 32,768 tokens across 4 slots, less than one median agent call.
-- **Limits:** a run at 32K, 64K, and 128K tokens, on both models with the cache on and off, is in progress; its preliminary 32K numbers are in section 3.
+- **Limits:** the cache-off cost at 32K, 64K, and 128K tokens isn't measured with its full conditions.
 - **Grade:** derived.
 
 ### Published chat is sparse and short, follows the working day, and comes mostly from a few users
@@ -905,7 +901,7 @@ These come from one several-hosts install, on 2026-12-02: a K3s v1.37.2+k3s1 ser
 - **How many people one host serves:** no public trace gives a team's arrivals or how many requests one person has in flight, and we measured one request at a time per engine. Nor chat's time between tokens while agents re-read their prompts. Public traces with prefix hashes, such as FreeInference's, would allow a replay.
 - **Models larger than Qwen3-30B-A3B,** except Qwen3.6-35B-A3B and gpt-oss-120b in the Claude Code tasks, and a GTT cap raised above 62.5 GiB.
 - **The cost of an engine per label** against one engine serving several labels' conversations together.
-- **The cache-off cost at 64K and 128K tokens:** the run is in progress.
+- **The cache-off cost at 32K, 64K, and 128K tokens.**
 - **A workstation owner's real applications,** such as a browser, a video call, and a build, and their use of the GPU beside the engines; and the host's wall power, noise, and heat.
 - **The settings Kubernetes would produce from pod requests,** instead of CPU weights written by hand.
 - **Variation between days.**
