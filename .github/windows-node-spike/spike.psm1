@@ -272,7 +272,7 @@ function Install-Lemonade {
     Expand-Archive -Path $zip -DestinationPath $unpacked -Force
     New-Item -ItemType Directory -Force $NodeDir | Out-Null
     Move-Item (Join-Path $unpacked "lemonade-embeddable-$env:LEMONADE_VERSION-windows-x64") (Join-Path $NodeDir 'lemonade')
-    "lemond $(& (Join-Path $NodeDir 'lemonade\lemond.exe') --version)"
+    & (Join-Path $NodeDir 'lemonade\lemond.exe') --version
 }
 
 function Install-Oras {
