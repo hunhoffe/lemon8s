@@ -803,8 +803,9 @@ jobs:
           curl -sf --retry 30 --retry-delay 2 --retry-all-errors -o /dev/null http://localhost:8080/health
           token=$(curl -sf -H 'Content-Type: application/json' -d '{"name": "Ana", "email": "ana@example.com", "password": "ci-password"}' \
             http://localhost:8080/api/v1/auths/signup | jq -e -r .token)
+          # At demo.yaml's 32,768-token context, Qwen3-0.6B's thinking can outlast the gateway's 10 minutes.
           answer=$(curl -sf -H "Authorization: Bearer $token" -H 'Content-Type: application/json' http://localhost:8080/api/chat/completions \
-            -d '{"model": "Qwen3-0.6B", "messages": [{"role": "user", "content": "What is 7 times 6? Answer with the number only."}]}' |
+            -d '{"model": "Qwen3-0.6B", "max_tokens": 256, "messages": [{"role": "user", "content": "What is 7 times 6? Answer with the number only. /no_think"}]}' |
             jq -r '.choices[0].message.content')
           echo "Open WebUI's answer, through the gateway: $answer"
           grep -q 42 <<< "$answer"
