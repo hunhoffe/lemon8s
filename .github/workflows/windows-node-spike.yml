@@ -493,6 +493,14 @@ jobs:
             if (-not $test.TcpTestSucceeded) { throw "$($env:WSL_IP):6443 doesn't answer from this host" }
             "$($env:WSL_IP):6443 answers"
           }
+          # The agent's load balancer, kubelet, its health port, and kube-proxy's metrics and health ports.
+          Invoke-SpikeCheck 'No process on this host holds the ports the agent listens on: 6444, 10248, 10249, 10250, and 10256' -NonFatal {
+            $held = @(Get-NetTCPConnection -State Listen -LocalPort 6444, 10248, 10249, 10250, 10256 -ErrorAction SilentlyContinue)
+            if ($held) {
+              throw (($held | ForEach-Object { "$($_.LocalAddress):$($_.LocalPort) is held by $((Get-Process -Id $_.OwningProcess).ProcessName) (PID $($_.OwningProcess))" }) -join "`n")
+            }
+            'all free'
+          }
           Invoke-SpikeCheck "The k3s.exe agent service starts, with --server https://$($env:WSL_IP):6443 and --node-ip $env:WINDOWS_IP" {
             Install-SpikeService -Name k3s-agent -Executable "$env:RUNNER_TEMP\k3s\k3s.exe" `
               -Arguments 'agent', '--server', "https://$($env:WSL_IP):6443", '--token', 'spike', '--node-ip', $env:WINDOWS_IP

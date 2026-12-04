@@ -435,6 +435,11 @@ function Install-WslDistro {
     $dir = 'C:\l8s\wsl'
     $rootfs = Join-Path $dir 'rootfs.tar.gz'
     Get-Pinned -Uri $env:UBUNTU_WSL_URL -Sha256 $env:UBUNTU_WSL_SHA256 -OutFile $rootfs
+    # WSL publishes every port a WSL process listens on at the host's 127.0.0.1, so K3s in WSL would hold the ports a
+    # k3s.exe agent on the host listens on there, its load balancer's 6444 first. The VM reads this as it starts.
+    $wslconfig = Join-Path $env:USERPROFILE '.wslconfig'
+    if (Test-Path $wslconfig) { throw "$wslconfig already exists, and this would need to merge into it: $(Get-Content -Raw $wslconfig)" }
+    "[wsl2]`nlocalhostForwarding=false" | Set-Content -Encoding Ascii $wslconfig
     Invoke-Checked wsl.exe --import $Distro (Join-Path $dir $Distro) $rootfs --version 2
     # Windows checks the script out with CRLF, which bash rejects.
     $script = Join-Path $dir 'wsl.sh'
