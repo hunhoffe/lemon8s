@@ -596,11 +596,7 @@ def test_each_label_goes_to_an_engine_of_exactly_its_tags(gateway, model, keys):
         assert status == 200, chat
         deployment = granted_deployment(",".join(tags))
         trusted = kubectl(
-            "get",
-            "modeldeployments.l8s.lemonade-server.ai",
-            deployment,
-            "-o",
-            "jsonpath={.spec.trustedFor}",
+            "get", "modeldeployment", deployment, "-o", "jsonpath={.spec.trustedFor}"
         )
         assert sorted(json.loads(trusted)) == tags, (deployment, trusted)
         granted.add(deployment)
@@ -759,20 +755,16 @@ def test_the_gateways_log_and_metrics_hold_no_prompt_answer_key_or_person(
     ("kind", "spec", "refusal"),
     [
         (
-            "modeldeployments.l8s.lemonade-server.ai",
+            "modeldeployment",
             {"trustedFor": ["legal"]},
             "a ModelDeployment never changes",
         ),
         (
-            "modeldeployments.l8s.lemonade-server.ai",
+            "modeldeployment",
             {"engineService": {"name": "elsewhere"}},
             "a ModelDeployment never changes",
         ),
-        (
-            "models.l8s.lemonade-server.ai",
-            {"approvedFor": ["legal"]},
-            "approvedFor are immutable",
-        ),
+        ("model", {"approvedFor": ["legal"]}, "approvedFor are immutable"),
     ],
 )
 def test_no_engine_changes_its_label_or_service_in_place(gateway, kind, spec, refusal):
@@ -1363,9 +1355,9 @@ def test_an_upgrade_that_changes_an_engines_tags_replaces_it_and_routing_follows
     (tmp_path / "engines.json").write_text(json.dumps({"engines": engines}))
     before = {
         item["metadata"]["name"]: item["spec"]["trustedFor"]
-        for item in json.loads(
-            kubectl("get", "modeldeployments.l8s.lemonade-server.ai", "-o", "json")
-        )["items"]
+        for item in json.loads(kubectl("get", "modeldeployments", "-o", "json"))[
+            "items"
+        ]
     }
     upgraded = subprocess.run(
         [*helm, "upgrade", "lemonade", str(CHART), "--reset-then-reuse-values"]
@@ -1379,9 +1371,9 @@ def test_an_upgrade_that_changes_an_engines_tags_replaces_it_and_routing_follows
         kubectl("rollout", "status", "deploy/lemonade", "--timeout=15m")
         after = {
             item["metadata"]["name"]: item["spec"]["trustedFor"]
-            for item in json.loads(
-                kubectl("get", "modeldeployments.l8s.lemonade-server.ai", "-o", "json")
-            )["items"]
+            for item in json.loads(kubectl("get", "modeldeployments", "-o", "json"))[
+                "items"
+            ]
         }
         assert {n: t for n, t in after.items() if t != ["legal"]} == {
             n: t for n, t in before.items() if t != ["finance", "legal"]

@@ -237,7 +237,7 @@ printf '%s' "$KEY_CLOSED" | l8s key close
 KEYS_PEOPLE=$(for n in $(seq 4); do l8s key create --user "person-$n" --label finance --expires 1h; done)
 KEY_EXPIRED=l8s-$(openssl rand -hex 32)
 expired=$(printf '%s' "$KEY_EXPIRED" | sha256sum | cut -d' ' -f1)
-uid=$(kubectl -n lemonade get users.l8s.lemonade-server.ai lee -o jsonpath='{.metadata.uid}')
+uid=$(kubectl -n lemonade get user lee -o jsonpath='{.metadata.uid}')
 kubectl -n lemonade create --as ci-operator --as-group l8s:operators -f - <<EOF
 {apiVersion: l8s.lemonade-server.ai/v1alpha1, kind: Session, spec: {label: [legal], expiresAt: "2026-01-01T00:00:00Z"},
  metadata: {name: $expired, ownerReferences: [{apiVersion: l8s.lemonade-server.ai/v1alpha1, kind: User, name: lee, uid: $uid}]}}
@@ -247,7 +247,7 @@ l8s forward >/tmp/l8s-e2e/port-forward-gateway.log 2>&1 &
 eval "$(l8s env --shell sh --gateway-url https://localhost:13308/v1)"
 export GATEWAY_CA=$L8S_CA
 curl -sf --cacert "$GATEWAY_CA" --retry 60 --retry-delay 1 --retry-all-errors -o /dev/null https://localhost:13308/readyz
-kubectl -n lemonade wait --for=delete "sessions.l8s.lemonade-server.ai/$expired" --timeout=2m
+kubectl -n lemonade wait --for=delete "session/$expired" --timeout=2m
 .venv/bin/pytest tests/e2e/test_gateway.py --backend cpu --model Qwen3-0.6B --gateway https://localhost:13308 --upgrades -m "not slow"
 .venv/bin/pytest tests/e2e/test_download.py --upgrades
 ```

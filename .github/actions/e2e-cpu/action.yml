@@ -186,6 +186,10 @@ runs:
         kubectl -n lemonade rollout status deploy/lemonade --timeout=15m
         kubectl -n lemonade exec deploy/lemonade -- lemonade list --downloaded | grep -w "$MODEL"
         kubectl -n lemonade get secret lemonade-api-key -o jsonpath='{.data}' | sha256sum -c "$RUNNER_TEMP/keys.sha256"
+        # Before the first release, main's chart served the l8s.io group, which this chart doesn't read.
+        if [ "$BASE_RELEASED" != true ]; then
+          kubectl delete crd users.l8s.io sessions.l8s.io models.l8s.io modeldeployments.l8s.io tools.l8s.io --ignore-not-found
+        fi
 
     - name: Install the PodMonitor and PrometheusRule CRDs, then create the gateway's monitor, alerts, and dashboard with the dashboards playbook's command
       if: inputs.upgrade-from
@@ -340,7 +344,7 @@ runs:
         # A key past its expiry, made as an operator could, without the CLI's margin.
         KEY_EXPIRED=l8s-$(openssl rand -hex 32)
         expired=$(printf '%s' "$KEY_EXPIRED" | sha256sum | cut -d' ' -f1)
-        uid=$(kubectl -n lemonade get users.l8s.lemonade-server.ai lee -o jsonpath='{.metadata.uid}')
+        uid=$(kubectl -n lemonade get user lee -o jsonpath='{.metadata.uid}')
         kubectl -n lemonade create --as ci-operator --as-group l8s:operators -f - <<EOF
         apiVersion: l8s.lemonade-server.ai/v1alpha1
         kind: Session
@@ -381,8 +385,8 @@ runs:
         curl -sf --cacert "$GATEWAY_CA" --retry 60 --retry-delay 1 --retry-all-errors -o /dev/null "$url/readyz" ||
           { echo "the gateway didn't become ready at $url"; exit 1; }
         # Control deletes an expired session once it sees it, after every session made before it: then the tests' keys are all known.
-        kubectl -n lemonade wait --for=delete "sessions.l8s.lemonade-server.ai/$expired" --timeout=2m
-        kubectl -n lemonade get modeldeployments.l8s.lemonade-server.ai
+        kubectl -n lemonade wait --for=delete "session/$expired" --timeout=2m
+        kubectl -n lemonade get modeldeployments
         if [ "$SLOW" = true ]; then markers=""; else markers="not slow"; fi
         if [ "$HOSTS" = true ]; then
           export REGISTRY_CA=$RUNNER_TEMP/registry/ca.crt

@@ -492,10 +492,8 @@ def test_a_deleted_tool_is_refused_at_once_and_leaves_the_list_once_agentgateway
     gateway, keys
 ):
     mcp = Mcp(gateway, keys["finance"]).start()
-    saved = json.loads(
-        kubectl("get", "tools.l8s.lemonade-server.ai", "code-runner", "-o", "json")
-    )
-    kubectl("delete", "tools.l8s.lemonade-server.ai", "code-runner")
+    saved = json.loads(kubectl("get", "tool", "code-runner", "-o", "json"))
+    kubectl("delete", "tool", "code-runner")
     try:
         refused = mcp.run("python", "print(1)")
         assert refused["error"]["message"].startswith("unknown_tool"), refused
