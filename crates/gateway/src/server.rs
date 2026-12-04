@@ -398,10 +398,10 @@ impl Gateway {
         self
     }
 
-    /// The session's last engine while it admits more, since it holds the session's prompt
-    /// cache; otherwise the one with the most free slots, then the most free waiting places,
-    /// then the fewest sessions whose last engine it is, so sessions that start one at a time
-    /// spread across idle engines, then the first by name.
+    /// The session's last engine while it has a free slot, since it holds the session's prompt
+    /// cache, or while no engine has one and it admits more; otherwise the one with the most free
+    /// slots, then the most free waiting places, then the fewest sessions whose last engine it is,
+    /// so sessions that start one at a time spread across idle engines, then the first by name.
     fn choose(&self, session: &str, candidates: &[Candidate]) -> Option<Candidate> {
         let (stuck, sessions): (_, HashMap<&str, usize>) = {
             let sticky = self.sticky.lock();
@@ -422,9 +422,13 @@ impl Gateway {
                 |(admitted, running)| (running.available_permits(), admitted.available_permits()),
             )
         };
+        let none_free = candidates.iter().all(|c| room(&c.deployment).0 == 0);
         candidates
             .iter()
-            .find(|c| Some(&c.deployment) == stuck.as_ref() && room(&c.deployment).1 > 0)
+            .find(|c| {
+                let (free, places) = room(&c.deployment);
+                Some(&c.deployment) == stuck.as_ref() && places > 0 && (free > 0 || none_free)
+            })
             .or_else(|| {
                 candidates.iter().max_by(|a, b| {
                     room(&a.deployment)
@@ -1798,7 +1802,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_session_leaves_its_engine_only_when_that_engine_admits_no_more() {
+    async fn a_session_leaves_its_engine_for_a_free_slot_elsewhere_or_when_it_admits_no_more() {
         let (control, _sessions, _engines) = hosts(2);
         let gateway = Gateway::new(control, "lemonade-key".to_owned(), ROOMY, IDLE, PARALLEL);
         let candidates = gateway
@@ -1819,17 +1823,35 @@ mod tests {
         gateway
             .engines
             .lock()
-            .insert("engine-finance-1".to_owned(), room(0, 1));
+            .insert("engine-finance-1".to_owned(), room(1, 1));
         assert_eq!(
             chosen(&gateway),
             "engine-finance-1",
-            "a place to wait is room"
+            "its cache outweighs more free slots elsewhere"
+        );
+        gateway
+            .engines
+            .lock()
+            .insert("engine-finance-1".to_owned(), room(0, 1));
+        assert_eq!(
+            chosen(&gateway),
+            "engine-finance",
+            "a free slot elsewhere outweighs waiting for its cache"
+        );
+        gateway
+            .engines
+            .lock()
+            .insert("engine-finance".to_owned(), room(0, 2));
+        assert_eq!(
+            chosen(&gateway),
+            "engine-finance-1",
+            "with no free slot anywhere, it waits with its cache"
         );
         gateway
             .engines
             .lock()
             .insert("engine-finance-1".to_owned(), room(0, 0));
-        assert_eq!(chosen(&gateway), "engine-finance");
+        assert_eq!(chosen(&gateway), "engine-finance", "it admits no more");
         gateway
             .engines
             .lock()

@@ -157,7 +157,7 @@ Open WebUI runs from its own chart, with values Lemonnetes ships and tests, in i
 
 ### Routing by the key's exact label
 
-Control lists the ready engines whose label equals the key's and that serve the model asked for. The gateway rewrites `model` to the engine's per-label name and restores the client's in the answer and each streamed event. An engine is ready only when every ready endpoint of its Service is on its node, and the gateway connects to that endpoint, never the Service's name. With one label's engines on several hosts, a key stays on its last engine while that engine admits it, for up to 1,024 keys, so its cache holds; otherwise the gateway takes the engine with the most free slots, then the one fewest keys last used.
+Control lists the ready engines whose label equals the key's and that serve the model asked for. The gateway rewrites `model` to the engine's per-label name and restores the client's in the answer and each streamed event. An engine is ready only when every ready endpoint of its Service is on its node, and the gateway connects to that endpoint, never the Service's name. With one label's engines on several hosts, a key stays on its last engine while that engine has a free slot, or while no engine has one and that engine admits it, for up to 1,024 keys, so its cache holds; otherwise the gateway takes the engine with the most free slots, then the one fewest keys last used, and the key's prompt is read again there.
 
 ### The routes
 
