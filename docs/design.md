@@ -6,7 +6,7 @@ Lemonnetes runs [Lemonade](https://github.com/lemonade-sdk/lemonade), AMD's loca
 - [findings.md](findings.md) gives every measurement with its full conditions and limits.
 - [ROADMAP.md](../ROADMAP.md) covers what comes after the first release.
 
-**Status.** Nothing is released yet. Each choice is marked **on main** (built), **planned** (part of the first release, not built yet), or **after the release** (breadth work that follows right after it).
+**Status.** This page describes the first release, 0.1.0-alpha. Each choice is marked **on main** (built, and in the release) or **after the release** (not built yet; the [roadmap](../ROADMAP.md) has the larger pieces).
 
 **Measurements.** Lemonnetes aims to run on any host Lemonade serves from. Most of its measurements so far come from one Strix Halo: a Ryzen AI Max+ 395 with 128 GB of unified memory and a Radeon 8060S integrated GPU (gfx1151). The Coder trial ran on a second Strix Halo's CPU, and CI runs on the CPU. Each number below names its device, and [findings.md](findings.md) gives its full conditions; numbers published by others name their source.
 
@@ -85,7 +85,7 @@ People and admins use `l8s` for every step: `install`, `status`, `models`, `user
 
 Lemonade serves models from a GPU, through Vulkan, ROCm, or CUDA, from an NPU, or from the CPU, so a host may have an APU such as the Strix Halo, a discrete GPU, or only a CPU. The chart requests whatever device a device plugin offers. Tested so far: a Strix Halo's GPU, with AMD's device plugin, and the CPU, in CI. NPUs in pods are on the roadmap.
 
-GPU memory differs by device. A discrete GPU has its own VRAM. A Strix Halo's GPU has no memory of its own beyond a 512 MiB carve-out; it maps system memory instead, called GTT, up to 62.5 GiB by default. Kubernetes counts neither, so the operator sizes engines against the device's limit ([below](#engines-sized-under-the-gpus-memory-planned)).
+GPU memory differs by device. A discrete GPU has its own VRAM. A Strix Halo's GPU has no memory of its own beyond a 512 MiB carve-out; it maps system memory instead, called GTT, up to 62.5 GiB by default. Kubernetes counts neither, so the operator sizes engines against the device's limit ([below](#engines-sized-under-the-gpus-memory-on-main)).
 
 ## Serving
 
@@ -164,9 +164,9 @@ llama-server divides its context among N slots, one for each request it works on
 
 Left to itself, Lemonade sizes the context to the free GPU memory: on a Strix Halo, Qwen3-4B Q4_K_M got 262,144 tokens and 40,155 MiB of GTT, and a second engine got the 22,197 MiB that remained (136,154 tokens). On the CPU, it sizes the context from the host's free memory, not the pod's limit: in a container capped at 3 GB, Lemonade 2026.48.3 gave Qwen3-0.6B 40,960 tokens, and llama-server was killed for memory, where 8,192 tokens loaded in 1.56 GiB ([Lemonade issue 4302](https://github.com/lemonade-sdk/lemonade/issues/4302)).
 
-### Engine flags (planned)
+### Engine flags (after the release)
 
-Every engine runs with `-fa on`, and mixture-of-experts models with `-b 2048 -ub 2048`. No engine gets thread, priority, poll, or CPU-mask flags, or speculative decoding. On a Strix Halo, with llama-server b12233 on Vulkan and one engine start per setting:
+The chart is to run every engine with `-fa on`, and mixture-of-experts models with `-b 2048 -ub 2048`; it doesn't set them yet. No engine is to get thread, priority, poll, or CPU-mask flags, or speculative decoding. On a Strix Halo, with llama-server b12233 on Vulkan and one engine start per setting:
 
 - turning flash attention off cost 19–30% of idle decode and 40–46% of idle prefill;
 - the larger batches added 25% to Qwen3-30B-A3B's prefill;
@@ -217,7 +217,7 @@ Lemonnetes's decisions read its own Users and Sessions, and no existing proxy ma
 
 Lemonnetes's gateway could give way to agentgateway and the llm-d router once llama.cpp takes a cache key per request, and agentgateway ends a revoked key's answers in flight with an error event.
 
-On a Strix Halo's GPU, the gateway added 0.7 ms at the median to a streamed request's first event, one request at a time ([findings](findings.md#on-a-strix-halos-gpu-the-gateway-added-07-ms-at-the-median-to-a-streamed-requests-first-event-tls-handshake-included)). Planned before the first release: a comparison with Agent Router v1.3.0 on the same host.
+On a Strix Halo's GPU, the gateway added 0.7 ms at the median to a streamed request's first event, one request at a time ([findings](findings.md#on-a-strix-halos-gpu-the-gateway-added-07-ms-at-the-median-to-a-streamed-requests-first-event-tls-handshake-included)). A comparison with Agent Router (formerly Envoy AI Gateway) v1.3.0 on the same host comes after the release.
 
 ### HTTPS, and what trusting its certificate means (on main)
 
@@ -418,9 +418,9 @@ A workspace is one pod in a namespace that enforces restricted Pod Security: uid
 
 The sandbox is a plain container, not a VM. Kata Containers and Firecracker need `/dev/kvm`, which no option gives on every distribution and on Windows, and Kata and gVisor each need a RuntimeClass and containerd configuration on every node. kata-deploy 4.4.0 needs a machine ID and systemd on the node, and finds K3s only through its systemd unit, which the K3s-in-Docker test cluster lacks, so Kata isn't measured here. Agents in Firecracker microVMs are on the roadmap, with a [worked-out design](proposals/firecracker-agents.md). Meanwhile agents share the host's kernel, a risk [security.md](security.md) states.
 
-### User namespaces where supported (planned)
+### User namespaces where supported (after the release)
 
-With `hostUsers: false`, the pod gets its own user namespace, so root inside it maps to an unprivileged user on the host, and an escape that relies on root's identity lands with no privilege on the host. A kernel or container-runtime exploit can still escalate, as [security.md](security.md) states. The workspace sets it on the distributions that support it: it's checked on K3s before the first release, the other distributions after it, and the docs list the results. The typed Terraform provider doesn't expose `host_users` ([terraform-provider-kubernetes issue 2818](https://github.com/hashicorp/terraform-provider-kubernetes/issues/2818)), so the template writes the pod with `kubernetes_manifest`. On kind, every user-namespaced pod failed to start (`error mounting "sysfs" to rootfs at "/sys": operation not permitted`), because kind mounts files over the node's sysfs, so the kernel won't mount sysfs in a user namespace there ([kind issue 3436](https://github.com/kubernetes-sigs/kind/issues/3436)); a second sysfs mount on each node works around it, which wasn't tried. User namespaces are beta, on by default, in Kubernetes 1.35, and stable from 1.36.
+With `hostUsers: false`, the pod gets its own user namespace, so root inside it maps to an unprivileged user on the host, and an escape that relies on root's identity lands with no privilege on the host. A kernel or container-runtime exploit can still escalate, as [security.md](security.md) states. The workspace is to set it on the distributions that support it, checked on each, with the docs listing the results; today's template doesn't, so workspaces aren't user-namespaced. The typed Terraform provider doesn't expose `host_users` ([terraform-provider-kubernetes issue 2818](https://github.com/hashicorp/terraform-provider-kubernetes/issues/2818)), so the template will write the pod with `kubernetes_manifest`. On kind, every user-namespaced pod failed to start (`error mounting "sysfs" to rootfs at "/sys": operation not permitted`), because kind mounts files over the node's sysfs, so the kernel won't mount sysfs in a user namespace there ([kind issue 3436](https://github.com/kubernetes-sigs/kind/issues/3436)); a second sysfs mount on each node works around it, which wasn't tried. User namespaces are beta, on by default, in Kubernetes 1.35, and stable from 1.36.
 
 ### The agent comes in the image (on main)
 
@@ -451,27 +451,27 @@ Each workspace holds a key owned by its person, at one label. The operator runs 
 
 The workspace namespace denies all traffic by default. Workspaces may reach the gateway on 13308, Coder's control plane (Coder's workspace agent connects out to it), and cluster DNS on 53. So the gateway is the agent's only path to a model, and workspaces can't reach each other or Lemonade. `demo.sh`, in CI on every distribution and on Windows, checks from a workspace that the gateway answers, and that the internet and Lemonade's pod don't.
 
-### Reaching the agent (on main; Coder on the LAN over TLS planned)
+### Reaching the agent (on main; Coder on the LAN over TLS after the release)
 
-A person logs in to Coder, with Coder's own accounts or OIDC, and opens the workspace's browser terminal, where a button runs `claude`. `coder ssh` and VS Code Remote also work. Coder's Service is a ClusterIP, which the demo reaches through `kubectl port-forward` on 127.0.0.1; a Service facing the LAN over TLS is planned.
+A person logs in to Coder, with Coder's own accounts or OIDC, and opens the workspace's browser terminal, where a button runs `claude`. `coder ssh` and VS Code Remote also work. Coder's Service is a ClusterIP, which the demo reaches through `kubectl port-forward` on 127.0.0.1; a Service facing the LAN over TLS comes after the release.
 
 ## Resources
 
 Kubernetes divides CPU and host memory among pods by their requests and limits. It can't see GPU memory, so the operator sizes engines by hand.
 
-### Lemonade's share of the CPU (memory on main, CPU planned)
+### Lemonade's share of the CPU (memory on main, CPU after the release)
 
-Lemonade's pod holds the whole GPU through the GPU vendor's device plugin (AMD's, on the Strix Halo), and requests host memory for its engines. A CPU request sized for prefill comes next. Busy agents slow the engine through CPU time, memory bandwidth, and the chip's power budget, and of these, Kubernetes controls only CPU: on a Strix Halo, 48 agents busy in their caches cut decode to 0.740 of the engine alone, and 48 streaming memory cut it to 0.506 ([findings](findings.md#busy-agents-slow-the-engine-even-when-they-move-no-memory-and-more-when-they-do)).
+Lemonade's pod holds the whole GPU through the GPU vendor's device plugin (AMD's, on the Strix Halo), and requests host memory for its engines. A CPU request sized for prefill comes after the release. Busy agents slow the engine through CPU time, memory bandwidth, and the chip's power budget, and of these, Kubernetes controls only CPU: on a Strix Halo, 48 agents busy in their caches cut decode to 0.740 of the engine alone, and 48 streaming memory cut it to 0.506 ([findings](findings.md#busy-agents-slow-the-engine-even-when-they-move-no-memory-and-more-when-they-do)).
 
 In a stress test on a Strix Halo, 48 synthetic agents, each saturating a vCPU and allocating and filling memory at 88.9 GB/s in total, ran beside Qwen3-4B Q4_K_M (llama-server b12109, `-c 8192`, a 1,995-token prompt and 256 output tokens). Decode fell to 0.667 [0.654, 0.679] of the engine alone: 46.3 against 69.7 tok/s. Raising the engine's CPU weight to 10,000 and capping the agents at 16 CPUs gave 1.229 [1.204, 1.254] of the unmitigated rate: 57.2 tok/s. Both are per-block ratios over 5 randomized blocks, with 95% t-intervals; their Holm-adjusted p-values are 5.6 × 10⁻⁶ and 6.4 × 10⁻⁵. That run wrote the CPU weights by hand, on BestEffort pods; the weights Kubernetes sets from CPU requests and limits aren't tested yet. A CPU request can't reach that weight of 10,000: on K3s v1.37.2, the kubelet sets a pod's weight to 1 + (shares − 2) × 9,999 ÷ 262,142, with 1,024 shares per CPU requested, so a pod requesting 4 CPUs gets 157, against 1 for BestEffort agents, and only a pod requesting all 32 of a Strix Halo's CPUs gets 1,250 (derived). So the 1.229 doesn't carry over to a CPU request.
 
-### Workspaces' share (requests and limits on main, the quota planned)
+### Workspaces' share (requests and limits on main, the quota after the release)
 
-Workspaces are Burstable: the template requests 250m of CPU and 512 MiB, with limits of 2 CPUs and 2 GiB. A ResourceQuota will bound the workspace namespace. The CPU limit is the agents' cap above. The memory limit is a value each team sets: published agent sandboxes held a median of 396–635 MB per container at the end of a task (Can et al., arXiv 2611.35212, on 100 SWE-bench Verified and 100 DABStep tasks), and one session peaked at 28 GB during compilation and unit tests (Chang et al., AgentSysBench, arXiv 2608.15127).
+Workspaces are Burstable: the template requests 250m of CPU and 512 MiB, with limits of 2 CPUs and 2 GiB. A ResourceQuota on the workspace namespace comes after the release. The CPU limit is the agents' cap above. The memory limit is a value each team sets: published agent sandboxes held a median of 396–635 MB per container at the end of a task (Can et al., arXiv 2611.35212, on 100 SWE-bench Verified and 100 DABStep tasks), and one session peaked at 28 GB during compilation and unit tests (Chang et al., AgentSysBench, arXiv 2608.15127).
 
-### Engines sized under the GPU's memory (planned)
+### Engines sized under the GPU's memory (on main)
 
-The operator sizes each engine as its weights plus KV cache at its fixed `ctx_size`, from a table of measured sizes in the docs, and keeps the total under the GPU's memory: its VRAM on a discrete GPU, or the 62.5 GiB GTT cap on a Strix Halo. Kubernetes doesn't help here. On a Strix Halo with Vulkan:
+The operator sizes each engine as its weights plus KV cache at its fixed `ctx_size`, from the playbook's [table of measured sizes](playbooks/lemonade-on-kubernetes.md#give-each-person-a-key), and keeps the total under the GPU's memory: its VRAM on a discrete GPU, or the 62.5 GiB GTT cap on a Strix Halo. Kubernetes doesn't help here. On a Strix Halo with Vulkan:
 
 - **GTT is invisible to it.** Loading Qwen3-4B Q4_K_M at 262,144 tokens took 40,155 MiB of GTT, while the pod's `memory.current` rose 158 MiB (one snapshot).
 - **Past the cap, an engine spills silently.** A third engine put 21,691 MiB in GTT and 20,091 MiB in ordinary process memory, with no warning, and decoded at 36.9 tok/s against 67.0 for an engine inside GTT (n = 1 each; the engines also differ in context, 262,144 against 131,072 tokens).
@@ -479,9 +479,9 @@ The operator sizes each engine as its weights plus KV cache at its fixed `ctx_si
 
 A GPU-memory resource that Kubernetes counts is on the roadmap, with a [worked-out design](proposals/gpu-memory-ledger.md).
 
-### The owner's desktop on a workstation (planned)
+### The owner's desktop on a workstation (after the release)
 
-On a workstation, the docs give its owner a systemd drop-in, `CPUWeight=10000` on `user.slice`, so the desktop keeps priority over pods. On a Strix Halo under the 48-agent load, the share of a synthetic desktop's 4 ms frames finishing more than 1 ms late fell from 66.4% to 3.8% (difference −62.4 points, 95% t-interval [−66.2, −58.6], Holm-adjusted p = 1.7 × 10⁻⁵), and p99 frame lateness from 4.43 to 3.10 ms (ratio 0.698 [0.634, 0.769], Holm-adjusted p = 0.00097), over 5 randomized blocks. Scheduler wake-ups late by more than 1 ms rose from 0.17–0.37% to 0.59–0.70% of samples. Windows has no equivalent, since Rancher Desktop's K3s runs in WSL2.
+On a workstation, a systemd drop-in for its owner, `CPUWeight=10000` on `user.slice`, would keep the desktop's priority over pods; the docs don't give it yet. On a Strix Halo under the 48-agent load, the share of a synthetic desktop's 4 ms frames finishing more than 1 ms late fell from 66.4% to 3.8% (difference −62.4 points, 95% t-interval [−66.2, −58.6], Holm-adjusted p = 1.7 × 10⁻⁵), and p99 frame lateness from 4.43 to 3.10 ms (ratio 0.698 [0.634, 0.769], Holm-adjusted p = 0.00097), over 5 randomized blocks. Scheduler wake-ups late by more than 1 ms rose from 0.17–0.37% to 0.59–0.70% of samples. Windows has no equivalent, since Rancher Desktop's K3s runs in WSL2.
 
 Checked instead: the kubelet's `systemReserved`, which would have to hold back about 29 of a Strix Halo's 32 CPUs from pods to bring their weight down to the desktop's 100 (derived); and CPU limits on engines, whose throttling adds tail latency.
 
@@ -493,9 +493,5 @@ Under memory pressure, the kernel's OOM killer and the kubelet act alone, and an
 
 - **CI:** every job runs on every pull request, and all are required: lint, schema checks, two renders of the chart, actionlint, shellcheck, and zizmor; Rust `fmt`, `clippy`, tests, `cargo deny`, `cargo about`, and shuttle; the end-to-end tests on every distribution; and an upgrade from main's chart. A weekly Trivy scan reports to the Security tab.
 - **Releases:** versions are `0.MINOR.PATCH-alpha`, marked as alpha everywhere a release shows. The release workflow builds the chart, the gateway's image for amd64 and arm64, and the CLI for Linux, Windows, and macOS, each on amd64 and arm64, twice, and publishes only files that match byte for byte. It attests them with `actions/attest`: provenance for every file, and an SPDX SBOM by Syft for each architecture's image. The packaged chart pins the image by digest. Nothing publishes from main.
-- **What the first release, 0.1.0-alpha, waits for:**
-  - the demo passing in CI on every distribution and on Windows, as `demo.sh` does on every pull request, and on a Strix Halo with Qwen3.6-35B-A3B, through the gateway;
-  - licensing closed: a source offer for the GPL and LGPL code in Lemonnetes's images, the models' licenses, and Coder installed as its own AGPL chart, never bundled;
-  - the alpha banner, with a support statement and a bug form.
 - **Upgrades:** Helm never upgrades CRDs, so every upgrade first applies `crds/` with `kubectl apply --server-side`, as the upgrade job tests.
-- **Restore (planned):** a restored cluster holds the backup's Sessions, revoked ones included, so the runbook keeps the gateway stopped until it has deleted every Session and every User and reapplied the Users from Git. People and workspaces then get new keys, and the restore drill checks that a key and a User revoked after the backup stay refused. K3s's server token decrypts its backups, so it's kept apart from them.
+- **Restore (after the release):** a restored cluster holds the backup's Sessions, revoked ones included, so a restore runbook must keep the gateway stopped until it has deleted every Session and every User and reapplied the Users from Git. People and workspaces then get new keys, and a restore drill checks that a key and a User revoked after the backup stay refused. Neither the runbook nor the drill exists yet. K3s's server token decrypts its backups, so it's kept apart from them.

@@ -607,7 +607,7 @@ On main, each label gets its own engines, and the prompt cache is shared only wi
   - Small synthetic tasks, each in its own Git repository.
   - Claude Code called Lemonade directly, not through the gateway, outside a Coder workspace.
   - `HOME` and the repository were separate directories. In a workspace, a project sits inside the home folder, and that layout wasn't tested.
-  - The engines ran without the flags that [design.md](design.md#engine-flags-planned) plans: `-fa on`, and `-b 2048 -ub 2048` for these mixture-of-experts models.
+  - The engines ran without the flags that [design.md](design.md#engine-flags-after-the-release) plans: `-fa on`, and `-b 2048 -ub 2048` for these mixture-of-experts models.
   - gpt-oss-120b ran after the other models, not interleaved with them, so its first calls' times don't compare with theirs.
 - **Grade:** one session, with the runs in randomized order.
 

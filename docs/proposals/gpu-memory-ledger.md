@@ -4,7 +4,7 @@ Status: on the roadmap, as [GPU memory that Kubernetes counts](../../ROADMAP.md#
 
 ## The problem
 
-Kubernetes doesn't count GPU memory. A discrete GPU's VRAM is outside the host's memory altogether. On a Strix Halo, the GPU's working memory is system memory that the GPU maps, called GTT, capped at 62.5 GiB by default, and neither the pod's memory accounting (its cgroup) nor the kubelet sees it. So in the first release ([design.md](../design.md#engines-sized-under-the-gpus-memory-planned)):
+Kubernetes doesn't count GPU memory. A discrete GPU's VRAM is outside the host's memory altogether. On a Strix Halo, the GPU's working memory is system memory that the GPU maps, called GTT, capped at 62.5 GiB by default, and neither the pod's memory accounting (its cgroup) nor the kubelet sees it. So in the first release ([design.md](../design.md#engines-sized-under-the-gpus-memory-on-main)):
 
 - **Kubernetes can't refuse an engine that doesn't fit.** The operator sizes engines by hand, from a table.
 - **On a Strix Halo, an engine past the cap still loads, and spills.** Lemonade and llama.cpp give no warning, and the engine runs from host memory, slower.

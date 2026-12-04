@@ -38,7 +38,7 @@ The policy checks a Node only when its tag or owner labels change, since checkin
 
 Engines with no tags need no tag label, so they'd land on hosts trusted for tags and share that trust group's Lemonade and key. A host trusted for tags therefore carries a taint that only its trust group's engines tolerate.
 
-The first release's [CPU weight for the owner](../design.md#the-owners-desktop-on-a-workstation-planned) is written at join and removed at leave.
+The [CPU weight for the owner](../design.md#the-owners-desktop-on-a-workstation-after-the-release) is written at join and removed at leave.
 
 ### Joining
 

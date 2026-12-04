@@ -20,7 +20,7 @@ We'll acknowledge your report as soon as we can and keep you updated while we fi
 
 ## Supported versions
 
-Lemonnetes is a prototype and has no releases yet. Only the `main` branch is supported: fixes land there, and earlier commits aren't patched.
+Lemonnetes is an alpha prototype. Only the latest release and `main` are supported: fixes land on `main` and in the next release, and earlier releases aren't patched.
 
 ## Out of scope
 
