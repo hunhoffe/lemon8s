@@ -690,6 +690,10 @@
                       {
                         "message": "a tool's name is letters, digits, dots, hyphens, and underscores",
                         "rule": "self.all(tool, tool.size() <= 128 && tool.matches('^[A-Za-z0-9_.-]+$'))"
+                      },
+                      {
+                        "message": "a Tool's descriptions hold at most 8,192 characters together",
+                        "rule": "self.map(tool, self[tool].size()).sum() <= 8192"
                       }
                     ]
                   },
