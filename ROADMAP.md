@@ -35,7 +35,7 @@ What's planned after the first release; [docs/design.md](docs/design.md) describ
 - **A per-engine output cap:** `max_tokens` clamped per engine; when a long answer delays a first token past the chat target.
 - **Live cuts:** revocation ending open streams, and lost engines ending streams visibly cut; when a revocation bound is below an answer's length ([#31](https://github.com/lemonade-sdk/lemonnetes/issues/31), [proposal](docs/proposals/live-cuts.md)).
 - **Padding for streamed answers:** when a threat model includes LAN observers.
-- **High availability:** several control-plane nodes and a fenced standby gateway; when downtime is measured.
+- **No single point of failure:** any host can run the control plane and the gateway (K3s's embedded etcd across three or more hosts, a gateway on each), so losing one host loses only its engines; when downtime is measured.
 - **More routes:** `/v1/completions`, image edits, streamed speech, and CORS; when a client needs one.
 - **Front-door protocol additions:** HTTP/2, per-key connection caps, `traceparent`, and TCP keepalive; when a client needs one.
 - **A front door per label:** a host name per label; when someone is cleared for several labels.
