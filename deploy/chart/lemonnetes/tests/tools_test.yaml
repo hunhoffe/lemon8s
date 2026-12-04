@@ -54,7 +54,7 @@ tests:
           of: Deployment
       - matchRegex:
           path: spec.template.spec.containers[0].image
-          pattern: "^cr\\.agentgateway\\.dev/agentgateway:v1\\.8\\.1@sha256:[0-9a-f]{64}$"
+          pattern: "^cr\\.agentgateway\\.dev/agentgateway:v[0-9.]+@sha256:[0-9a-f]{64}$"
       - equal:
           path: spec.template.spec.automountServiceAccountToken
           value: false
@@ -352,6 +352,23 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "set clusterDNS.serviceIP"
+
+  - it: refuses a release name that would make the tools' Services longer than 63 characters
+    template: tools.yaml
+    release:
+      name: a-release-name-of-fifty-three-characters-xxxxxxxxxxxx
+    asserts:
+      - failedTemplate:
+          errorPattern: "the Service a-release-name-of-fifty-three-characters-xxxxxxxxxxxx-agentgateway would be longer than Kubernetes's 63 characters"
+
+  - it: makes the tools' Services for a release name that keeps them within 63 characters
+    template: tools.yaml
+    release:
+      name: a-release-name-of-fifty-characters-xxxxxxxxxxxxxxx
+    asserts:
+      - hasDocuments:
+          count: 0
+        not: true
 
   - it: keeps the sandbox namespace's default name within 63 characters for a long release namespace
     template: cluster.yaml

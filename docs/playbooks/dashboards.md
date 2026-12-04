@@ -43,7 +43,7 @@ Then let the namespace's Prometheus read the gateway's metrics, and add the dash
 helm -n lemonade upgrade lemonade oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version 0.1.0-alpha --reset-then-reuse-values --set metrics.namespace=monitoring --set metrics.gatewayPodMonitor=true --set metrics.dashboard=true --set metrics.podMonitor.labels.release=kube-prometheus-stack
 ```
 
-Perses loads the dashboard within two minutes. Prometheus keeps 7 days of data, on its pod's own disk, so a restart of its pod starts the graphs over. On a two-node kind cluster, the stack took 195 MiB of memory without kube-state-metrics or cAdvisor, 8 MiB of it per node for node-exporter; on a four-node cluster, kube-state-metrics took 33 MiB more. Of the 7,799 samples the four kubelets' cAdvisor sent at each scrape, relabeling kept 20, two for each pod in those namespaces.
+Perses loads the dashboard within two minutes. Prometheus keeps 7 days of data, and at most 2 GB of it, dropping the oldest first, on its pod's own disk, which is the node's, so a restart of its pod starts the graphs over. A few hosts' metrics take far less: at 1 to 2 bytes a sample, 5,000 series scraped every 15 s fill about 0.2 to 0.4 GB in 7 days (derived). On a two-node kind cluster, the stack took 195 MiB of memory without kube-state-metrics or cAdvisor, 8 MiB of it per node for node-exporter; on a four-node cluster, kube-state-metrics took 33 MiB more. Of the 7,799 samples the four kubelets' cAdvisor sent at each scrape, relabeling kept 20, two for each pod in those namespaces.
 
 ## Open it
 
@@ -87,7 +87,7 @@ The View at the top switches the CPU, memory, and share graphs between five scop
 | Nodes not ready | Nodes not Ready, `false` or `unknown`, and cordoned nodes. `kubectl describe node` gives the reason. |
 | Engines not ready | Engines control doesn't find ready, with their node and reason, such as `NodeNotReady` or `EndpointNotReady`, which `kubectl -n lemonade describe modeldeployments` explains. |
 | Pods not ready | Running or pending pods in `lemonade` and `monitoring` that aren't Ready, with their phase and a waiting container's reason, an init container's first, such as `CrashLoopBackOff`. |
-| Tokens per second | Tokens each engine generated and prompt tokens it read, as its answers report them. A streamed chat completion reports none unless its client sets `stream_options.include_usage`. |
+| Tokens per second | Tokens each engine generated and prompt tokens it read, as its answers report them. A streamed chat completion reports none unless its client sets `stream_options.include_usage`, and Lemonade's streamed `/v1/messages`, which Claude Code uses, reports 0 on llama.cpp, so agents' tokens don't show here. |
 | Time to first token | From a request's arrival at the gateway to its streamed answer's first output, text or a tool call. Agents' requests offer tools, as Claude Code's do; chat's don't. |
 | Requests by tags and outcome | Requests per second by their key's tags and outcome: `ok`, `cut` when a stream stopped early, `engine_error` when Lemonade answered with an error, or a refusal's code, as [Troubleshooting](troubleshooting.md#errors-from-the-gateway) lists. An unknown key has no tags. |
 | Wait for an engine | Requests' wait for a slot. One that waits 300 s (`gateway.slotWaitSeconds`) is refused as `engine_busy`, and counts there. |

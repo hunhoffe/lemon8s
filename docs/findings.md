@@ -341,7 +341,7 @@ Each label gets its own engines, sharing the prompt cache only within the label 
 
 ### Through the gateway on a Strix Halo's GPU, with Claude Code's answers capped, Qwen3.6-35B-A3B passed 15 of 15 tasks at each of four settings and never compacted in 60 runs
 
-- **Evidence:** the previous finding's tasks, 15 runs per setting, by Claude Code in a Coder workspace through the gateway with a person's key, its context (`CLAUDE_CODE_MAX_CONTEXT_TOKENS`) at the engine's `ctxSize` and its output cap (`CLAUDE_CODE_MAX_OUTPUT_TOKENS`) an eighth of that, as the agents template sets them. The first setting is the template's and `demo.yaml`'s:
+- **Evidence:** the previous finding's tasks, 15 runs per setting, by Claude Code in a Coder workspace through the gateway with a person's key, its context (`CLAUDE_CODE_MAX_CONTEXT_TOKENS`) at the engine's `ctxSize` and its output cap (`CLAUDE_CODE_MAX_OUTPUT_TOKENS`) an eighth of that, as the agents template sets them. The first setting is `demo.yaml`'s, and the third the agents playbook's and the demo's:
 
 | Engine setting | Context and output cap | GTT in use | Passed, of 15 | Compacted | Wall time, median (min–max) | Later calls' TTFT, median (p90) | Later prompt cached, median |
 | --- | --- | --- | --- | --- | --- | --- | --- |

@@ -71,7 +71,8 @@ jobs:
           [ "$pushed" = "$(cat "$RUNNER_TEMP/image/digest")" ]
 
       - name: No HIGH or CRITICAL vulnerability with a fix, by Trivy, in either architecture
-        if: ${{ !matrix.again }}
+        # At the tag, matching the draft byte for byte shows these files passed; a newer database could only strand a published release.
+        if: ${{ !matrix.again && github.event_name != 'release' }}
         run: |
           mkdir "$RUNNER_TEMP/oci"
           tar -xf "$RUNNER_TEMP/image/gateway.tar" -C "$RUNNER_TEMP/oci"
@@ -135,7 +136,7 @@ jobs:
           [ "$pushed" = "$(cat "$RUNNER_TEMP/image/docs-fetch-digest")" ]
 
       - name: No HIGH or CRITICAL vulnerability with a fix, by Trivy, in either architecture
-        if: ${{ !matrix.again }}
+        if: ${{ !matrix.again && github.event_name != 'release' }}
         run: |
           mkdir "$RUNNER_TEMP/oci"
           tar -xf "$RUNNER_TEMP/image/docs-fetch.tar" -C "$RUNNER_TEMP/oci"
@@ -190,8 +191,12 @@ jobs:
             curl -fsSL --retry 5 --retry-all-errors -o "$file" "$url"
             echo "$sum  $file" | sha256sum -c --quiet -
           done < "$RUNNER_TEMP/sources.txt"
-          tar --format=gnu --sort=name --mtime="@$(git log -1 --format=%ct)" --owner=0 --group=0 --numeric-owner --mode=a=rX,u+w \
-            -cf "$RUNNER_TEMP/image/sources.tar" -C "$RUNNER_TEMP" sources
+          options=(--format=gnu --sort=name --mtime="@$(git log -1 --format=%ct)" --owner=0 --group=0 --numeric-owner "--mode=a=rX,u+w")
+          tar "${options[@]}" -cf "$RUNNER_TEMP/image/sources.tar" -C "$RUNNER_TEMP" sources
+          # Files downloaded at another time make the same archive, as the tag's run must.
+          touch "$RUNNER_TEMP/sources" "$RUNNER_TEMP"/sources/*
+          tar "${options[@]}" -cf "$RUNNER_TEMP/sources-again.tar" -C "$RUNNER_TEMP" sources
+          cmp "$RUNNER_TEMP/sources-again.tar" "$RUNNER_TEMP/image/sources.tar"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -311,18 +316,11 @@ jobs:
           merge-multiple: true
           path: ${{ runner.temp }}/cli
 
-      - name: It prints the chart's custom resource definitions
-        env:
-          FILE: ${{ matrix.file }}
-        run: |
-          chmod +x "$RUNNER_TEMP/cli/$FILE"
-          # Windows checks the chart out with CRLF.
-          diff <("$RUNNER_TEMP/cli/$FILE" crds) <(tr -d '\r' < deploy/chart/lemonnetes/crds/l8s.yaml)
-
       - name: Its install defaults to this release's chart
         env:
           FILE: ${{ matrix.file }}
         run: |
+          chmod +x "$RUNNER_TEMP/cli/$FILE"
           version=$(tr -d '\r' < deploy/chart/lemonnetes/Chart.yaml | sed -n 's/^version: //p')
           "$RUNNER_TEMP/cli/$FILE" install --dry-run --no-k3s --cpu | tee "$RUNNER_TEMP/plan"
           grep -qF "oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version $version " "$RUNNER_TEMP/plan"
@@ -355,6 +353,7 @@ jobs:
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       - name: Licenses, advisories, and sources of the crates, by cargo-deny, as Checks runs it
+        if: github.event_name != 'release'
         working-directory: crates
         run: |
           rustup toolchain install
@@ -410,6 +409,7 @@ jobs:
           [ "$(find "$RUNNER_TEMP/sbom" -name '*.spdx.json' | wc -l)" = 6 ]
 
       - name: No HIGH or CRITICAL vulnerability with a fix, by Trivy, in any CLI
+        if: github.event_name != 'release'
         run: |
           docker run --rm -v "$RUNNER_TEMP/release:/release:ro" \
             "$(grep -om1 'docker.io/aquasec/trivy:[^ ]*' .github/pins/Dockerfile)" \
@@ -430,6 +430,10 @@ jobs:
           sed -i "s|^    image: \"\"$|    image: $FETCH_IMAGE:$version@$fetch|" "$values"
           cp LICENSE deploy/chart/lemonnetes/
           SOURCE_DATE_EPOCH=$epoch helm package deploy/chart/lemonnetes -d "$RUNNER_TEMP/release"
+          # A checkout at another time packages the same archive, as the tag's run must.
+          find deploy/chart/lemonnetes -exec touch {} +
+          SOURCE_DATE_EPOCH=$epoch helm package deploy/chart/lemonnetes -d "$RUNNER_TEMP/again-chart"
+          cmp "$RUNNER_TEMP/again-chart/lemonnetes-$version.tgz" "$RUNNER_TEMP/release/lemonnetes-$version.tgz"
           helm show chart "$RUNNER_TEMP/release/lemonnetes-$version.tgz"
           tar -xOzf "$RUNNER_TEMP/release/lemonnetes-$version.tgz" lemonnetes/LICENSE | cmp - LICENSE
           helm show values "$RUNNER_TEMP/release/lemonnetes-$version.tgz" | grep -xF "  image: $IMAGE:$version@$digest"
@@ -479,7 +483,7 @@ jobs:
           > [!WARNING]
           > **Alpha.** Lemonnetes is an experimental prototype. Expect breaking changes, and don't rely on it.
 
-          Pull this release and [verify it](https://github.com/lemonade-sdk/lemonnetes/blob/v$VERSION/.github/RELEASING.md#verify-a-release), with the [GitHub CLI](https://cli.github.com) signed in by \`gh auth login\`:
+          Pull this release and [verify it](https://github.com/lemonade-sdk/lemonnetes/blob/v$VERSION/docs/playbooks/lemonade-on-kubernetes.md#verify-a-release), with the [GitHub CLI](https://cli.github.com) signed in by \`gh auth login\`:
 
           \`\`\`bash
           helm pull oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version $VERSION

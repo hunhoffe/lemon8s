@@ -20,7 +20,7 @@ use rustls_pki_types::{CertificateDer, ServerName};
 use webpki::EndEntityCert;
 
 use crate::config::Settings;
-use crate::install::Os;
+use crate::install::{Os, RANCHER_DESKTOP_CONTEXT};
 use crate::people::table;
 use crate::plan::{is_ready, is_rolled_out, write_private};
 
@@ -293,15 +293,32 @@ impl Shell {
         match self {
             Shell::Sh => format!("export {name}='{}'\n", value.replace('\'', r"'\''")),
             Shell::Powershell => {
-                // PowerShell also ends a single-quoted string at U+2018 to U+201B.
-                let quoted: String = value
-                    .chars()
-                    .flat_map(|c| {
-                        let twice = c == '\'' || ('\u{2018}'..='\u{201B}').contains(&c);
-                        std::iter::repeat_n(c, if twice { 2 } else { 1 })
-                    })
-                    .collect();
-                format!("$env:{name} = '{quoted}'\n")
+                // PowerShell decodes a native command's output in the console's code page, and
+                // Invoke-Expression runs each line alone, so all but printable ASCII goes as
+                // [char] codes, which also leaves no quote but ' to double.
+                let mut pieces: Vec<String> = Vec::new();
+                for unit in value.encode_utf16() {
+                    let Some(byte) = u8::try_from(unit)
+                        .ok()
+                        .filter(|b| (b' '..=b'~').contains(b))
+                    else {
+                        pieces.push(format!("[char]0x{unit:04X}"));
+                        continue;
+                    };
+                    let text = if byte == b'\'' {
+                        "''".to_owned()
+                    } else {
+                        char::from(byte).to_string()
+                    };
+                    match pieces.last_mut().filter(|last| last.ends_with('\'')) {
+                        Some(quoted) => quoted.insert_str(quoted.len() - 1, &text),
+                        None => pieces.push(format!("'{text}'")),
+                    }
+                }
+                if pieces.first().is_none_or(|first| !first.starts_with('\'')) {
+                    pieces.insert(0, "''".to_owned());
+                }
+                format!("$env:{name} = {}\n", pieces.join(" + "))
             }
         }
     }
@@ -434,6 +451,23 @@ pub async fn env(
     key_file: Option<PathBuf>,
     dry_run: bool,
 ) -> Result<String, String> {
+    let key = match key_file {
+        Some(path) => Some(
+            fs::read_to_string(&path)
+                .map_err(|e| format!("{}: {e}", path.display()))?
+                .trim()
+                .to_owned(),
+        ),
+        None => std::env::var("L8S_KEY").ok().filter(|k| !k.is_empty()),
+    };
+    // PowerShell runs a person's next line after a failed one, so with no key, nothing is set.
+    if key.is_none() && shell == Shell::Powershell {
+        return Err("no key for OPENAI_API_KEY: set $env:L8S_KEY to a key l8s key create printed, or pass --key-file".to_owned());
+    }
+    let mut forwarded = settings
+        .gateway_url
+        .as_deref()
+        .is_some_and(|url| url.contains("://localhost:"));
     let url = if let Some(url) = &settings.gateway_url {
         url.clone()
     } else {
@@ -443,7 +477,11 @@ pub async fn env(
             .await
             .map_err(|e| format!("reading Service {}: {e}", settings.release))?;
         let addresses = ingress_addresses(&service);
-        let address = if addresses.is_empty() || Os::this() == Os::Windows {
+        let address = if addresses.is_empty() {
+            forwarded = true;
+            "localhost".to_owned()
+        } else if settings.context_name().as_deref() == Some(RANCHER_DESKTOP_CONTEXT) {
+            // Rancher Desktop serves its load balancers' ports at localhost itself.
             "localhost".to_owned()
         } else {
             let (_, leaf) = gateway_certificates(client, settings).await?;
@@ -455,15 +493,6 @@ pub async fn env(
         Some(ca) => ca.clone(),
         None => save_ca(settings.client(false).await?, settings, dry_run).await?,
     };
-    let key = match key_file {
-        Some(path) => Some(
-            fs::read_to_string(&path)
-                .map_err(|e| format!("{}: {e}", path.display()))?
-                .trim()
-                .to_owned(),
-        ),
-        None => std::env::var("L8S_KEY").ok().filter(|k| !k.is_empty()),
-    };
     let ca = ca.display().to_string();
     let mut out = shell.set("OPENAI_BASE_URL", &url);
     match key {
@@ -472,7 +501,7 @@ pub async fn env(
     }
     out.push_str(&shell.set("L8S_CA", &ca));
     out.push_str(&shell.set("NODE_EXTRA_CA_CERTS", &ca));
-    if url.contains("://localhost:") {
+    if forwarded {
         eprintln!("l8s: apps reach the gateway at localhost while l8s forward runs");
     }
     Ok(out)
@@ -872,7 +901,17 @@ mod tests {
         assert_eq!(Shell::Powershell.set("A", "it's"), "$env:A = 'it''s'\n");
         assert_eq!(
             Shell::Powershell.set("A", "it\u{2019}s; rm"),
-            "$env:A = 'it\u{2019}\u{2019}s; rm'\n"
+            "$env:A = 'it' + [char]0x2019 + 's; rm'\n"
+        );
+        assert_eq!(
+            Shell::Powershell.set("L8S_CA", r"C:\Users\José\AppData\Roaming\l8s\ca.pem"),
+            r"$env:L8S_CA = 'C:\Users\Jos' + [char]0x00E9 + '\AppData\Roaming\l8s\ca.pem'"
+                .to_owned()
+                + "\n"
+        );
+        assert_eq!(
+            Shell::Powershell.set("A", "\u{1F34B}\n"),
+            "$env:A = '' + [char]0xD83C + [char]0xDF4B + [char]0x000A\n"
         );
     }
 

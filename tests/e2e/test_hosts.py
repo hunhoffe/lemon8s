@@ -9,7 +9,7 @@ import time
 import urllib.request
 
 import pytest
-from conftest import Lemonade, kubectl
+from conftest import Lemonade, kubectl, pinned
 
 CHART = pathlib.Path(__file__).parents[2] / "deploy/chart/lemonnetes"
 SERVER = "k3d-l8s-server-0"
@@ -306,7 +306,7 @@ def test_the_registry_lets_anyone_it_admits_pull_and_only_the_job_push(gateway):
             "--rm",
             "-i",
             "--restart=Never",
-            "--image=docker.io/library/busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec",
+            f"--image={pinned('docker.io/library/busybox')}",
             "--",
             "sh",
             "-c",

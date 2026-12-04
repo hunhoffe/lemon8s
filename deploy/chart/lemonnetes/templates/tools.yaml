@@ -4,6 +4,11 @@
 {{- end }}
 {{- $agentgateway := printf "%s-agentgateway" .Release.Name }}
 {{- $runner := printf "%s-code-runner" .Release.Name }}
+{{- range list $agentgateway $runner }}
+{{- if gt (len .) 63 }}
+{{- fail (printf "the Service %s would be longer than Kubernetes's 63 characters; use a shorter release name" .) }}
+{{- end }}
+{{- end }}
 {{- $sessionKey := .Values.tools.agentgateway.existingSecret | default (printf "%s-agentgateway-session" .Release.Name) }}
 # agentgateway's configuration, which control in the gateway writes from the Tools: the chart makes the
 # ConfigMap without data, so an upgrade leaves control's alone.

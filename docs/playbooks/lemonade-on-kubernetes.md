@@ -1,6 +1,6 @@
 # Run Lemonade on Kubernetes
 
-After the README's [Try it](../../README.md#try-it) steps, this playbook covers settings, keys, running without the gateway, metrics, and uninstalling. [design.md](../design.md) defines, at its start, the terms these playbooks use, such as label, engine, Session, and control. Other tasks:
+After the README's [Try it](../../README.md#try-it) steps, this playbook covers verifying a release, settings, keys, running without the gateway, metrics, and uninstalling. [design.md](../design.md) defines, at its start, the terms these playbooks use, such as label, engine, Session, and control. Other tasks:
 
 - [Serve models](models.md): declare models, the Lemonade features that work, and engine sizes.
 - [Run it on several hosts](several-hosts.md).
@@ -12,9 +12,31 @@ After the README's [Try it](../../README.md#try-it) steps, this playbook covers 
 ## Requirements
 
 - **Linux:** an AMD GPU, `curl`, and Helm; `l8s install` installs K3s and AMD's GPU device plugin. The host's `kernel.yama.ptrace_scope` must be 1 or more, as on Ubuntu by default, so an engine can't read another engine's memory through ptrace: `l8s install` stops at 0, and on a kernel without Yama, Lemonade starts with a warning in its log.
-- **Windows:** [Rancher Desktop](https://docs.rancherdesktop.io/getting-started/installation/), which needs Windows 11 or Windows Server 2025, with WSL installed first, and comes with Helm. WSL2 offers the GPU only as `/dev/dxg`, which doesn't work in pods yet, and doesn't offer the NPU, so engines run on the CPU.
+- **Windows:** an x64 computer with 16 GB of memory, and [Rancher Desktop](https://docs.rancherdesktop.io/getting-started/installation/), which needs Windows 11 or Windows Server 2025, with WSL installed first, and comes with Helm. WSL gives its VM half the computer's memory, and the README's install needs an estimated 7 GB of it: the model's 2.5 GB, 2.25 GiB of KV cache for four requests of 4,096 tokens at once, the gateway's 1 GiB, and K3s. Install WSL with `wsl --install` in a PowerShell opened as administrator, and restart; then install Rancher Desktop, and open a new PowerShell, which finds its `rdctl`, `kubectl`, and `helm`. Rancher Desktop runs on x64 only, so the Windows CLI for Arm, `l8s-windows-arm64.exe`, manages a cluster elsewhere, installing with `--no-k3s` on the cluster its kubeconfig reaches. WSL2 offers the GPU only as `/dev/dxg`, which doesn't work in pods yet, and doesn't offer the NPU, so engines run on the CPU.
 - **Port 13308:** Lemonnetes uses it, so a Lemonade already running on the host can keep its 13305. The two then share the GPU's memory, with nothing dividing it, so either can take memory the other needs.
 - **Other distributions:** see [Run it on other distributions and Windows](other-distributions.md).
+
+## Verify a release
+
+Verify a release's chart before installing it, with the [GitHub CLI](https://cli.github.com) signed in by `gh auth login`. Each command runs as written in bash or PowerShell:
+
+```bash
+helm pull oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version 0.1.0-alpha
+gh attestation verify lemonnetes-0.1.0-alpha.tgz --repo lemonade-sdk/lemonnetes --signer-workflow lemonade-sdk/lemonnetes/.github/workflows/release.yml --source-ref refs/tags/v0.1.0-alpha
+```
+
+Then install it with the README's [Try it](../../README.md#try-it) steps, adding `--chart lemonnetes-0.1.0-alpha.tgz` to `l8s install`, so Helm installs the file you verified, not the release's chart on ghcr.io, which `l8s install` installs by default. Its values pin the gateway's and the docs fetcher's images by digest, so it runs only the images the release built.
+
+Verify the CLI the same way, with the file for your computer, such as `l8s-linux-amd64`, `l8s-macos-arm64`, or `l8s-windows-amd64.exe`, in place of the chart's archive:
+
+```bash
+gh release download v0.1.0-alpha --repo lemonade-sdk/lemonnetes --pattern l8s-linux-amd64
+gh attestation verify l8s-linux-amd64 --repo lemonade-sdk/lemonnetes --signer-workflow lemonade-sdk/lemonnetes/.github/workflows/release.yml --source-ref refs/tags/v0.1.0-alpha
+```
+
+`SHA256SUMS` lists every file's SHA-256, for `sha256sum -c SHA256SUMS --ignore-missing`. The images are attested too: verify `oci://ghcr.io/lemonade-sdk/l8s-gateway:0.1.0-alpha` and `oci://ghcr.io/lemonade-sdk/l8s-docs-fetch:0.1.0-alpha` the same way. Each architecture's image, under its own digest, has its provenance attested too, and an attested SPDX SBOM, which lists the Rust crates in the gateway or the Python packages in the docs fetcher; [THIRD-PARTY.md](../../THIRD-PARTY.md) lists the rest of each image. Each CLI file has an attested SPDX SBOM of its Rust crates too. The images' and the chart's attestations are also pushed to ghcr.io, beside what they attest, for tools that read them there; `gh attestation verify --bundle-from-oci` checks those copies.
+
+Verifying protects you from a file that didn't come from an admin's release: only the Release workflow, run for a `v*` tag, makes these attestations. That rests on the repository's settings, which [RELEASING.md](../../.github/RELEASING.md#one-time-settings) lists: only admins can create `v*` tags, a published release can't change, and the `release` environment needs an admin's approval.
 
 ## Point kubectl and Helm at the cluster
 
@@ -52,7 +74,7 @@ On ROCm, an engine leaves its GPU local memory for the next process on the GPU t
 
 Other settings, in the same kind of upgrade:
 
-- **Devices,** by resource name, with their dots escaped. A count of 0 leaves one out, and later upgrades keep that. CPU only: `--set "devices.amd\.com/gpu=0" --set backend=cpu`; back on the GPU: `--set "devices.amd\.com/gpu=1" --set backend=auto`. An added device joins the default `amd.com/gpu`, so to replace the GPU, set that to 0: `--set "devices.amd\.com/gpu=0" --set "devices.example\.com/npu=1"`.
+- **Devices,** by resource name, with their dots escaped. A count of 0 leaves one out, and later upgrades keep that. CPU only: `--set "devices.amd\.com/gpu=0" --set backend=cpu`; back on the GPU: `--set "devices.amd\.com/gpu=1" --set backend=auto`. Devices you set replace the default `amd.com/gpu`, such as a GPU under the device plugin's product naming: `--set "devices.amd\.com/gpu-pro-w7900=1"`.
 - **Another Service port:** `--set service.port=13310`, then use it in the URL. For a port-forward's local port, see [The port-forward fails](troubleshooting.md#problems-and-fixes).
 - **Lemonade's settings,** by their names in its `config.json`: `--set settings.ctx_size=8192`; the llama.cpp backend is `backend`. A setting changed through Lemonade wins in its pod but not in the download Job, so set what the Job needs, such as `backend`, in values. [What the chart sets](models.md#what-lemonade-features-work-and-how-to-set-them) lists the settings it refuses or drops.
 - **The pod's CPU and memory,** on a shared host: `--set resources.requests.cpu=2 --set resources.requests.memory=8Gi`. A memory limit must leave room for models in the host's memory, as on the CPU, and needs `settings.ctx_size`, or Lemonade sizes the context from the host's memory, past the limit.
@@ -90,7 +112,7 @@ The gateway serves HTTPS on port 13308 to any computer that reaches the host. Ea
    ```
 
    - **Placement:** Lemonade and its engines run on the cluster's only Node, or on `node` when there are more. One gateway runs per namespace, since control, the policy inside it, reads every engine there; a second release refuses to install.
-   - **Priority:** the gateway and Lemonade share the chart's PriorityClass, `priority`, which keeps them on a node short of memory and never preempts other pods. The gateway is Guaranteed, and Lemonade requests [memory per engine](../design.md#lemonades-share-of-the-host), unless `resources` sets a memory request or limit. To make it Guaranteed, set `resources.requests` and `resources.limits` to the same CPU and memory, and set `settings.ctx_size`.
+   - **Priority:** the gateway and Lemonade share the chart's PriorityClass, `priority`, which keeps them on a node short of memory and never preempts other pods. The gateway requests 100m of CPU and 128 MiB, within limits of 1 CPU and 1 GiB; to make it Guaranteed, set `gateway.resources.requests` to its limits. Lemonade requests [memory per engine](../design.md#lemonades-share-of-the-host), unless `resources` sets a memory request or limit. To make it Guaranteed, set `resources.requests` and `resources.limits` to the same CPU and memory, and set `settings.ctx_size`.
    - **Address:** the gateway's Service is a [LoadBalancer](other-distributions.md#a-loadbalancer). The certificate names `localhost`, and `tls.ipAddresses` and `tls.dnsNames`, or with neither, the node's InternalIP and ExternalIP, where K3s's ServiceLB serves it.
 
    The certificate comes from cert-manager if it's installed, otherwise from the chart. `tls.source`, `cert-manager` or `chart`, fixes the choice; `tls.existingSecret` takes your own `kubernetes.io/tls` Secret with `ca.crt`. When its names or addresses change, apps must trust the new CA or certificate.
@@ -120,7 +142,7 @@ The gateway serves HTTPS on port 13308 to any computer that reaches the host. Ea
 
    The CLI refuses tags outside the User's clearance, and a lifetime past `sessions.maxLifetimeDays`, 30 days by default. `l8s key list` lists keys by ID. `l8s key close` takes an ID, or the key on standard input, which keeps it out of your shell's history: `l8s key close < key.txt`.
 
-5. Give the person their key, the gateway's URL, and the certificate to trust: the CA with cert-manager, otherwise the gateway's own. `l8s env` prints them, in sh's syntax or PowerShell's on Windows, as `OPENAI_API_KEY`, from `L8S_KEY`, `OPENAI_BASE_URL`, and `L8S_CA`, the certificate's saved path. Apps trust it for this URL only, never system-wide. Check the key first:
+5. Give the person their key, the gateway's URL, and the certificate to trust: the CA with cert-manager, otherwise the gateway's own. `l8s env` prints them, in sh's syntax or PowerShell's on Windows, as `OPENAI_API_KEY`, from `L8S_KEY`, `OPENAI_BASE_URL`, and `L8S_CA`, the certificate's saved path; in PowerShell's syntax, it sets nothing without a key, since PowerShell goes on to your next line after a failed one. Apps trust it for this URL only, never system-wide. Check the key first:
 
    ```bash
    eval "$(L8S_KEY=<their key> l8s env)"
@@ -225,7 +247,7 @@ Without the Prometheus Operator, admit your scraper the same way, and scrape `le
 - **With hosts, the registry-status Job,** its ServiceAccount, Role, RoleBinding, and NetworkPolicy: `kubectl -n lemonade delete job,networkpolicy,serviceaccount,role,rolebinding -l app.kubernetes.io/component=registry-status`.
 - **With hosts, your `l8s-registry-tls` Secret:** `kubectl -n lemonade delete secret l8s-registry-tls`.
 - **With hosts, each host's image copies:** on each host, `sudo k3s crictl rmi` each image `sudo k3s crictl images` lists under the registry's address.
-- **With tools, agent-sandbox,** and with it the sandboxes' namespace: `kubectl delete -f agent-sandbox.yaml`.
+- **With tools, agent-sandbox** and its namespace, `agent-sandbox-system`: `kubectl delete -f agent-sandbox.yaml`. The uninstall removes the sandboxes' own namespace.
 - **With the gateway, the custom resource definitions,** and the Users and keys made from them: `helm show crds oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version 0.1.0-alpha | kubectl delete -f -`.
 - **The certificate apps trust,** kept so they keep working after a reinstall: with cert-manager, the install's CA, `kubectl -n lemonade delete secret lemonade-gateway-ca`; without it, the chart's own certificate, `kubectl -n lemonade delete secret lemonade-gateway-tls`.
 

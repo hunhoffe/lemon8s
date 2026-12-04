@@ -1268,12 +1268,15 @@ async fn the_api_server_enforces_the_tool_rules() {
     odd_name["descriptions"] = json!({"run code": "Runs code."});
     let mut long = spec.clone();
     long["descriptions"] = json!({"run": "x".repeat(4097)});
+    let mut many = spec.clone();
+    many["descriptions"] = json!({"run": "x".repeat(4096), "list": "x".repeat(4096), "stop": "x"});
     for (name, spec, refused) in [
         ("code_runner", spec.clone(), "DNS label"),
         ("runner", unstated, "credential"),
         ("runner", shared, "isolation"),
         ("runner", odd_name, "a tool's name is letters"),
         ("runner", long, "4096"),
+        ("runner", many, "8,192 characters together"),
     ] {
         let (code, message) = refusal(raw.create(&PostParams::default(), &tool(name, spec)).await);
         assert_eq!(code, 422, "{message}");

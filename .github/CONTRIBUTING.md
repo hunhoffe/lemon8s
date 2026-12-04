@@ -63,7 +63,7 @@ A CLI built this way has no release, so `l8s install` needs `--chart`; a release
 
 ## Tests
 
-A pull request merges once the **Checks** job passes, which needs the checks in the next three sections. On your first pull request, a maintainer approves the checks before they start.
+A pull request merges once the **Checks** job passes, which needs the checks in the next three sections, and [the release's dry run](#the-releases-dry-run) passes too, as its **Package the chart, and check the release's files** job shows. On your first pull request, a maintainer approves the checks before they start.
 
 ### What every pull request runs
 
@@ -71,7 +71,8 @@ A pull request merges once the **Checks** job passes, which needs the checks in 
 
 - Lemonade's [comment check](https://github.com/lemonade-sdk/lemonade/blob/main/tools/check_comment_slop.py) on changed lines;
 - promtool tests of the chart's alerts', the dashboard's, and the recording rules' queries;
-- a check that the agents workspace's image has CI's Helm and typos, since its unit tests run there;
+- a check that the agents workspace's image has CI's Helm, since its unit tests run there, and CI's spelling check runs its typos;
+- a check that the gateway's Dockerfile builds with the Rust that rust-toolchain.toml pins, as the macOS CLI does;
 - the chart's lint and render with Helm 3 too;
 - the CLI natively on Windows, on x64 and Arm, and the crates' licenses, advisories, and notices.
 
@@ -112,7 +113,7 @@ Each pull request also runs the [Release](workflows/release.yml) workflow's dry 
 
 ### Every week
 
-Weekly, and whenever `main`'s values.yaml or the chart's test values change, [a scan](workflows/scan.yml) runs Trivy on every image the chart runs, with every value set and with several hosts, and lists fixable HIGH and CRITICAL vulnerabilities on the **Security** tab; releases scan the gateway's and the docs fetcher's images. A pull request that changes those values fails on such a vulnerability, except those [trivyignore.yaml](trivyignore.yaml) lists, until each entry's `expired_at`, about 30 days after it's added.
+Weekly, and whenever `main`'s values.yaml or the chart's test values change, [a scan](workflows/scan.yml) runs Trivy on every image the chart runs, with every value set and with several hosts, and lists fixable HIGH and CRITICAL vulnerabilities on the **Security** tab; releases scan the gateway's and the docs fetcher's images as they build them, and the weekly scan scans the latest release's. A pull request that changes those values fails on such a vulnerability, except those [trivyignore.yaml](trivyignore.yaml) lists, until each entry's `expired_at`, about 30 days after it's added.
 
 ### Run the checks yourself
 
@@ -123,7 +124,7 @@ pin() { grep -om1 -- "$1[^ \"']*" "${2:-.github/pins/Dockerfile}"; }
 python3 -m venv .venv
 .venv/bin/pip install --require-hashes -r tests/requirements.txt
 .venv/bin/pip install "ruff==$(sed -n 's/^  RUFF_VERSION: //p' .github/workflows/check.yml)" \
-  "typos==$(sed -n 's|.*crate-ci/typos@[0-9a-f]* # v||p' .github/workflows/check.yml)"
+  "typos==$(sed -n 's|.*crate-ci/typos/releases/download/v\([0-9.]*\)/.*|\1|p' deploy/coder/claude-code/Dockerfile)"
 .venv/bin/typos --config .github/typos.toml
 .venv/bin/ruff check
 .venv/bin/ruff format --check
@@ -138,22 +139,23 @@ The chart: lint, with every catalog model checked against the schema; two render
 ```bash
 out=$(mktemp -d)
 every=deploy/chart/lemonnetes/tests/all-values.yaml
+k3s=$(tr -d '\r\n' < crates/cli/src/install.rs | grep -o 'const K3S_VERSION: &str = "v[^+"]*' | cut -d'"' -f2)
 helm lint --strict deploy/chart/lemonnetes --set "deviceGroups={992}" --set gateway.enabled=false
 helm lint --strict deploy/chart/lemonnetes -f "$every"
-helm lint --strict deploy/chart/lemonnetes -f deploy/chart/lemonnetes/tests/hosts-values.yaml --kube-version 1.37.2
+helm lint --strict deploy/chart/lemonnetes -f deploy/chart/lemonnetes/tests/hosts-values.yaml --kube-version "$k3s"
 catalog=$(docker run --rm -i "$(pin docker.io/mikefarah/yq:)" -o=json -I=0 .models < deploy/chart/lemonnetes/catalog.yaml)
 helm lint --strict deploy/chart/lemonnetes --set gateway.enabled=false --set "deviceGroups={992}" \
   --set "gateway.apiServer.cidrs={192.0.2.1/32}" --set "gateway.apiServer.ports={6443}" --set-json "models=$catalog"
 {
-  helm template lemonade deploy/chart/lemonnetes --set "deviceGroups={992}" --set gateway.enabled=false
+  helm template lemonade deploy/chart/lemonnetes --set "deviceGroups={992}" --set gateway.enabled=false --set metrics.podMonitor.enabled=true
   echo ---
   helm template lemonade deploy/chart/lemonnetes -f "$every" | tee "$out/every.yaml"
   echo ---
-  helm template lemonade deploy/chart/lemonnetes -f deploy/chart/lemonnetes/tests/hosts-values.yaml --kube-version 1.37.2
+  helm template lemonade deploy/chart/lemonnetes -f deploy/chart/lemonnetes/tests/hosts-values.yaml --kube-version "$k3s"
 } > "$out/chart.yaml"
 helm template lemonade deploy/chart/lemonnetes -f "$every" | diff "$out/every.yaml" -
 crds=$(pin https://raw.githubusercontent.com/datreeio/ .github/workflows/check.yml)
-for kubernetes in 1.35.0 1.36.0 1.37.2; do
+for kubernetes in 1.35.0 1.36.0 "${k3s#v}"; do
   docker run --rm -i "$(pin ghcr.io/yannh/kubeconform:)" -strict -summary -kubernetes-version "$kubernetes" \
     -schema-location default -schema-location "$crds" -skip Model,ModelDeployment,Tool,SandboxTemplate,SandboxWarmPool - < "$out/chart.yaml"
 done
@@ -171,7 +173,7 @@ docker run --rm -v "$PWD:/repo" -w /repo --entrypoint shellcheck "$(pin docker.i
 docker run --rm -v "$PWD:/repo:ro" -w /repo "$(pin ghcr.io/zizmorcore/zizmor:)" --offline .
 ```
 
-In K3s, the end-to-end tests run after an upgrade from the base branch's chart, with the [playbook's](../docs/playbooks/lemonade-on-kubernetes.md#change-a-setting) CPU command and the chart's PodMonitor. Then the job rolls back, upgrades, uninstalls, and installs again, checking that the model stays on its volume and the keys stay the same until the uninstall. To try an upgrade, in a test cluster with a namespace `lemonade` labeled `pod-security.kubernetes.io/enforce=restricted`:
+In K3s, the end-to-end tests run after an upgrade from the base branch's chart, with the [playbook's](../docs/playbooks/lemonade-on-kubernetes.md#change-a-setting) CPU command and the [dashboards playbook's](../docs/playbooks/dashboards.md#install-prometheus-and-perses) monitor, alerts, and dashboard. Then the job rolls back, upgrades, uninstalls, and installs again, checking that the model stays on its volume and the keys stay the same until the uninstall. To try an upgrade, in a test cluster with a namespace `lemonade` labeled `pod-security.kubernetes.io/enforce=restricted`:
 
 ```bash
 base=$(mktemp -d)
@@ -272,7 +274,7 @@ rust cargo test --workspace --locked --test kube -- --ignored
 kind delete cluster --name l8s-test --kubeconfig /tmp/l8s-cargo/kubeconfig
 ```
 
-CI fails if the chart's [custom resource definitions](../deploy/chart/lemonnetes/crds) differ from control's: `rust cargo run -q --locked -p cli -- crds | diff - deploy/chart/lemonnetes/crds/l8s.yaml`. After changing control's types, write them with `rust cargo run -q --locked -p cli -- crds > deploy/chart/lemonnetes/crds/l8s.yaml`. The gateway's image and the CLI build from the [Dockerfile](../crates/Dockerfile).
+The tests fail if the chart's [custom resource definitions](../deploy/chart/lemonnetes/crds) differ from control's. After changing control's types, write them with `rust env L8S_BLESS=1 cargo test -p control --locked --test crds`. The gateway's image and the CLI build from the [Dockerfile](../crates/Dockerfile).
 
 CI runs the end-to-end tests only on the CPU, so a pull request that changes the chart states the GPU backends and hardware they passed on, installed with `--set backend=<name>` and run with `--backend <name>`. Without a GPU, say so, and a maintainer will run them.
 
@@ -289,14 +291,15 @@ CI runs the end-to-end tests only on the CPU, so a pull request that changes the
 | Dependabot | The actions; the test requirements and the docs fetcher's; the Rust crates and the toolchain in rust-toolchain.toml; the base images of the Dockerfiles in crates, deploy/coder/claude-code, deploy/docs-fetch, and tests/e2e/workspace; Lemonade's image in [values.yaml](../deploy/chart/lemonnetes/values.yaml), its tag and digest together; the images CI, the release, and the scan run, in [the pins file](pins/Dockerfile), with kind's, K3s's, and k0s's held to patch releases; and the agents template's Terraform providers |
 | Hand, in [check.yml](workflows/check.yml) and [scan.yml](workflows/scan.yml) | Helm, the cargo-deny and cargo-about releases, and the schema catalog's commit |
 | Hand, in [release.yml](workflows/release.yml) | Helm, Xcode, and cargo-deny, as check.yml pins it |
-| Hand, in the gateway's [Dockerfile](../crates/Dockerfile) | Rust's version, `RUSTUP_TOOLCHAIN`, with each Dependabot bump of rust-toolchain.toml; zig, cargo-zigbuild, cargo-auditable, which the macOS build also installs, and cargo-about |
+| Hand, in the gateway's [Dockerfile](../crates/Dockerfile) | Rust's version, in the base image and `RUSTUP_TOOLCHAIN`, with each Dependabot bump of rust-toolchain.toml, which Checks holds them to; zig, cargo-zigbuild, cargo-auditable, which the macOS build also installs, and cargo-about |
 | Hand, in the agents workspace's [Dockerfile](../deploy/coder/claude-code/Dockerfile) | Helm, typos, and Claude Code |
+| Hand, in the chart's [Chart.yaml](../deploy/chart/lemonnetes/Chart.yaml) | zot's chart, with `helm dependency update deploy/chart/lemonnetes` for its archive in `charts/` and Chart.lock, and its version in [about.hbs](../crates/about.hbs) |
 | Hand, in [sources.txt](../deploy/docs-fetch/sources.txt) | The sources of the docs fetcher's copyleft code, with each change of its lxml or base image; the Release workflow fails until they match |
 | Hand, elsewhere | The versions in [cluster.sh](scripts/cluster.sh), the [end-to-end action](actions/e2e-cpu/action.yml), the CLI's [install.rs](../crates/cli/src/install.rs), the README, and the playbooks, with the images in [Open WebUI's values](../deploy/open-webui/values.yaml) and [deploy/monitoring](../deploy/monitoring) |
 
 A pin by hand changes with its checksum or digest. A new Rust or zig, or a new MinGW-w64 or GCC in the Dockerfile's Debian, also updates [about.hbs](../crates/about.hbs)'s versions and license texts. Keep kind, the schema check, and the chart's `kubeVersion` on the oldest supported Kubernetes.
 
-Admins release from the browser, as [RELEASING.md](RELEASING.md) describes. Every pull request checks that the chart's version is an alpha, and that the README and the playbooks use it everywhere: in the chart's `--version`, the CLI's downloads, and the tag the agents demo clones.
+Admins release from the browser, as [RELEASING.md](RELEASING.md) describes. Every pull request checks that the chart's version is an alpha, and that the README and the playbooks use it everywhere, such as in the chart's `--version`, the CLI's downloads, and the tag the agents demo clones.
 
 ## AI tools
 

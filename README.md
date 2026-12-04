@@ -13,7 +13,7 @@
 One private AI endpoint for your team: Lemonade's easy local models, with Kubernetes' controls and scale.
 
 - **A key per person,** over HTTPS, with each set of data tags on its own engines.
-- **One URL for several hosts,** where the gateway spreads the load and routes each conversation back to its cache.
+- **One URL for several hosts,** where the gateway spreads the load and routes each conversation back to the engine that holds its cache.
 - **Agents and tools, self-hosted:** Claude Code in Coder workspaces, a sandboxed code runner, and an allowlisted docs fetcher.
 - **A dashboard** of every host, engine, and request.
 
@@ -21,7 +21,7 @@ One private AI endpoint for your team: Lemonade's easy local models, with Kubern
 
 ## Try it
 
-Runs on Linux with K3s and an AMD GPU, and on Windows with Rancher Desktop, both tested in CI on the CPU on every pull request. On Windows, the `l8s.exe` CLI runs natively in PowerShell, and engines run on the CPU for now. Linux needs `sudo`, `curl`, and Helm; Windows needs Rancher Desktop installed first, which brings Helm. The [requirements](docs/playbooks/lemonade-on-kubernetes.md#requirements) say more.
+Runs on Linux with K3s and an AMD GPU, and on Windows with Rancher Desktop, both tested in CI on the CPU on every pull request. On Windows, the `l8s.exe` CLI runs natively in PowerShell, and engines run on the CPU for now. Linux needs `sudo`, `curl`, and Helm; Windows needs an x64 computer with 16 GB of memory, and Rancher Desktop installed first, which brings Helm. The [requirements](docs/playbooks/lemonade-on-kubernetes.md#requirements) say more.
 
 On Linux, `l8s install` installs K3s and AMD's GPU device plugin, then Lemonnetes, from the chart of the CLI's own release. Without an AMD GPU, add `--cpu` to the install:
 
@@ -33,17 +33,17 @@ export L8S_KEY=$(./l8s key create --user ana) && eval "$(./l8s env)"
 curl --cacert "$L8S_CA" "$OPENAI_BASE_URL/chat/completions" -H "Authorization: Bearer $OPENAI_API_KEY" -H "Content-Type: application/json" -d '{"model": "Qwen3-4B-Instruct-2507", "messages": [{"role": "user", "content": "Hello"}]}'
 ```
 
-On Windows, with Rancher Desktop installed, `l8s install` starts its Kubernetes. Before the last line, first run `.\l8s.exe forward` in a second PowerShell window, in the folder that holds `l8s.exe`; it serves the gateway at `localhost` until you close it:
+On Windows, with Rancher Desktop installed, `l8s install` starts its Kubernetes, and Rancher Desktop serves the gateway at `localhost`:
 
 ```powershell
 curl.exe -fsSL -o l8s.exe https://github.com/lemonade-sdk/lemonnetes/releases/download/v0.1.0-alpha/l8s-windows-amd64.exe
 .\l8s.exe install --model Qwen3-4B-Instruct-2507
 .\l8s.exe user add ana
 $env:L8S_KEY = .\l8s.exe key create --user ana; .\l8s.exe env | Invoke-Expression
-'{"model": "Qwen3-4B-Instruct-2507", "messages": [{"role": "user", "content": "Hello"}]}' | curl.exe --cacert $env:L8S_CA "$env:OPENAI_BASE_URL/chat/completions" -H "Authorization: Bearer $env:OPENAI_API_KEY" -H "Content-Type: application/json" -d '@-'
+'{"model": "Qwen3-4B-Instruct-2507", "messages": [{"role": "user", "content": "Hello"}]}' | curl.exe --ssl-revoke-best-effort --cacert $env:L8S_CA "$env:OPENAI_BASE_URL/chat/completions" -H "Authorization: Bearer $env:OPENAI_API_KEY" -H "Content-Type: application/json" -d '@-'
 ```
 
-The first request loads the model, so it takes longer. Any OpenAI-compatible app connects with the same URL, key, and certificate. To check what you downloaded, [verify the release](.github/RELEASING.md#verify-a-release).
+The first request loads the model, so it takes longer. Any OpenAI-compatible app connects with the same URL, key, and certificate. The default engine holds 16,384 tokens a request on a GPU, and 4,096 on the CPU, which fits Claude Code's first request on a GPU but not a working session: [Host agents with Coder](docs/playbooks/agents-with-coder.md) sets the engines coding agents need. To check what you downloaded, [verify the release](docs/playbooks/lemonade-on-kubernetes.md#verify-a-release).
 
 ## Learn more
 

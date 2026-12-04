@@ -12,11 +12,16 @@ use std::time::{Duration, Instant};
 use aws_lc_rs::digest::{SHA256, digest};
 use k8s_openapi::api::apps::v1::Deployment;
 use k8s_openapi::api::core::v1::{Namespace, Node};
+use k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::CustomResourceDefinition;
 use kube::api::{ListParams, ObjectMeta, Patch, PatchParams};
 use kube::runtime::wait::await_condition;
 use kube::{Api, Client};
 
 use crate::config::{File, Settings};
+use crate::install::{
+    RANCHER_DESKTOP_ENGINE, RANCHER_DESKTOP_KUBERNETES, check_rancher_desktop,
+    rancher_desktop_settings,
+};
 
 pub const FIELD_MANAGER: &str = "l8s";
 const NODE_TIMEOUT: Duration = Duration::from_mins(5);
@@ -36,6 +41,9 @@ pub struct Run {
     pub stdout: Option<PathBuf>,
     /// How long the command may run before l8s stops it, and says `stuck` of it.
     pub deadline: Option<(Duration, &'static str)>,
+    /// Takes the command's output and errors in place of l8s's own, which a command may hand on
+    /// to a process that outlives l8s, as rdctl start does to Rancher Desktop.
+    pub log: Option<PathBuf>,
 }
 
 impl Run {
@@ -47,6 +55,7 @@ impl Run {
             stdin_sha256: None,
             stdout: None,
             deadline: None,
+            log: None,
         }
     }
 
@@ -74,6 +83,15 @@ impl Run {
                 let file = fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
                 command.stdin(Stdio::from(file));
             }
+        }
+        if let Some(path) = &self.log {
+            let dir = path.parent().unwrap_or(Path::new("."));
+            fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            let output = fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let errors = output
+                .try_clone()
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            command.stdout(output).stderr(errors);
         }
         let partial = match &self.stdout {
             Some(path) => {
@@ -123,9 +141,13 @@ impl Run {
                 if let Some(partial) = partial {
                     let _ = fs::remove_file(partial);
                 }
-                Err(match ran {
+                let failed = match ran {
                     Ok(status) => format!("{self} failed: {status}"),
                     Err(e) => e,
+                };
+                Err(match &self.log {
+                    Some(path) => format!("{failed}; its output is in {}", path.display()),
+                    None => failed,
                 })
             }
         }
@@ -193,6 +215,9 @@ impl fmt::Display for Run {
         if let Some(path) = &self.stdin {
             write!(line, " < {}", quote(&path.display().to_string()))?;
         }
+        if let Some(path) = &self.log {
+            write!(line, " > {} 2>&1", quote(&path.display().to_string()))?;
+        }
         match &self.stdout {
             Some(path) => write!(
                 f,
@@ -227,6 +252,9 @@ pub enum Kube {
         namespace: String,
         deployment: String,
     },
+    /// The custom resource definitions in the file, applied server-side as Helm's, since Helm
+    /// applies a chart's only on its first install.
+    Crds(PathBuf),
     /// Every Deployment of Lemonade the release has: one, or with several hosts, one per host.
     Lemonades {
         namespace: String,
@@ -259,6 +287,11 @@ impl fmt::Display for Kube {
                 "wait for each host's Lemonade Deployment in {namespace} to roll out, for at most {}",
                 spoken(ROLLOUT_TIMEOUT)
             ),
+            Kube::Crds(path) => write!(
+                f,
+                "apply the custom resource definitions in {} server-side, as field manager helm, taking their fields",
+                path.display()
+            ),
         }
     }
 }
@@ -284,6 +317,8 @@ pub enum Step {
         file: Box<File>,
     },
     Kube(Kube),
+    /// Stops unless Rancher Desktop already runs, or will start, at the settings l8s starts it with.
+    RancherDesktop,
 }
 
 impl Step {
@@ -292,7 +327,7 @@ impl Step {
             Step::Run(run) if run.root => "sudo",
             Step::Run(_) => "you",
             Step::Helm(_) => "helm",
-            Step::Check { .. } => "check",
+            Step::Check { .. } | Step::RancherDesktop => "check",
             Step::Write { .. } => "write",
             Step::Kube(_) => "kube",
         }
@@ -314,6 +349,10 @@ impl fmt::Display for Step {
                 serde_json::to_string(file).map_err(|_| fmt::Error)?
             ),
             Step::Kube(kube) => write!(f, "{kube}"),
+            Step::RancherDesktop => write!(
+                f,
+                "stop unless Rancher Desktop, as rdctl list-settings or its settings.json says, runs {RANCHER_DESKTOP_ENGINE} with Kubernetes off or at {RANCHER_DESKTOP_KUBERNETES}"
+            ),
         }
     }
 }
@@ -362,6 +401,9 @@ impl Plan {
                 Step::Run(run) | Step::Helm(run) => run.run()?,
                 Step::Check { path, sha256 } => drop(checked_read(path, sha256)?),
                 Step::Write { path, file } => file.write(path)?,
+                Step::RancherDesktop => {
+                    check_rancher_desktop(rancher_desktop_settings()?.as_ref())?;
+                }
                 Step::Kube(kube) => {
                     if client.is_none() {
                         client = Some(settings.client(false).await?);
@@ -424,6 +466,30 @@ impl Kube {
             } => {
                 let api: Api<Deployment> = Api::namespaced(client, namespace);
                 rollout(&api, std::slice::from_ref(deployment)).await
+            }
+            Kube::Crds(path) => {
+                let text =
+                    fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+                let definitions: Vec<CustomResourceDefinition> = serde_saphyr::from_multiple(&text)
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                let api: Api<CustomResourceDefinition> = Api::all(client);
+                let apply = PatchParams::apply("helm").force();
+                for definition in definitions {
+                    let name = definition.metadata.name.clone().unwrap_or_default();
+                    match api.patch(&name, &apply, &Patch::Apply(&definition)).await {
+                        Ok(_) => {}
+                        Err(kube::Error::Api(status)) if status.is_forbidden() => {
+                            eprintln!(
+                                "l8s: you may not apply custom resource definitions, so the cluster's stay as a cluster admin applied them, as other-distributions.md says"
+                            );
+                            return Ok(());
+                        }
+                        Err(e) => {
+                            return Err(format!("applying CustomResourceDefinition {name}: {e}"));
+                        }
+                    }
+                }
+                Ok(())
             }
             Kube::Lemonades {
                 namespace,
@@ -637,6 +703,35 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_logged_command_writes_its_output_and_errors_to_its_log_alone() {
+        let dir = scratch("log");
+        let log = dir.join("cache/rdctl-start.log");
+        let mut fails = Run::new(["sh", "-c", "echo out; echo err >&2; exit 3"]);
+        fails.log = Some(log.clone());
+        assert_eq!(
+            fails.to_string(),
+            format!(
+                "sh -c 'echo out; echo err >&2; exit 3' > {} 2>&1",
+                log.display()
+            )
+        );
+        assert_eq!(
+            fails.run().unwrap_err(),
+            format!(
+                "{fails} failed: exit status: 3; its output is in {}",
+                log.display()
+            )
+        );
+        assert_eq!(fs::read_to_string(&log).unwrap(), "out\nerr\n");
+        let mut again = Run::new(["echo", "again"]);
+        again.log = Some(log.clone());
+        again.run().unwrap();
+        assert_eq!(fs::read_to_string(&log).unwrap(), "again\n");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_failed_command_leaves_its_output_file_as_it_was() {
         let dir = scratch("failed");
         let out = dir.join("kubeconfig");
@@ -673,6 +768,60 @@ mod tests {
             "observedGeneration": 2, "replicas": 1, "updatedReplicas": 1, "availableReplicas": 1
         }));
         assert!(!is_rolled_out(&old));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[ignore = "needs a test cluster in L8S_KUBECONFIG"]
+    async fn the_chart_s_definitions_apply_over_another_manager_s_and_again() {
+        let kubeconfig = std::env::var("L8S_KUBECONFIG")
+            .expect("set L8S_KUBECONFIG to the test cluster's kubeconfig");
+        let settings = Settings::resolve(
+            crate::config::Flags {
+                kubeconfig: Some(PathBuf::from(kubeconfig)),
+                ..crate::config::Flags::default()
+            },
+            File::default(),
+            crate::config::Dirs {
+                config: PathBuf::new(),
+                cache: PathBuf::new(),
+            },
+        );
+        let client = settings.client(false).await.unwrap();
+        let crds = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../deploy/chart/lemonnetes/crds/l8s.yaml");
+        let api: Api<CustomResourceDefinition> = Api::all(client.clone());
+        let mut users = serde_saphyr::from_multiple::<CustomResourceDefinition>(
+            &fs::read_to_string(&crds).unwrap(),
+        )
+        .unwrap()
+        .into_iter()
+        .find(|d| d.metadata.name.as_deref() == Some("users.l8s.io"))
+        .unwrap();
+        users.spec.versions[0].additional_printer_columns = None;
+        api.patch(
+            "users.l8s.io",
+            &PatchParams::apply("kubectl").force(),
+            &Patch::Apply(&users),
+        )
+        .await
+        .unwrap();
+        for _ in 0..2 {
+            Kube::Crds(crds.clone()).run(client.clone()).await.unwrap();
+        }
+        let applied = api.get("users.l8s.io").await.unwrap();
+        assert!(
+            applied.spec.versions[0]
+                .additional_printer_columns
+                .is_some()
+        );
+        let managers: Vec<String> = applied
+            .metadata
+            .managed_fields
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|m| m.manager)
+            .collect();
+        assert!(managers.iter().any(|m| m == "helm"), "{managers:?}");
     }
 
     #[test]

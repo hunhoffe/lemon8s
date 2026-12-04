@@ -25,7 +25,6 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
-use control::crd::definitions;
 use k8s_openapi::jiff::SignedDuration;
 
 use crate::config::{Flags, Settings};
@@ -77,7 +76,8 @@ struct ChartArgs {
     /// [default: config.json's, else this l8s's release's, from ghcr.io].
     #[arg(long, env = "L8S_CHART")]
     chart: Option<String>,
-    /// The chart's version, for a released one [default: config.json's].
+    /// The chart's version, for a released one, which config.json keeps [default: config.json's,
+    /// else this l8s's release's].
     #[arg(long, env = "L8S_CHART_VERSION")]
     version: Option<String>,
     /// Helm [default: config.json's, or helm].
@@ -162,8 +162,6 @@ enum Command {
         #[arg(long, value_name = "NODE")]
         host: Option<String>,
     },
-    /// Print the custom resource definitions.
-    Crds,
 }
 
 #[derive(Subcommand)]
@@ -283,16 +281,8 @@ async fn run(cli: Cli) -> Result<ExitCode, String> {
         release,
         ..Flags::default()
     };
-    if let Command::Crds = cli.command {
-        for definition in definitions() {
-            let json = serde_json::to_string_pretty(&definition).map_err(|e| e.to_string())?;
-            println!("---\n{json}");
-        }
-        return Ok(ExitCode::SUCCESS);
-    }
     let settings = Settings::of_process(cli.command.flags(base))?;
     match cli.command {
-        Command::Crds => {}
         Command::Install {
             models,
             cpu,

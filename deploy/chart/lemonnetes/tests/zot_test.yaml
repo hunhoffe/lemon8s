@@ -24,6 +24,13 @@ tests:
           path: data["config.json"]
           pattern: '"anonymousPolicy": \["read"\]'
 
+  - it: keeps in each repository the tag last checked, the current release's, and the last two pushed, and deletes the rest
+    template: charts/zot/templates/configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["config.json"]
+          pattern: '"gc": true,\s+"retention": \{\s+"policies": \[\s+\{\s+"repositories": \["\*\*"\],\s+"deleteUntagged": true,\s+"keepTags": \[\{"patterns": \["\.\*"\], "mostRecentlyPulledCount": 1, "mostRecentlyPushedCount": 2\}\]'
+
   - it: runs zot as the chart's ServiceAccount, which has no token, and makes none of its own
     asserts:
       - equal:
@@ -33,6 +40,22 @@ tests:
       - hasDocuments:
           count: 0
         template: charts/zot/templates/serviceaccount.yaml
+
+  - it: keeps zot on the node its nodeSelector names
+    template: charts/zot/templates/statefulset.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.nodeSelector
+          value: {kubernetes.io/hostname: server-a}
+
+  - it: requests CPU and memory for zot, and bounds its memory
+    template: charts/zot/templates/statefulset.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {memory: 512Mi}
 
   - it: renders none of zot's helm test pods, which run alpine by tag
     asserts:

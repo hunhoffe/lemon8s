@@ -178,6 +178,9 @@ const CALLS_PER_KEY: usize = 2;
 const SESSION_IDLE: Duration = Duration::from_mins(30);
 /// The most MCP sessions the gateway remembers; past that, it forgets the least recently used.
 const MAX_SESSIONS: usize = 65_536;
+/// The most MCP sessions one key may have; past that, the gateway forgets that key's least
+/// recently used, so one key can't push out everyone else's.
+const SESSIONS_PER_KEY: usize = 16;
 
 /// What the gateway keeps for `/mcp`: agentgateway's URL, each key's running tool calls, and each
 /// MCP session's key, so no other key uses the session.
@@ -212,7 +215,14 @@ impl Tools {
     /// Whether `key` may use MCP session `id`: only one it began, still remembered.
     fn owned(&self, id: &str, key: &KeyHash) -> Result<(), Refusal> {
         let mut sessions = self.sessions.lock();
-        match sessions.get_mut(&KeyHash::of(id)) {
+        let id = KeyHash::of(id);
+        if sessions
+            .get(&id)
+            .is_some_and(|(_, used)| used.elapsed() >= SESSION_IDLE)
+        {
+            sessions.remove(&id);
+        }
+        match sessions.get_mut(&id) {
             Some((owner, used)) if owner == key => {
                 *used = Instant::now();
                 Ok(())
@@ -231,15 +241,39 @@ impl Tools {
         }
     }
 
+    /// The MCP session `headers` name, if any, once it's shown to be `key`'s.
+    fn session(&self, headers: &http::HeaderMap, key: &KeyHash) -> Result<Option<String>, Refusal> {
+        let Some(id) = headers.get(SESSION) else {
+            return Ok(None);
+        };
+        let id = id
+            .to_str()
+            .map_err(|_| invalid("an MCP session's ID is visible ASCII"))?;
+        self.owned(id, key)?;
+        Ok(Some(id.to_owned()))
+    }
+
     fn began(&self, id: &str, key: &KeyHash) {
         let mut sessions = self.sessions.lock();
         sessions.retain(|_, (_, used)| used.elapsed() < SESSION_IDLE);
-        if sessions.len() >= MAX_SESSIONS
-            && let Some(oldest) = sessions
+        let own: Vec<(KeyHash, Instant)> = sessions
+            .iter()
+            .filter(|(_, (owner, _))| owner == key)
+            .map(|(id, (_, used))| (*id, *used))
+            .collect();
+        let oldest = if own.len() >= SESSIONS_PER_KEY {
+            own.into_iter()
+                .min_by_key(|(_, used)| *used)
+                .map(|(id, _)| id)
+        } else if sessions.len() >= MAX_SESSIONS {
+            sessions
                 .iter()
                 .min_by_key(|(_, (_, used))| *used)
                 .map(|(id, _)| *id)
-        {
+        } else {
+            None
+        };
+        if let Some(oldest) = oldest {
             sessions.remove(&oldest);
         }
         sessions.insert(KeyHash::of(id), (*key, Instant::now()));
@@ -270,21 +304,22 @@ impl Gateway {
             );
             return refused(refusal.status, &refusal, &Value::Null);
         };
-        let method = request.method().clone();
-        let session = request
-            .headers()
-            .get(SESSION)
-            .map(|id| id.to_str().map(str::to_owned));
-        let session = match session {
-            None => None,
-            Some(Ok(id)) => match tools.owned(&id, &key) {
-                Ok(()) => Some(id),
-                Err(refusal) => return refused(refusal.status, &refusal, &Value::Null),
-            },
-            Some(Err(_)) => {
-                let refusal = invalid("an MCP session's ID is visible ASCII");
-                return refused(refusal.status, &refusal, &Value::Null);
+        // A session's clearance can narrow after it began: listing tools is refused then too.
+        if let Err(reply) = self.control.check_tools(&key) {
+            let mut refusal = Refusal::from(reply);
+            if refusal.status == StatusCode::FORBIDDEN {
+                refusal = Refusal::new(
+                    refusal.status,
+                    refusal.code,
+                    "this key may not use the tools",
+                );
             }
+            return refused(refusal.status, &refusal, &Value::Null);
+        }
+        let method = request.method().clone();
+        let session = match tools.session(request.headers(), &key) {
+            Ok(session) => session,
+            Err(refusal) => return refused(refusal.status, &refusal, &Value::Null),
         };
         let mut upstream = Request::builder().method(method.clone()).uri(&tools.url);
         for name in [ACCEPT, SESSION, VERSION] {
@@ -353,7 +388,7 @@ impl Gateway {
             }
             _ => {}
         }
-        let mut out = Response::new(Passed::new(incoming, self.idle_timeout, held, None).boxed());
+        let mut out = Response::new(Passed::new(incoming, TOOL_ANSWER_TIMEOUT, held, None).boxed());
         *out.status_mut() = parts.status;
         for name in [CONTENT_TYPE, CACHE_CONTROL, SESSION] {
             if let Some(value) = parts.headers.get(&name) {
@@ -427,11 +462,14 @@ impl Gateway {
 #[cfg(all(test, not(feature = "shuttle")))]
 mod tests {
     use std::convert::Infallible;
+    use std::pin::Pin;
     use std::sync::{Arc, Mutex};
+    use std::task::{Context, Poll};
 
     use control::crd::{Model, ModelDeployment, Session, SessionSpec, Tool, User, UserSpec};
     use control::{Control, DEFAULT_MAX_SESSION_LIFETIME, Stores};
     use http::header::AUTHORIZATION;
+    use http_body::Frame;
     use http_body_util::Empty;
     use hyper::server::conn::http1;
     use hyper::service::service_fn;
@@ -443,15 +481,18 @@ mod tests {
     use kube::Resource;
     use kube::runtime::reflector;
     use kube::runtime::watcher;
+    use tokio::time::Sleep;
 
     use super::*;
     use crate::label;
 
     const KEY: &str = "l8s-finance";
     const OTHER_KEY: &str = "l8s-finance-other";
+    /// A key at `{finance, legal}`, above ana's clearance since it narrowed to finance.
+    const NARROWED_KEY: &str = "l8s-finance-legal";
 
     /// Control with every cache listed; ana, cleared for finance, holding `KEY` and `OTHER_KEY` at
-    /// `{finance}`;
+    /// `{finance}`, and `NARROWED_KEY` at `{finance, legal}`;
     /// tool `runner`, approved for finance, and `search`, which reaches the internet.
     fn control() -> Control {
         let meta = |name: &str| ObjectMeta {
@@ -486,7 +527,11 @@ mod tests {
                 clearance: vec!["finance".to_owned()],
             },
         };
-        for key in [KEY, OTHER_KEY] {
+        for (key, label) in [
+            (KEY, &["finance"][..]),
+            (OTHER_KEY, &["finance"][..]),
+            (NARROWED_KEY, &["finance", "legal"][..]),
+        ] {
             sessions_writer.apply_watcher_event(&watcher::Event::Apply(Session {
                 metadata: ObjectMeta {
                     creation_timestamp: Some(Time(Timestamp::now())),
@@ -494,7 +539,7 @@ mod tests {
                     ..meta(&String::from(KeyHash::of(key)))
                 },
                 spec: SessionSpec {
-                    label: vec!["finance".to_owned()],
+                    label: label.iter().map(|&t| t.to_owned()).collect(),
                     expires_at: Time(Timestamp::now() + SignedDuration::from_hours(1)),
                 },
             }));
@@ -861,6 +906,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_session_above_its_persons_clearance_now_lists_no_tools() {
+        let (gateway, received) = gateway(StatusCode::OK).await;
+        for body in [
+            INITIALIZE,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+        ] {
+            let (status, error) = answer(
+                gateway
+                    .clone()
+                    .handle(post(NARROWED_KEY, None, body))
+                    .await
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{error}");
+            assert!(
+                error["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("label_exceeds_clearance: this key may not use the tools"),
+                "{error}"
+            );
+        }
+        assert!(
+            received.lock().unwrap().is_empty(),
+            "nothing reached the tools"
+        );
+    }
+
+    #[tokio::test]
     async fn mcp_is_counted_as_its_own_route_and_never_as_a_models_first_output() {
         let (gateway, _) = gateway(StatusCode::OK).await;
         gateway
@@ -895,6 +970,76 @@ mod tests {
         }
     }
 
+    /// An answer's body that comes only after `delay`, as from a tool working quietly.
+    struct Late {
+        delay: Pin<Box<Sleep>>,
+        sent: bool,
+    }
+
+    impl http_body::Body for Late {
+        type Data = Bytes;
+        type Error = Infallible;
+
+        fn poll_frame(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+        ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+            if self.sent {
+                return Poll::Ready(None);
+            }
+            match self.delay.as_mut().poll(cx) {
+                Poll::Ready(()) => {
+                    self.sent = true;
+                    Poll::Ready(Some(Ok(Frame::data(Bytes::from_static(
+                        b"data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n\n",
+                    )))))
+                }
+                Poll::Pending => Poll::Pending,
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tools_quiet_stream_outlasts_the_chat_idle_timeout() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let service = service_fn(|_: Request<hyper::body::Incoming>| async {
+                let mut answer = Response::new(Late {
+                    delay: Box::pin(tokio::time::sleep(Duration::from_millis(300))),
+                    sent: false,
+                });
+                answer
+                    .headers_mut()
+                    .insert(CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
+                answer
+                    .headers_mut()
+                    .insert(SESSION, HeaderValue::from_static("session-1"));
+                Ok::<_, Infallible>(answer)
+            });
+            http1::Builder::new()
+                .serve_connection(TokioIo::new(socket), service)
+                .await
+                .unwrap();
+        });
+        let gateway = Arc::new(
+            Gateway::new(
+                control(),
+                "lemonade-key".to_owned(),
+                1 << 30,
+                Duration::from_millis(50),
+                4,
+            )
+            .with_tools(Some(url)),
+        );
+
+        let response = gateway.handle(post(KEY, None, INITIALIZE)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert!(body.starts_with(b"data: "), "{body:?}");
+    }
+
     #[tokio::test]
     async fn no_route_yet_is_no_tool() {
         let (gateway, _) = gateway(StatusCode::NOT_FOUND).await;
@@ -912,6 +1057,63 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .starts_with("no_tools")
+        );
+    }
+
+    #[test]
+    fn a_session_unused_for_its_idle_time_is_forgotten_when_next_used() {
+        let tools = Tools::new(String::new());
+        let key = KeyHash::of(KEY);
+        tools.began("idle", &key);
+        tools.began("fresh", &key);
+        let idle = Instant::now().checked_sub(SESSION_IDLE).unwrap();
+        tools
+            .sessions
+            .lock()
+            .get_mut(&KeyHash::of("idle"))
+            .unwrap()
+            .1 = idle;
+
+        let refused = tools.owned("idle", &key).unwrap_err();
+        assert_eq!(
+            (refused.status, refused.code),
+            (StatusCode::NOT_FOUND, "session_not_found")
+        );
+        assert!(!tools.sessions.lock().contains_key(&KeyHash::of("idle")));
+        assert!(tools.owned("fresh", &key).is_ok());
+    }
+
+    #[test]
+    fn a_key_past_its_sessions_loses_its_own_oldest_and_no_one_elses() {
+        let tools = Tools::new(String::new());
+        let (key, other) = (KeyHash::of(KEY), KeyHash::of(OTHER_KEY));
+        tools.began("other", &other);
+        let now = Instant::now();
+        for n in 0..SESSIONS_PER_KEY {
+            let id = format!("own-{n}");
+            tools.began(&id, &key);
+            let used = now
+                .checked_sub(Duration::from_secs(100 - n as u64))
+                .unwrap();
+            tools.sessions.lock().get_mut(&KeyHash::of(&id)).unwrap().1 = used;
+        }
+        let used = now.checked_sub(Duration::from_secs(1_000)).unwrap();
+        tools
+            .sessions
+            .lock()
+            .get_mut(&KeyHash::of("other"))
+            .unwrap()
+            .1 = used;
+
+        tools.began("own-new", &key);
+        assert!(tools.owned("own-0", &key).is_err(), "its own oldest goes");
+        for n in 1..SESSIONS_PER_KEY {
+            assert!(tools.owned(&format!("own-{n}"), &key).is_ok());
+        }
+        assert!(tools.owned("own-new", &key).is_ok());
+        assert!(
+            tools.owned("other", &other).is_ok(),
+            "an older session of another key stays"
         );
     }
 

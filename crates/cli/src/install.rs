@@ -2,11 +2,12 @@
 //! chart on Windows.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::config::{Chart, File, OPERATORS, Settings};
 use crate::plan::{Kube, Plan, Run, Step};
@@ -19,6 +20,7 @@ pub const K3S_IMAGES: &str = "/var/lib/rancher/k3s/agent/images";
 pub const K3S_KUBECONFIG: &str = "/etc/rancher/k3s/k3s.yaml";
 /// The Kubernetes Rancher Desktop runs, as CI tests it.
 pub const RANCHER_DESKTOP_KUBERNETES: &str = "1.37.1";
+pub const RANCHER_DESKTOP_ENGINE: &str = "containerd";
 pub const RANCHER_DESKTOP_CONTEXT: &str = "rancher-desktop";
 /// How long Rancher Desktop may take to start, as CI allows it; its start can hang on Windows.
 pub const RANCHER_DESKTOP_START: Duration = Duration::from_mins(6);
@@ -99,6 +101,73 @@ impl Host {
     }
 }
 
+/// Rancher Desktop's settings: `rdctl list-settings`'s while it runs, else those it keeps in
+/// `%LOCALAPPDATA%`, else none, before it first starts.
+pub fn rancher_desktop_settings() -> Result<Option<Value>, String> {
+    let listed = Command::new("rdctl")
+        .arg("list-settings")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    if let Ok(output) = listed
+        && output.status.success()
+    {
+        return serde_json::from_slice(&output.stdout)
+            .map(Some)
+            .map_err(|e| format!("rdctl list-settings: {e}"));
+    }
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+        return Ok(None);
+    };
+    let path = Path::new(&local).join("rancher-desktop/settings.json");
+    match fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// Refuses to start Rancher Desktop at settings that change its Kubernetes, which can remove its
+/// workloads, or its container engine.
+pub fn check_rancher_desktop(settings: Option<&Value>) -> Result<(), String> {
+    let Some(settings) = settings else {
+        return Ok(());
+    };
+    // Rancher Desktop's own defaults fill a settings.json that lacks them.
+    let engine = settings
+        .pointer("/containerEngine/name")
+        .and_then(Value::as_str)
+        .unwrap_or("moby");
+    let on = settings
+        .pointer("/kubernetes/enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let version = settings
+        .pointer("/kubernetes/version")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let mut changes = Vec::new();
+    if engine != RANCHER_DESKTOP_ENGINE {
+        changes.push(format!(
+            "its container engine from {engine} to {RANCHER_DESKTOP_ENGINE}"
+        ));
+    }
+    if on && !version.is_empty() && version != RANCHER_DESKTOP_KUBERNETES {
+        changes.push(format!(
+            "its Kubernetes from {version} to {RANCHER_DESKTOP_KUBERNETES}, which can remove what runs there"
+        ));
+    }
+    if changes.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "l8s install would change Rancher Desktop's settings: {}. To let it, set them yourself, with rdctl set --kubernetes.version={RANCHER_DESKTOP_KUBERNETES} --container-engine.name={RANCHER_DESKTOP_ENGINE} or in its Preferences, and run l8s install again; to install on Rancher Desktop's Kubernetes as it is, run l8s install --no-k3s --cpu",
+        changes.join(", and ")
+    ))
+}
+
 /// Refuses an install whose Helm doesn't run, before any step changes the host: K3s and Rancher
 /// Desktop bring none of their own.
 pub fn check_helm(helm: &Path) -> Result<(), String> {
@@ -141,7 +210,7 @@ pub fn plan(
     version: Option<&str>,
 ) -> Result<(Plan, Settings), String> {
     let mut chosen = settings.chart(version)?;
-    if is_local(&chosen.reference) {
+    if Path::new(&chosen.reference).exists() {
         chosen.reference = std::path::absolute(&chosen.reference)
             .map_err(|e| format!("{}: {e}", chosen.reference))?
             .display()
@@ -158,7 +227,7 @@ pub fn plan(
         return Err("l8s installs K3s on Linux and Rancher Desktop on Windows; here, pass --no-k3s to install on the cluster your kubeconfig reaches".to_owned());
     }
     if options.image_archive.is_some() && !k3s {
-        return Err("--image-archive loads an image into the K3s l8s installs on Linux; load it into your cluster yourself, as the playbook shows".to_owned());
+        return Err("--image-archive loads an image into the K3s l8s installs on Linux; load it into your cluster yourself, as CONTRIBUTING's Run it from a clone shows".to_owned());
     }
     let cpu = options.cpu || rancher_desktop;
     let mut steps = Vec::new();
@@ -174,7 +243,7 @@ pub fn plan(
         namespace: Some(settings.namespace.clone()),
         release: Some(settings.release.clone()),
         chart: named.then(|| chart.clone()),
-        chart_version: chart_version.clone().filter(|_| named),
+        chart_version: settings.chart_version.clone(),
         as_user: Some(host.login.clone()),
         as_groups: vec![OPERATORS.to_owned()],
         ..settings.file.clone()
@@ -183,8 +252,11 @@ pub fn plan(
         steps.extend(k3s_steps(
             settings,
             options.image_archive.as_deref(),
-            // A PID cap per pod, so a fork bomb in an agent or a sandbox can't take the host's PIDs.
-            &["INSTALL_K3S_EXEC=--disable=traefik --kubelet-arg=pod-max-pids=4096"],
+            // Secrets encrypted in the datastore, and a PID cap per pod, so a fork bomb in an agent
+            // or a sandbox can't take the host's PIDs.
+            &[
+                "INSTALL_K3S_EXEC=--disable=traefik --secrets-encryption --kubelet-arg=pod-max-pids=4096",
+            ],
         ));
         let kubeconfig = settings.dirs.config.join("kubeconfig");
         let mut copy = Run::root(["cat", K3S_KUBECONFIG]);
@@ -194,26 +266,7 @@ pub fn plan(
         file.context = None;
     }
     if rancher_desktop {
-        let mut start = Run::new([
-            "rdctl".to_owned(),
-            "start".to_owned(),
-            "--no-modal-dialogs".to_owned(),
-            "--kubernetes.enabled".to_owned(),
-            format!("--kubernetes.version={RANCHER_DESKTOP_KUBERNETES}"),
-            "--container-engine.name=containerd".to_owned(),
-            "--wait".to_owned(),
-            format!(
-                "--wait-timeout={}s",
-                RANCHER_DESKTOP_START
-                    .saturating_sub(Duration::from_secs(30))
-                    .as_secs()
-            ),
-        ]);
-        start.deadline = Some((
-            RANCHER_DESKTOP_START,
-            "Rancher Desktop may be stuck starting: quit it, run wsl --shutdown, and run l8s install again",
-        ));
-        steps.push(Step::Run(start));
+        steps.extend(rancher_desktop_steps(settings));
         file.context = Some(RANCHER_DESKTOP_CONTEXT.to_owned());
     }
     steps.push(Step::Write {
@@ -244,7 +297,8 @@ pub fn plan(
 }
 
 /// With `device_groups`, the device plugin and Lemonade on the GPU, else on the CPU, and the
-/// chart, on the cluster `installed` reaches; empty groups keep the release's own.
+/// chart, on the cluster `installed` reaches; empty groups keep the release's own, and on the GPU,
+/// the release's `devices` stay, such as a GPU named by product, else the chart's.
 fn chart_steps(
     installed: &Settings,
     chart: String,
@@ -285,6 +339,15 @@ fn chart_steps(
             "kube-system",
         )));
     }
+    let crds = installed.dirs.cache.join("crds.yaml");
+    let mut show = vec!["show".to_owned(), "crds".to_owned(), chart.clone()];
+    if let Some(version) = &installed.chart_version {
+        show.extend(["--version".to_owned(), version.clone()]);
+    }
+    let mut show = helm(installed, show, &installed.namespace);
+    show.stdout = Some(crds.clone());
+    steps.push(Step::Helm(show));
+    steps.push(Step::Kube(Kube::Crds(crds)));
     steps.push(Step::Kube(Kube::Namespace(installed.namespace.clone())));
     let mut chart_args = vec![
         "upgrade".to_owned(),
@@ -310,7 +373,6 @@ fn chart_steps(
         set("gateway.image", json!(image));
     }
     if let Some(groups) = device_groups {
-        set("devices", json!({"amd.com/gpu": 1}));
         if !groups.is_empty() {
             set("deviceGroups", json!(groups));
         }
@@ -333,6 +395,32 @@ fn chart_steps(
         deployment: format!("{}-gateway", installed.release),
     }));
     steps
+}
+
+/// Rancher Desktop's settings checked, then its Kubernetes started, with rdctl's output in a log in
+/// l8s's cache, since rdctl hands its output handles on to Rancher Desktop, which keeps them.
+fn rancher_desktop_steps(settings: &Settings) -> [Step; 2] {
+    let mut start = Run::new([
+        "rdctl".to_owned(),
+        "start".to_owned(),
+        "--no-modal-dialogs".to_owned(),
+        "--kubernetes.enabled".to_owned(),
+        format!("--kubernetes.version={RANCHER_DESKTOP_KUBERNETES}"),
+        format!("--container-engine.name={RANCHER_DESKTOP_ENGINE}"),
+        "--wait".to_owned(),
+        format!(
+            "--wait-timeout={}s",
+            RANCHER_DESKTOP_START
+                .saturating_sub(Duration::from_secs(30))
+                .as_secs()
+        ),
+    ]);
+    start.deadline = Some((
+        RANCHER_DESKTOP_START,
+        "Rancher Desktop may be stuck starting: quit it, run wsl --shutdown, and run l8s install again",
+    ));
+    start.log = Some(settings.dirs.cache.join("rdctl-start.log"));
+    [Step::RancherDesktop, Step::Run(start)]
 }
 
 /// K3s's install script, downloaded, then checked and passed to root with `variables`, such as
@@ -510,7 +598,8 @@ mod tests {
         let settings = settings(
             local_chart(),
             "C:/Users/ana/AppData/Roaming/l8s",
-            "C:/Users/ana/AppData/Local/l8s",
+            // Backslashes, as on Windows, so a path l8s quotes for a shell is quoted on every OS.
+            r"C:\Users\ana\AppData\Local\l8s",
         );
         golden(
             "install-windows",
@@ -555,6 +644,61 @@ mod tests {
         assert!(!plan.to_string().contains("992"));
         let recorded = installed.file.kubeconfig.unwrap();
         assert!(recorded.is_absolute() && recorded.ends_with("kind.yaml"));
+    }
+
+    #[test]
+    fn rancher_desktop_starts_only_at_settings_that_keep_what_runs_there() {
+        let settings = |engine: &str, on: bool, version: &str| {
+            json!({
+                "version": 17,
+                "containerEngine": {"allowedImages": {"enabled": false, "patterns": []}, "name": engine},
+                "kubernetes": {"version": version, "port": 6443, "enabled": on, "options": {"traefik": true, "flannel": true}}
+            })
+        };
+        assert_eq!(check_rancher_desktop(None), Ok(()));
+        let ok = |s: Value| check_rancher_desktop(Some(&s));
+        assert_eq!(ok(settings("containerd", true, "1.37.1")), Ok(()));
+        assert_eq!(ok(settings("containerd", false, "1.33.5")), Ok(()));
+        assert_eq!(ok(settings("containerd", true, "")), Ok(()));
+        assert!(
+            ok(settings("containerd", true, "1.37.2"))
+                .unwrap_err()
+                .contains("its Kubernetes from 1.37.2 to 1.37.1")
+        );
+        assert!(
+            ok(json!({"version": 17}))
+                .unwrap_err()
+                .contains("its container engine from moby to containerd")
+        );
+        let both = ok(settings("moby", true, "1.34.6")).unwrap_err();
+        golden("install-rancher-desktop-changed", &format!("{both}\n"));
+    }
+
+    #[test]
+    fn a_gpu_install_leaves_the_release_s_devices_as_they_are() {
+        // With devices: {amd.com/gpu-pro-w7900: 1} kept by Helm, the upgrade must set no devices.
+        let gpu = plan(
+            &linux(),
+            &Options::default(),
+            &linux_settings(local_chart()),
+            None,
+        )
+        .unwrap()
+        .0
+        .to_string();
+        assert!(!gpu.contains("devices"), "{gpu}");
+        let cpu = Options {
+            cpu: true,
+            ..Options::default()
+        };
+        let cpu = plan(&linux(), &cpu, &linux_settings(local_chart()), None)
+            .unwrap()
+            .0
+            .to_string();
+        assert!(
+            cpu.contains(r#"--set-json 'devices={"amd.com/gpu":0}'"#),
+            "{cpu}"
+        );
     }
 
     #[test]
@@ -614,7 +758,7 @@ mod tests {
         let settings = settings(
             Flags::default(),
             "C:/Users/ana/AppData/Roaming/l8s",
-            "C:/Users/ana/AppData/Local/l8s",
+            r"C:\Users\ana\AppData\Local\l8s",
         );
         golden(
             "install-windows-released",
@@ -625,101 +769,85 @@ mod tests {
     }
 
     #[test]
-    fn config_json_keeps_a_named_chart_but_not_the_default() {
-        let released = plan(
-            &linux(),
-            &Options::default(),
-            &linux_settings(Flags::default()),
-            Some("0.1.0-alpha"),
-        )
-        .unwrap()
-        .1;
+    fn config_json_keeps_a_named_chart_and_a_given_version_but_not_the_defaults() {
+        let kept = |flags: Flags, release: &str| {
+            let file = plan(
+                &linux(),
+                &Options::default(),
+                &linux_settings(flags),
+                Some(release),
+            )
+            .unwrap()
+            .1
+            .file;
+            (file.chart, file.chart_version)
+        };
+        assert_eq!(kept(Flags::default(), "0.1.0-alpha"), (None, None));
+        let version = Flags {
+            chart_version: Some("0.1.1-alpha".to_owned()),
+            ..Flags::default()
+        };
         assert_eq!(
-            (released.file.chart, released.file.chart_version),
-            (None, None)
+            kept(version, "0.1.0-alpha"),
+            (None, Some("0.1.1-alpha".to_owned()))
         );
         let named = Flags {
             chart: Some(RELEASED_CHART.to_owned()),
             chart_version: Some("0.1.0-alpha".to_owned()),
             ..Flags::default()
         };
-        let named = plan(
-            &linux(),
-            &Options::default(),
-            &linux_settings(named),
-            Some("0.2.0-alpha"),
-        )
-        .unwrap()
-        .1;
         assert_eq!(
+            kept(named, "0.2.0-alpha"),
             (
-                named.file.chart.as_deref(),
-                named.file.chart_version.as_deref()
-            ),
-            (Some(RELEASED_CHART), Some("0.1.0-alpha"))
+                Some(RELEASED_CHART.to_owned()),
+                Some("0.1.0-alpha".to_owned())
+            )
         );
     }
 
     #[test]
-    fn a_default_an_earlier_l8s_kept_counts_as_none() {
-        let kept = File {
-            chart: Some(RELEASED_CHART.to_owned()),
-            chart_version: Some("0.1.0-alpha".to_owned()),
-            ..File::default()
-        };
+    fn a_kept_version_holds_for_later_commands_and_a_newer_l8s_until_another_is_given() {
         let dirs = Dirs {
             config: PathBuf::from("/home/ana/.config/l8s"),
             cache: PathBuf::from("/home/ana/.cache/l8s"),
         };
-        let settings = Settings::resolve(Flags::default(), kept.clone(), dirs.clone());
-        let (steps, installed) = plan(
-            &linux(),
-            &Options::default(),
-            &settings,
-            Some("0.2.0-alpha"),
-        )
-        .unwrap();
-        assert!(
-            steps
-                .to_string()
-                .contains(&format!("{RELEASED_CHART} --version 0.2.0-alpha "))
-        );
-        assert_eq!(installed.file.chart, None);
-        let pinned = Flags {
+        let upgrade = |flags: Flags, kept: &File, release: &str| {
+            let settings = Settings::resolve(flags, kept.clone(), dirs.clone());
+            let steps = plan(&linux(), &Options::default(), &settings, Some(release))
+                .unwrap()
+                .0
+                .to_string();
+            let (_, chart) = steps.split_once("upgrade --install lemonade ").unwrap();
+            chart
+                .split(" --reset-then-reuse-values")
+                .next()
+                .unwrap()
+                .to_owned()
+        };
+        let version = File {
             chart_version: Some("0.1.1-alpha".to_owned()),
-            ..Flags::default()
+            ..File::default()
         };
-        let settings = Settings::resolve(pinned, kept.clone(), dirs.clone());
-        let steps = plan(
-            &linux(),
-            &Options::default(),
-            &settings,
-            Some("0.2.0-alpha"),
-        )
-        .unwrap()
-        .0;
-        assert!(
-            steps
-                .to_string()
-                .contains(&format!("{RELEASED_CHART} --version 0.1.1-alpha "))
+        assert_eq!(
+            upgrade(Flags::default(), &version, "0.1.0-alpha"),
+            format!("{RELEASED_CHART} --version 0.1.1-alpha")
         );
-        let same_as_kept = Flags {
+        let named = File {
+            chart: Some(RELEASED_CHART.to_owned()),
             chart_version: Some("0.1.0-alpha".to_owned()),
+            ..File::default()
+        };
+        assert_eq!(
+            upgrade(Flags::default(), &named, "0.2.0-alpha"),
+            format!("{RELEASED_CHART} --version 0.1.0-alpha")
+        );
+        let given = Flags {
+            chart_version: Some("0.2.0-alpha".to_owned()),
             ..Flags::default()
         };
-        let settings = Settings::resolve(same_as_kept, kept, dirs);
-        let steps = plan(
-            &linux(),
-            &Options::default(),
-            &settings,
-            Some("0.2.0-alpha"),
-        )
-        .unwrap()
-        .0;
-        assert!(
-            steps
-                .to_string()
-                .contains(&format!("{RELEASED_CHART} --version 0.1.0-alpha "))
+        assert_eq!(
+            upgrade(given, &named, "0.2.0-alpha"),
+            format!("{RELEASED_CHART} --version 0.2.0-alpha")
         );
     }
 

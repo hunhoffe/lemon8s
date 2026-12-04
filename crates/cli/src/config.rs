@@ -124,8 +124,6 @@ pub struct Settings {
     pub helm: PathBuf,
     pub as_user: Option<String>,
     pub as_groups: Vec<String>,
-    /// What the command line and `L8S_*` variables gave, before config.json.
-    pub flags: Flags,
     pub file: File,
     pub dirs: Dirs,
 }
@@ -134,7 +132,6 @@ impl Settings {
     /// Each setting from `flags`, which clap takes from the command line, then from `L8S_*`
     /// variables, else from `file`, else the default; an empty one counts as unset.
     pub fn resolve(flags: Flags, file: File, dirs: Dirs) -> Self {
-        let given = flags.clone();
         let text = |given: Option<String>, saved: &Option<String>| {
             given.filter(|v| !v.is_empty()).or_else(|| saved.clone())
         };
@@ -165,20 +162,16 @@ impl Settings {
             } else {
                 as_groups
             },
-            flags: given,
             file,
             dirs,
         }
     }
 
-    /// The chart `--chart`, `L8S_CHART`, or config.json names, with its version; otherwise, for a
-    /// released l8s, built for `release`, that release's chart. An earlier l8s kept that default in
-    /// config.json, so a kept default counts as none, and so does its kept version; a version
-    /// `--version` or `L8S_CHART_VERSION` gives always counts.
+    /// The chart `--chart`, `L8S_CHART`, or config.json names; otherwise, for a released l8s,
+    /// built for `release`, that release's chart. Either is at the version `--version`,
+    /// `L8S_CHART_VERSION`, or config.json gives, else the released chart at `release`.
     pub fn chart(&self, release: Option<&str>) -> Result<Chart, String> {
-        let kept_default = self.flags.chart.as_deref().is_none_or(str::is_empty)
-            && self.file.chart.as_deref() == Some(RELEASED_CHART);
-        if let Some(reference) = self.chart.clone().filter(|_| !kept_default) {
+        if let Some(reference) = self.chart.clone() {
             return Ok(Chart {
                 reference,
                 version: self.chart_version.clone(),
@@ -188,14 +181,13 @@ impl Settings {
         let release = release.ok_or(
             "this l8s is a development build, with no release's chart to install by default: name the chart with --chart, such as deploy/chart/lemonnetes in a clone of the repository",
         )?;
-        let given = if kept_default {
-            self.flags.chart_version.clone().filter(|v| !v.is_empty())
-        } else {
-            self.chart_version.clone()
-        };
         Ok(Chart {
             reference: RELEASED_CHART.to_owned(),
-            version: Some(given.unwrap_or_else(|| release.to_owned())),
+            version: Some(
+                self.chart_version
+                    .clone()
+                    .unwrap_or_else(|| release.to_owned()),
+            ),
             named: false,
         })
     }
@@ -250,6 +242,19 @@ impl Settings {
             }
         }
         Ok(config)
+    }
+
+    /// The kubeconfig's context l8s uses: `context`, else the kubeconfig's current one.
+    pub fn context_name(&self) -> Option<String> {
+        if self.context.is_some() {
+            return self.context.clone();
+        }
+        match &self.kubeconfig {
+            Some(path) => Kubeconfig::read_from(path),
+            None => Kubeconfig::read(),
+        }
+        .ok()?
+        .current_context
     }
 
     /// The labels of the release's pods and objects of one `component`, such as `lemonade`.
@@ -348,6 +353,33 @@ mod tests {
             .auth_info;
         assert_eq!(set.impersonate.as_deref(), Some("ana"));
         assert_eq!(set.impersonate_groups, Some(vec!["ops".to_owned()]));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_context_is_the_one_given_else_the_kubeconfig_s_current_one() {
+        let dir = std::env::temp_dir().join(format!("l8s-config-context-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let kubeconfig = dir.join("kubeconfig");
+        fs::write(
+            &kubeconfig,
+            "apiVersion: v1\nkind: Config\nclusters: [{name: c, cluster: {server: \"https://127.0.0.1:1\"}}]\nusers: [{name: u, user: {token: t}}]\ncontexts: [{name: rancher-desktop, context: {cluster: c, user: u}}, {name: x, context: {cluster: c, user: u}}]\ncurrent-context: rancher-desktop\n",
+        )
+        .unwrap();
+        let with = |context: Option<&str>| {
+            Settings::resolve(
+                Flags {
+                    kubeconfig: Some(kubeconfig.clone()),
+                    context: context.map(str::to_owned),
+                    ..Flags::default()
+                },
+                File::default(),
+                dirs(),
+            )
+            .context_name()
+        };
+        assert_eq!(with(None).as_deref(), Some("rancher-desktop"));
+        assert_eq!(with(Some("x")).as_deref(), Some("x"));
         fs::remove_dir_all(&dir).unwrap();
     }
 

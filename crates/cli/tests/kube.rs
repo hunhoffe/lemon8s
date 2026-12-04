@@ -188,3 +188,92 @@ async fn env_and_forward_agree_on_the_service_s_port() {
         String::from_utf8_lossy(&forward.stderr)
     );
 }
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "needs a test cluster in L8S_KUBECONFIG"]
+async fn env_reaches_rancher_desktop_s_load_balancer_at_localhost_and_others_at_their_address() {
+    let path = std::env::var("L8S_KUBECONFIG")
+        .expect("set L8S_KUBECONFIG to the test cluster's kubeconfig");
+    let mut kubeconfig = Kubeconfig::read_from(&path).unwrap();
+    let client = Client::try_from(
+        Config::from_custom_kubeconfig(kubeconfig.clone(), &KubeConfigOptions::default())
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let apply = PatchParams::apply("l8s-cli-test").force();
+    let namespace = format!("l8s-cli-balanced-{}", std::process::id());
+    let namespaces = Api::<Namespace>::all(client.clone());
+    namespaces
+        .patch(
+            &namespace,
+            &apply,
+            &Patch::Apply(
+                json!({"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": namespace}}),
+            ),
+        )
+        .await
+        .unwrap();
+    let services = Api::<Service>::namespaced(client, &namespace);
+    services
+        .patch(
+            "lemonade",
+            &apply,
+            &Patch::Apply(json!({
+                "apiVersion": "v1", "kind": "Service", "metadata": {"name": "lemonade"},
+                "spec": {"type": "LoadBalancer", "ports": [{"name": "https", "port": 13310}]}
+            })),
+        )
+        .await
+        .unwrap();
+    services
+        .patch_status(
+            "lemonade",
+            &PatchParams::default(),
+            &Patch::Merge(json!({"status": {"loadBalancer": {"ingress": [{"ip": "192.0.2.10"}]}}})),
+        )
+        .await
+        .unwrap();
+    let current = kubeconfig.current_context.clone().unwrap();
+    for context in &mut kubeconfig.contexts {
+        if context.name == current {
+            "rancher-desktop".clone_into(&mut context.name);
+        }
+    }
+    kubeconfig.current_context = Some("rancher-desktop".to_owned());
+    let dir = std::env::temp_dir().join(&namespace);
+    fs::create_dir_all(&dir).unwrap();
+    let rancher_desktop = dir.join("rancher-desktop.json");
+    fs::write(&rancher_desktop, serde_json::to_vec(&kubeconfig).unwrap()).unwrap();
+    let env = |kubeconfig: &std::path::Path| {
+        Command::new(env!("CARGO_BIN_EXE_l8s"))
+            .args(["env", "--shell", "sh", "--ca", "ca.pem", "-n", &namespace])
+            .env("L8S_KUBECONFIG", kubeconfig)
+            .env("XDG_CONFIG_HOME", &dir)
+            .env_remove("L8S_CONTEXT")
+            .env_remove("L8S_GATEWAY_URL")
+            .output()
+            .unwrap()
+    };
+    let local = env(&rancher_desktop);
+    let elsewhere = env(std::path::Path::new(&path));
+    namespaces
+        .delete(&namespace, &DeleteParams::default())
+        .await
+        .unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+
+    let stderr = String::from_utf8_lossy(&local.stderr);
+    assert!(
+        String::from_utf8_lossy(&local.stdout)
+            .contains("export OPENAI_BASE_URL='https://localhost:13310/v1'"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("l8s forward"), "{stderr}");
+    // Elsewhere, l8s env checks the load balancer's address against the gateway's certificate.
+    let stderr = String::from_utf8_lossy(&elsewhere.stderr);
+    assert!(
+        stderr.contains("reading Deployment lemonade-gateway"),
+        "{stderr}"
+    );
+}

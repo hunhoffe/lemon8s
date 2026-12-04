@@ -1,6 +1,6 @@
 # Run it on other distributions and Windows
 
-The chart supports Kubernetes 1.35 to 1.37, on any distribution with a default storage class; CI tests [these](../design.md#distributions-networkpolicy-and-windows) on the CPU. A GPU needs its vendor's device plugin, and keeping other pods out needs a network plugin that enforces NetworkPolicy. With Cilium, set `policyCIDRMatchMode` to `nodes`, so the gateway's NetworkPolicy can let it reach the API server.
+The chart supports Kubernetes 1.35 to 1.37, on any distribution with a default storage class; CI tests [these](../../.github/CONTRIBUTING.md#the-end-to-end-tests-on-the-cpu) on the CPU. A GPU needs its vendor's device plugin, and keeping other pods out needs a network plugin that enforces NetworkPolicy. With Cilium, set `policyCIDRMatchMode` to `nodes`, so the gateway's NetworkPolicy can let it reach the API server.
 
 ## A LoadBalancer
 
@@ -17,7 +17,7 @@ The gateway's Service is a LoadBalancer, which stays Pending unless the cluster 
 
 ## Windows
 
-Lemonnetes runs on Windows on the CPU, in Rancher Desktop, as the README's [Try it](../../README.md#try-it) installs it, with kubectl's and Helm's kubeconfig set up. l8s keeps its settings, such as the namespace and release, `lemonade` by default, in `%APPDATA%\l8s\config.json`; flags and `L8S_` variables override them. It keeps a chart only when you name one with `--chart` or `L8S_CHART`; otherwise `l8s install` and `l8s models` use the chart of the CLI's own release, so a newer CLI installs its newer chart.
+Lemonnetes runs on Windows on the CPU, in Rancher Desktop, as the README's [Try it](../../README.md#try-it) installs it, with kubectl's and Helm's kubeconfig set up. l8s keeps its settings, such as the namespace and release, `lemonade` by default, in `%APPDATA%\l8s\config.json`; flags and `L8S_` variables override them. It keeps a chart only when you name one with `--chart` or `L8S_CHART`, and a chart's version only when you give one with `--version` or `L8S_CHART_VERSION`; otherwise `l8s install` and `l8s models` use the chart of the CLI's own release, so a newer CLI installs its newer chart.
 
 ## Install as a namespace admin
 
@@ -47,5 +47,5 @@ GitOps tools such as Argo CD render the chart without reading the cluster, so se
 - `tls.source` to `cert-manager` or `existing`, not the chart's own certificate, which they'd make again at each render.
 - `apiKey.existingSecret`.
 - `node`, the addresses apps use, and `gateway.apiServer`, from `kubectl get endpointslice -n default kubernetes`.
-- With tools, `tools.agentgateway.existingSecret`.
+- With tools, `tools.agentgateway.existingSecret`, and `clusterDNS.serviceIP`, from `kubectl -n kube-system get service -l k8s-app=kube-dns`.
 - With several hosts, the registry's push password, as [Upgrade, or move from one host](several-hosts.md#upgrade-or-move-from-one-host) says.

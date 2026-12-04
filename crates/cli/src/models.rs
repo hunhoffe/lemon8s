@@ -57,12 +57,34 @@ fn catalog(settings: &Settings) -> Result<Vec<String>, String> {
         if dir.exists() {
             fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
-        let dir_text = dir.display().to_string();
-        let mut args = vec!["pull", &chart.reference, "--untar", "--untardir", &dir_text];
-        if let Some(version) = &chart.version {
-            args.extend(["--version", version]);
+        let archive = Path::new(&chart.reference);
+        if archive.is_file() {
+            // helm pull reads only repositories, so a packaged chart comes apart with tar.
+            fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            let file =
+                fs::File::open(archive).map_err(|e| format!("{}: {e}", archive.display()))?;
+            let output = Command::new("tar")
+                .args(["-xzf", "-", "-C"])
+                .arg(&dir)
+                .arg("lemonnetes/catalog.yaml")
+                .stdin(file)
+                .output()
+                .map_err(|e| format!("tar: {e}"))?;
+            if !output.status.success() {
+                return Err(format!(
+                    "reading catalog.yaml from {}: {}",
+                    archive.display(),
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ));
+            }
+        } else {
+            let dir_text = dir.display().to_string();
+            let mut args = vec!["pull", &chart.reference, "--untar", "--untardir", &dir_text];
+            if let Some(version) = &chart.version {
+                args.extend(["--version", version]);
+            }
+            helm_output(settings, &args)?;
         }
-        helm_output(settings, &args)?;
         dir.join("lemonnetes/catalog.yaml")
     };
     let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -622,5 +644,37 @@ mod tests {
             names.iter().any(|n| n == "Qwen3-4B-Instruct-2507"),
             "{names:?}"
         );
+    }
+
+    #[test]
+    fn a_packaged_chart_s_catalog_comes_out_of_its_archive() {
+        let dir = std::env::temp_dir().join(format!("l8s-models-archive-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let archive = dir.join("lemonnetes-0.1.0-alpha.tgz");
+        let packaged = Command::new("tar")
+            .args(["-czf", "-", "-C"])
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/chart"))
+            .arg("lemonnetes")
+            .stdout(fs::File::create(&archive).unwrap())
+            .status()
+            .unwrap();
+        assert!(packaged.success());
+        let settings = Settings::resolve(
+            Flags {
+                chart: Some(archive.display().to_string()),
+                ..Flags::default()
+            },
+            File::default(),
+            Dirs {
+                config: dir.join("config"),
+                cache: dir.join("cache"),
+            },
+        );
+        let names = catalog(&settings).unwrap();
+        assert!(
+            names.iter().any(|n| n == "Qwen3-4B-Instruct-2507"),
+            "{names:?}"
+        );
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
