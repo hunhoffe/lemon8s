@@ -74,7 +74,7 @@ This needs K3s v1.36.2 or later, since hosts mount models as image volumes; CI t
    EOF
    ```
 
-3. On the server, in the clone where you built the `l8s` CLI and `gateway.tar` as in the README's [Try it](../../README.md#try-it) step 1, install K3s with its embedded registry and WireGuard, with the gateway's image for K3s to import as it starts. `l8s install` installs one host, so these steps do what it does with the server's own flags: keep the gateway's address on the server, as K3s's load balancer otherwise publishes it on every host, copy K3s's kubeconfig for kubectl, Helm, and `l8s`, install AMD's GPU device plugin, which runs on every host, and make a join token that expires in 30 minutes:
+3. On the server, in the clone where you built the `l8s` CLI and `gateway.tar` as in the README's [Try it](../../README.md#try-it) step 1, install K3s with its embedded registry and WireGuard, with the gateway's image for K3s to import as it starts. `l8s install` installs one host, so these steps do what it does with the server's own flags: keep the gateway's address on the server, as K3s's load balancer otherwise publishes it on every host, copy K3s's kubeconfig for kubectl, Helm, and `l8s`, install AMD's GPU device plugin, which runs on every host, from its chart checked against the SHA-256 `l8s install` pins, and make a join token that expires in 30 minutes:
 
    ```bash
    sudo install -D -m 600 gateway.tar /var/lib/rancher/k3s/agent/images/l8s-gateway.tar
@@ -83,7 +83,9 @@ This needs K3s v1.36.2 or later, since hosts mount models as image volumes; CI t
    (umask 077 && mkdir -p ~/.config/l8s && sudo cat /etc/rancher/k3s/k3s.yaml > ~/.config/l8s/kubeconfig)
    export KUBECONFIG=~/.config/l8s/kubeconfig
    kubectl label node "$(hostname)" svccontroller.k3s.cattle.io/enablelb=true
-   helm upgrade --install amd-gpu amd-gpu --repo https://rocm.github.io/k8s-device-plugin --version 0.22.0 --namespace kube-system \
+   curl -fsSLO https://github.com/ROCm/k8s-device-plugin/releases/download/amd-gpu-helm-0.22.0/amd-gpu-0.22.0.tgz
+   echo "791ada88f09b5159ad89f2c006b61079d075d020f924cafd5fe3e31712232695  amd-gpu-0.22.0.tgz" | sha256sum -c
+   helm upgrade --install amd-gpu amd-gpu-0.22.0.tgz --namespace kube-system \
      --set dp.image.tag=1.31.0.9@sha256:26212c665aab415019cfca7a7f1a5c495a306c1e1e03c88f67dfcfda8e81b6e5
    sudo k3s token create --ttl 30m
    ```

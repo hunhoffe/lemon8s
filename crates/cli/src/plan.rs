@@ -68,15 +68,7 @@ impl Run {
         let mut checked = None;
         if let Some(path) = &self.stdin {
             if let Some(sha256) = self.stdin_sha256 {
-                let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-                let got = hex::encode(digest(&SHA256, &bytes));
-                if got != sha256 {
-                    return Err(format!(
-                        "{} has SHA-256 {got}, not the pinned {sha256}",
-                        path.display()
-                    ));
-                }
-                checked = Some(bytes);
+                checked = Some(checked_read(path, sha256)?);
                 command.stdin(Stdio::piped());
             } else {
                 let file = fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -138,6 +130,19 @@ impl Run {
             }
         }
     }
+}
+
+/// The bytes of `path`, if their SHA-256 is `sha256`.
+fn checked_read(path: &Path, sha256: &str) -> Result<Vec<u8>, String> {
+    let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let got = hex::encode(digest(&SHA256, &bytes));
+    if got != sha256 {
+        return Err(format!(
+            "{} has SHA-256 {got}, not the pinned {sha256}",
+            path.display()
+        ));
+    }
+    Ok(bytes)
 }
 
 /// Writes `bytes` to `path` in a new file only you may read, which takes its place only once
@@ -269,7 +274,15 @@ fn spoken(duration: Duration) -> String {
 pub enum Step {
     Run(Run),
     Helm(Run),
-    Write { path: PathBuf, file: Box<File> },
+    /// Stops unless the file at `path`, which the next step reads, has SHA-256 `sha256`.
+    Check {
+        path: PathBuf,
+        sha256: &'static str,
+    },
+    Write {
+        path: PathBuf,
+        file: Box<File>,
+    },
     Kube(Kube),
 }
 
@@ -279,6 +292,7 @@ impl Step {
             Step::Run(run) if run.root => "sudo",
             Step::Run(_) => "you",
             Step::Helm(_) => "helm",
+            Step::Check { .. } => "check",
             Step::Write { .. } => "write",
             Step::Kube(_) => "kube",
         }
@@ -292,6 +306,7 @@ impl fmt::Display for Step {
                 Some((limit, _)) => write!(f, "{run}, stopped after {}", spoken(limit)),
                 None => write!(f, "{run}"),
             },
+            Step::Check { path, sha256 } => write!(f, "sha256 {} == {sha256}", path.display()),
             Step::Write { path, file } => write!(
                 f,
                 "{}: {}",
@@ -345,6 +360,7 @@ impl Plan {
             eprintln!("l8s: [{}] {step}", step.tag());
             match step {
                 Step::Run(run) | Step::Helm(run) => run.run()?,
+                Step::Check { path, sha256 } => drop(checked_read(path, sha256)?),
                 Step::Write { path, file } => file.write(path)?,
                 Step::Kube(kube) => {
                     if client.is_none() {
@@ -538,6 +554,48 @@ mod tests {
             fs::metadata(&out).unwrap().permissions().mode() & 0o777,
             0o600
         );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_check_stops_the_plan_before_a_step_reads_a_file_with_another_sha256() {
+        let dir = scratch("check");
+        let chart = dir.join("amd-gpu.tgz");
+        fs::write(&chart, "echo k3s\n").unwrap();
+        let read = dir.join("read");
+        let settings = Settings::resolve(
+            crate::config::Flags::default(),
+            File::default(),
+            crate::config::Dirs {
+                config: dir.clone(),
+                cache: dir.clone(),
+            },
+        );
+        let plan = |sha256| {
+            Plan(vec![
+                Step::Check {
+                    path: chart.clone(),
+                    sha256,
+                },
+                Step::Run(Run::new([
+                    "cp".to_owned(),
+                    chart.display().to_string(),
+                    read.display().to_string(),
+                ])),
+            ])
+        };
+        let refused = plan("0000000000000000000000000000000000000000000000000000000000000000")
+            .run(&settings)
+            .await
+            .unwrap_err();
+        assert!(refused.contains("not the pinned"), "{refused}");
+        assert!(!read.exists());
+        plan("a573c7e7cc74098d02593499cb6aa84f226f9382000f3a4fa5aa56b01f2bba97")
+            .run(&settings)
+            .await
+            .unwrap();
+        assert_eq!(fs::read_to_string(&read).unwrap(), "echo k3s\n");
         fs::remove_dir_all(&dir).unwrap();
     }
 
