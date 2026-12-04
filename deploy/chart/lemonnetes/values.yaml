@@ -233,9 +233,10 @@ sessions:
 # Make the cluster-scoped objects; false when a cluster admin applies them for a namespace admin.
 clusterResources: true
 
-# Devices for Lemonade's pod and the download Job, by resource name; 0 leaves one out, and null runs on the CPU.
-devices:
-  amd.com/gpu: 1
+# Devices for Lemonade's pod and the download Job, by resource name. Unset, one amd.com/gpu; a map
+# replaces it, such as {amd.com/gpu-pro-w7900: 1} under the device plugin's product naming; 0 leaves
+# one out, and null runs on the CPU. Left out here, since a default would merge with your map.
+# devices: {amd.com/gpu: 1}
 
 # The host groups that may open those devices, such as the render group's ID; [] if none.
 deviceGroups: null

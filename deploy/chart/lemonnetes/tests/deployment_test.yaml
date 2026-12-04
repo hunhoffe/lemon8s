@@ -2,6 +2,7 @@ suite: the Lemonade pod
 templates:
   - deployment.yaml
   - configmap.yaml
+  - download.yaml
 release:
   name: lemonade
   namespace: lemonade
@@ -60,12 +61,39 @@ tests:
     template: deployment.yaml
     set:
       devices:
+        amd.com/gpu: 1
         example.com/npu: null
     asserts:
       - equal:
           path: spec.template.spec.containers[0].resources.limits
           value:
             amd.com/gpu: 1
+
+  - it: requests only the devices set, in place of the default GPU, as under the device plugin's product naming
+    template: deployment.yaml
+    set:
+      devices:
+        amd.com/gpu-pro-w7900: 1
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources.limits
+          value:
+            amd.com/gpu-pro-w7900: 1
+
+  - it: requests the download Job's devices in place of the default GPU too
+    template: download.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    set:
+      models: [Qwen3-0.6B]
+      devices:
+        amd.com/gpu-pro-w7900: 1
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources.limits
+          value:
+            amd.com/gpu-pro-w7900: 1
 
   - it: refuses a negative device count
     template: deployment.yaml

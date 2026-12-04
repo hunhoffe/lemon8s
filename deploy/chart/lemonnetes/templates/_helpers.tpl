@@ -84,10 +84,11 @@ seccompProfile:
   type: RuntimeDefault
 {{- end }}
 
-{{- /* The devices with a count, as JSON, which Lemonade's pod and the download Job's both request. */}}
+{{- /* The devices with a count, as JSON, which Lemonade's pod and the download Job's both request;
+one amd.com/gpu unless devices is set, so a map of your own replaces it rather than joining it. */}}
 {{- define "l8s.devices" -}}
 {{- $devices := dict }}
-{{- range $name, $count := .Values.devices }}
+{{- range $name, $count := ternary .Values.devices (dict "amd.com/gpu" 1) (hasKey .Values "devices") }}
 {{- if $count }}
 {{- $_ := set $devices $name $count }}
 {{- end }}
