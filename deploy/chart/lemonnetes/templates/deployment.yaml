@@ -126,6 +126,8 @@ spec:
                 }
               done
               {{- include "l8s.checkPins" . | nindent 14 }}
+          {{- /* A failed check's last lines become the container's terminated message, which kubectl describe shows. */}}
+          terminationMessagePolicy: FallbackToLogsOnError
           env:
             - name: HOME
               value: /var/lib/lemonade
@@ -159,6 +161,7 @@ spec:
               curl -q -sf --retry 60 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:13305/live ||
                 { echo "l8s: Lemonade didn't start"; exit 1; }
               {{- include "l8s.checkPins" . | nindent 14 }}
+          terminationMessagePolicy: FallbackToLogsOnError
           env:
             - name: HOME
               value: /var/lib/lemonade
