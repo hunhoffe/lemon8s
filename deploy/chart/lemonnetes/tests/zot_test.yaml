@@ -1,6 +1,8 @@
 suite: zot's configuration
 templates:
   - charts/zot/templates/configmap.yaml
+  - charts/zot/templates/statefulset.yaml
+  - charts/zot/templates/serviceaccount.yaml
 release:
   name: lemonade
   namespace: lemonade
@@ -11,6 +13,7 @@ values:
   - hosts-values.yaml
 tests:
   - it: gives a push or a pull of a layer tens of GB an hour, where zot ends one after a minute by default
+    template: charts/zot/templates/configmap.yaml
     asserts:
       - matchRegex:
           path: data["config.json"]
@@ -18,3 +21,13 @@ tests:
       - matchRegex:
           path: data["config.json"]
           pattern: '"anonymousPolicy": \["read"\]'
+
+  - it: runs zot as the chart's ServiceAccount, which has no token, and makes none of its own
+    asserts:
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: l8s-registry
+        template: charts/zot/templates/statefulset.yaml
+      - hasDocuments:
+          count: 0
+        template: charts/zot/templates/serviceaccount.yaml

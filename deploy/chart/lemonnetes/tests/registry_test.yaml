@@ -310,7 +310,10 @@ tests:
       registry.existingSecret: my-push
     asserts:
       - hasDocuments:
-          count: 1
+          count: 2
+        template: registry.yaml
+      - notExists:
+          path: data
         template: registry.yaml
       - contains:
           path: spec.template.spec.volumes
@@ -324,3 +327,24 @@ tests:
         documentSelector:
           path: kind
           value: Job
+
+  - it: gives zot a ServiceAccount of its own with no token
+    template: registry.yaml
+    documentSelector: {path: kind, value: ServiceAccount}
+    asserts:
+      - equal:
+          path: metadata.name
+          value: l8s-registry
+      - equal:
+          path: automountServiceAccountToken
+          value: false
+
+  - it: makes nothing of the registry on one host
+    template: registry.yaml
+    set:
+      hosts: null
+      deviceGroups: [992]
+      zot.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0

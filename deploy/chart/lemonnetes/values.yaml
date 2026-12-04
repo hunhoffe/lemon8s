@@ -91,6 +91,10 @@ registry:
 zot:
   enabled: false
   fullnameOverride: l8s-registry
+  # The chart makes this ServiceAccount, without a token.
+  serviceAccount:
+    create: false
+    name: l8s-registry
   image:
     repository: ghcr.io/project-zot/zot-minimal
     tag: v2.1.23@sha256:59cb5740832970818903c5ce104425762664c7880835ee566506aad397cd3458
