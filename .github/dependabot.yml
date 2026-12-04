@@ -51,10 +51,18 @@ updates:
 
   - package-ecosystem: docker
     directories:
+      - /crates
       - /deploy/coder
       - /deploy/coder/claude-code
       - /deploy/docs-fetch
       - /tests/e2e/workspace
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+
+  - package-ecosystem: rust-toolchain
+    directory: /crates
     schedule:
       interval: weekly
     cooldown:

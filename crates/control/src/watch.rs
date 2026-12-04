@@ -161,10 +161,9 @@ where
     }
 }
 
-/// Wakes control at each deadline no watch reports, once its caches have synced, and sweeps at
-/// each deadline and every `SWEEP_INTERVAL`, which also catches a session that arrived already
-/// ended or a delete that failed. One sweep runs at a time, in a task of its own, so cuts go on
-/// while the API server is unreachable.
+/// Sweeps at each deadline no watch reports, once control's caches have synced, and every
+/// `SWEEP_INTERVAL`, which also catches a session that arrived already ended or a delete that
+/// failed. One sweep runs at a time, in a task of its own.
 async fn deadlines(control: Control) {
     let mut since = (Timestamp::now(), Instant::now());
     control.synced().await;
@@ -177,7 +176,6 @@ async fn deadlines(control: Control) {
         // One `now` for both what has passed and what's next, so no deadline falls between.
         let now = (Timestamp::now(), Instant::now());
         if control.passed(since, now) {
-            control.deadline_reached();
             sweep = true;
         }
         since = now;
@@ -530,10 +528,9 @@ mod tests {
     use kube::runtime::watcher;
     use kube::{Api, Client, Config};
     use tokio::net::TcpListener;
-    use tokio::time::Instant;
 
     use super::{api_failure, deadlines, watch_failure};
-    use crate::control::{Control, STALE_AFTER, Stores};
+    use crate::control::{Control, Stores};
     use crate::crd::{Model, ModelDeployment, Session, SessionSpec, Tool, User};
 
     /// Control deleting sessions through `client`, with every kind but `EndpointSlice` listed.
@@ -560,33 +557,6 @@ mod tests {
         control.observe::<Node>(&Ok(watcher::Event::InitDone));
         control.observe::<Tool>(&Ok(watcher::Event::InitDone));
         (control, writer)
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn each_deadline_cuts_at_the_first_wake_up_after_it_even_before_sync() {
-        let unreachable = Client::try_from(Config::new("http://127.0.0.1:1".parse().unwrap()));
-        let (control, _sessions) = control_through(unreachable.unwrap());
-        let mut changes = control.changes();
-        tokio::spawn(deadlines(control.clone()));
-        // Into its wait for the caches.
-        tokio::task::yield_now().await;
-
-        // A watch reaches STALE_AFTER while control waits for its caches.
-        control.observe::<Model>(&Err(watcher::Error::NoResourceVersion));
-        tokio::time::advance(STALE_AFTER + Duration::from_secs(1)).await;
-        control.observe::<EndpointSlice>(&Ok(watcher::Event::InitDone));
-        changes.mark_unchanged();
-        tokio::time::timeout(Duration::from_millis(1), changes.changed())
-            .await
-            .expect("a deadline passed before sync didn't cut")
-            .unwrap();
-
-        // Another falls between two sweep ticks, and cuts then, not at the next tick.
-        control.observe::<Node>(&Err(watcher::Error::NoResourceVersion));
-        let failed = Instant::now();
-        changes.mark_unchanged();
-        changes.changed().await.unwrap();
-        assert_eq!(failed.elapsed(), STALE_AFTER);
     }
 
     /// An API server that counts each connection, then holds it open without answering, or,
@@ -675,7 +645,7 @@ mod tests {
             kube::Error::Api(Box::new(Status {
                 code: 403,
                 reason: "Forbidden".to_owned(),
-                message: r#"users.l8s.io "alice" is forbidden: User "system:serviceaccount:lemonade:l8s-control" cannot list resource"#.to_owned(),
+                message: r#"users.l8s.io "ana" is forbidden: User "system:serviceaccount:lemonade:l8s-control" cannot list resource"#.to_owned(),
                 ..Status::default()
             }))
         };

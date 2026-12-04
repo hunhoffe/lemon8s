@@ -23,7 +23,7 @@ Run these on the server, from a clone of the repository at the release's tag, as
    engineParallel: 1
    ```
 
-   Both engines serve keys with no tags, so the gateway sends each conversation to one with room, and keeps it there while it has room. Each has one slot of 32,768 tokens, which Claude Code needs, as the agents playbook's [Run the demo](agents-with-coder.md#run-the-demo) says. `./l8s status` shows each host's Lemonade and engine ready once the model is on both.
+   Both engines serve keys with no tags, so the gateway sends each conversation to one with room, and keeps it there while it has room. Each has one slot of 32,768 tokens, which Claude Code needs, as the agents playbook's [Run the demo](agents-with-coder.md#run-the-demo) says. `./l8s status` shows each host's Lemonade and engine ready once the model is on both. Then set who issues keys, as `l8s install` would: `export L8S_AS=$USER L8S_AS_GROUPS=l8s:operators`.
 2. Give Claude Code its workspace. Put the same `models`, `engines`, and `engineParallel` in [demo.yaml](../../deploy/coder/demo.yaml), in place of its own, since the demo's script replaces the release's engines with demo.yaml's. Then run the script against the install, with the host of the first engine. It installs Coder, makes ana its first user, gives ana a Lemonnetes User and a key, and creates ana's workspace, `demo`, with Claude Code's answers capped at 4,096 tokens:
 
    ```bash
@@ -111,17 +111,6 @@ Without a GPU, take [On one host](#on-one-host), with two changes: install with 
 ## On Windows
 
 On Windows, Lemonnetes runs on the CPU in Rancher Desktop, as the README's [Try it](../../README.md#try-it) says, so take [On the CPU](#on-the-cpu). The install and step 5 work there with their PowerShell commands, and `demo.sh` and steps 3, 4, 6, and 7 in Git Bash, with `--distribution rancher-desktop` for `demo.sh`. Every pull request runs the README's Windows steps, `demo.sh`, and the code runner's tests in Rancher Desktop, but not this playbook's steps as written. The dashboard's GPU graphs stay empty, and the coding task needs the GPU's model. A Windows host can't join several hosts with a GPU, since WSL2 gives pods none.
-
-## Reproducing the recording
-
-- **Lemonnetes:** TODO, the chart's version the recording installed.
-- **Lemonade:** TODO, the version that chart's image pins.
-- **Hosts:** TODO, how many, and each one's GPU family and Lemonade backend.
-- **Model:** Qwen3.6-35B-A3B, unsloth's UD-Q4_K_XL GGUF with its F16 `mmproj` file, pinned by the chart's [catalog](../../deploy/chart/lemonnetes/catalog.yaml).
-- **Engines:** two, `qwen-1` and `qwen-2`, one on each of two hosts, for keys with no tags, each with a `ctxSize` of 32,768 and `engineParallel` 1, as step 1 sets them.
-- **Claude Code:** the release the workspace's [Dockerfile](../../deploy/coder/claude-code/Dockerfile) pins, with each answer capped at 4,096 tokens, the template's `max_output_tokens`, and its context, `context_tokens`, at the engine's `ctxSize`.
-- **Docs fetcher:** its hosts `kubernetes.io`, `helm.sh`, and `docs.github.com`.
-- **Recorded:** TODO, the date.
 
 ## Troubleshooting
 

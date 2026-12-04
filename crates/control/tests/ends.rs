@@ -1,5 +1,5 @@
-//! A request ends once, by a cut, a completion, or a failure, and only that end is audited. The
-//! only test in this binary that logs, as in `audit.rs`.
+//! A request ends once, by a completion, refused or not, or a failure, and only that end is
+//! audited. The only test in this binary that logs, as in `audit.rs`.
 
 mod common;
 
@@ -13,25 +13,28 @@ use policy::Denial;
 async fn a_request_ends_once_and_only_its_end_is_audited() {
     let mut world = World::new();
     let (captured, _guard) = Captured::install();
-    let cut = world
+    let refused = world
         .control
         .open_request(&key_hash("key-a"), None)
         .unwrap()
         .request;
     world
         .control
-        .dispatch(&key_hash("key-a"), cut, &name(DEPLOYMENT))
+        .dispatch(&key_hash("key-a"), refused, &name(DEPLOYMENT))
         .unwrap();
     remove(
         &mut world.deployments,
         deployment(DEPLOYMENT, NODE, &["finance"]),
     );
-    assert_eq!(world.control.recheck().len(), 1);
-    let after_cut = captured.audit().len();
+    assert_eq!(
+        denial(world.control.complete_request(&key_hash("key-a"), refused)),
+        Denial::UnknownDeployment
+    );
+    let after_end = captured.audit().len();
 
     for ended in [
-        world.control.complete_request(&key_hash("key-a"), cut),
-        world.control.fail_request(&key_hash("key-a"), cut),
+        world.control.complete_request(&key_hash("key-a"), refused),
+        world.control.fail_request(&key_hash("key-a"), refused),
     ] {
         assert_eq!(denial(ended), Denial::UnknownRequest);
     }
@@ -49,7 +52,7 @@ async fn a_request_ends_once_and_only_its_end_is_audited() {
         Denial::RequestNotStarted
     );
 
-    let actions: Vec<String> = captured.audit()[after_cut..]
+    let actions: Vec<String> = captured.audit()[after_end..]
         .iter()
         .map(|line| line["l8s.action"].as_str().unwrap().to_owned())
         .collect();
@@ -60,25 +63,25 @@ async fn a_request_ends_once_and_only_its_end_is_audited() {
     );
 
     // Its session gone, a request still ends, audited by the UIDs it was opened under.
-    let bob = user("bob", &["finance"]);
-    let bobs = world
+    let lee = user("lee", &["finance"]);
+    let lees = world
         .control
         .open_request(&key_hash("key-b"), None)
         .unwrap()
         .request;
-    remove(&mut world.sessions, session("key-b", &bob, &["finance"]));
+    remove(&mut world.sessions, session("key-b", &lee, &["finance"]));
     world
         .control
-        .fail_request(&key_hash("key-b"), bobs)
+        .fail_request(&key_hash("key-b"), lees)
         .unwrap();
     let audit = captured.audit();
     let failed = audit.last().unwrap();
     for (field, value) in [
         ("l8s.action", "request_failed"),
-        ("user.id", bob.uid().unwrap().as_str()),
+        ("user.id", lee.uid().unwrap().as_str()),
         ("gen_ai.conversation.id", "session-key-b"),
     ] {
         assert_eq!(failed[field], value, "{field} in {failed}");
     }
-    assert_eq!(failed["l8s.request"], bobs);
+    assert_eq!(failed["l8s.request"], lees);
 }

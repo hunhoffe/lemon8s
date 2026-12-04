@@ -2,7 +2,7 @@
 
 Every app needs four things, which the steps of the playbook's [Give each person a key](lemonade-on-kubernetes.md#give-each-person-a-key) produce, and which `l8s env` prints:
 
-- **The URL,** `OPENAI_BASE_URL`, at an address the gateway's certificate names, as step 3 says. The certificate always names `localhost`, where `l8s forward` serves the gateway on your own computer.
+- **The URL,** `OPENAI_BASE_URL`, at an address the gateway's certificate names, as step 3 says. The chart's certificate, or cert-manager's, always names `localhost`, where `l8s forward` serves the gateway on your own computer.
 - **A key,** `OPENAI_API_KEY`, from `l8s key create`, as step 5 issues it. The app acts as that key's person, at its tags, for everyone who uses the app.
 - **A model name** from the install's [`models`](lemonade-on-kubernetes.md#declare-models).
 - **The certificate,** at the path in `L8S_CA`, which the app trusts for this URL only, never system-wide.

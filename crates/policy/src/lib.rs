@@ -20,7 +20,7 @@ mod label;
 use std::time::Duration;
 
 pub use denial::Denial;
-pub use label::{Compartment, Label};
+pub use label::{Label, Tag};
 
 /// Someone cleared for `clearance` may use a session at `label` only if it's within that.
 pub fn within_clearance(label: &Label, clearance: &Label) -> Result<(), Denial> {

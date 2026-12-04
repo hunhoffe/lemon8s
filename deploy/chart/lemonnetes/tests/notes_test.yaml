@@ -76,10 +76,12 @@ tests:
       - notMatchRegexRaw:
           pattern: "lemonade load"
 
-  - it: says the certificate is the gateway's own without cert-manager
+  - it: says the certificate is the gateway's own without cert-manager, and that only an upgrade replaces it
     asserts:
       - matchRegexRaw:
-          pattern: "The certificate is the gateway's own, self-signed"
+          pattern: "The certificate is the gateway's own, self-signed, for 825 days"
+      - matchRegexRaw:
+          pattern: "upgrade before day 825"
       - notMatchRegexRaw:
           pattern: "is a CA that may vouch"
 
@@ -152,3 +154,15 @@ tests:
           pattern: "--label for the tags of their data:\n"
       - notMatchRegexRaw:
           pattern: "default engines"
+
+  - it: sets the playbook's link apart with a blank line, with the gateway
+    asserts:
+      - matchRegexRaw:
+          pattern: "\\.\n\nTo change a setting"
+
+  - it: sets the playbook's link apart with a blank line, without the gateway
+    set:
+      gateway.enabled: false
+    asserts:
+      - matchRegexRaw:
+          pattern: "\\.\n\nTo change a setting"

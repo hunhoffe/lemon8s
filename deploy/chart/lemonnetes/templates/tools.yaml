@@ -270,5 +270,4 @@ spec:
     sideEffects: false
   approvedFor: {{ .Values.tools.codeRunner.approvedFor | default list | uniq | sortAlpha | toJson }}
   isolation: perCall
-  approval: never
 {{- end }}

@@ -259,7 +259,7 @@ impl JsonSchema for Files {
     printcolumn = r#"{"name":"Age","type":"date","jsonPath":".metadata.creationTimestamp"}"#
 )]
 #[x_kube(validation = Rule::new("self.server == oldSelf.server && self.capabilities == oldSelf.capabilities && self.approvedFor == oldSelf.approvedFor && self.isolation == oldSelf.isolation")
-    .message("only approval changes: create a new Tool"))]
+    .message("only descriptions change: create a new Tool"))]
 #[serde(rename_all = "camelCase")]
 pub struct ToolSpec {
     /// The tool's MCP server, speaking MCP's streamable HTTP.
@@ -273,9 +273,6 @@ pub struct ToolSpec {
     /// `perCall`: each call runs somewhere new, deleted after it. `perLabel`: one server instance
     /// per label in use.
     pub isolation: Isolation,
-    /// When a person approves a call first: `never`, `always`, or when an agent's key makes it.
-    #[serde(default)]
-    pub approval: Approval,
     /// Descriptions that replace the server's own, by the server's name for each tool, such as
     /// `fetch`, so a model reads what this install lets the tool do.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -338,15 +335,6 @@ pub struct Capabilities {
 pub enum Isolation {
     PerCall,
     PerLabel,
-}
-
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum Approval {
-    #[default]
-    Never,
-    Always,
-    Agent,
 }
 
 /// Conditions in the Kubernetes convention. On a `ModelDeployment`, control's `Accepted` (its

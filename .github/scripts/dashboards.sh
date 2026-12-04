@@ -8,8 +8,8 @@ set -euo pipefail
 version=$(tr -d '\r' < deploy/chart/lemonnetes/Chart.yaml | sed -n 's/^version: //p')
 released="oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version $version"
 tr -d '\r' < docs/playbooks/dashboards.md | sed -n '/^## Install Prometheus and Perses$/,/^## Open it$/p' |
-  grep '^helm ' > "$RUNNER_TEMP/dashboards.sh"
-[ "$(grep -c . "$RUNNER_TEMP/dashboards.sh")" = 3 ]
+  awk '/^```$/{code = 0} code{print} /^```bash$/{code = 1}' > "$RUNNER_TEMP/dashboards.sh"
+[ "$(grep -c . "$RUNNER_TEMP/dashboards.sh")" = 7 ]
 # This pull request's chart, in place of the release's, for the playbook's upgrade.
 grep -qF "$released " "$RUNNER_TEMP/dashboards.sh"
 sed -i "s#$released #deploy/chart/lemonnetes #" "$RUNNER_TEMP/dashboards.sh"

@@ -3,7 +3,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -26,9 +25,9 @@ use crate::crd::{Model, ModelDeployment, Session, SessionSpec, User, UserSpec};
 use crate::wire::{KeyHash, Name};
 
 const SCHEDULES: usize = 10_000;
-const ALICE: KeyHash = KeyHash([1; 32]);
-const BOB: KeyHash = KeyHash([2; 32]);
-const CAROL: KeyHash = KeyHash([3; 32]);
+const ANA: KeyHash = KeyHash([1; 32]);
+const LEE: KeyHash = KeyHash([2; 32]);
+const TELLER_1: KeyHash = KeyHash([3; 32]);
 
 /// The JSON lines written through it.
 #[derive(Clone, Default)]
@@ -45,17 +44,17 @@ impl io::Write for Lines {
     }
 }
 
-/// Control with every cache listed: alice, bob, and carol, each holding a public session, and
+/// Control with every cache listed: ana, lee, and teller-1, each holding a public session, and
 /// one ready public engine.
 struct World {
     control: Control,
     users: Writer<User>,
     sessions: Writer<Session>,
-    alice: User,
-    carol: User,
-    alices: Session,
-    bobs: Session,
-    carols: Session,
+    ana: User,
+    teller_1: User,
+    anas: Session,
+    lees: Session,
+    teller_1s: Session,
 }
 
 /// A public session under `key`, owned by `owner`, created now and expiring in 30 minutes.
@@ -109,10 +108,10 @@ fn world(client: Client) -> World {
             clearance: Vec::new(),
         },
     };
-    let (alice, bob, carol) = (user("alice"), user("bob"), user("carol"));
-    let alices = session(ALICE, "uid-alices", &alice);
-    let bobs = session(BOB, "uid-bobs", &bob);
-    let carols = session(CAROL, "uid-carols", &carol);
+    let (ana, lee, teller_1) = (user("ana"), user("lee"), user("teller-1"));
+    let anas = session(ANA, "uid-anas", &ana);
+    let lees = session(LEE, "uid-lees", &lee);
+    let teller_1s = session(TELLER_1, "uid-teller-1s", &teller_1);
     let model: Model = serde_json::from_value(serde_json::json!({
         "metadata": meta("model"),
         "spec": {"name": "Model", "recipe": "llamacpp", "approvedFor": [], "checkpoints":
@@ -139,10 +138,10 @@ fn world(client: Client) -> World {
         "ports": [{"name": "http", "port": 13305}],
     }))
     .unwrap();
-    for user in [&alice, &bob, &carol] {
+    for user in [&ana, &lee, &teller_1] {
         users_writer.apply_watcher_event(&watcher::Event::Apply(user.clone()));
     }
-    for session in [&alices, &bobs, &carols] {
+    for session in [&anas, &lees, &teller_1s] {
         sessions_writer.apply_watcher_event(&watcher::Event::Apply(session.clone()));
     }
     models_writer.apply_watcher_event(&watcher::Event::Apply(model));
@@ -160,11 +159,11 @@ fn world(client: Client) -> World {
         control,
         users: users_writer,
         sessions: sessions_writer,
-        alice,
-        carol,
-        alices,
-        bobs,
-        carols,
+        ana,
+        teller_1,
+        anas,
+        lees,
+        teller_1s,
     }
 }
 
@@ -203,49 +202,27 @@ fn client(control: &Control, key: &KeyHash, end: End) {
 
 type Revoke = Box<dyn FnOnce() + Send>;
 
-/// Runs four clients, with keys and ends the schedule picks, beside `revokers` and a gateway
-/// that rechecks on every change until they finish. Then checks the requests still open, and
-/// the audit lines in `lines`.
+/// Runs four clients, with keys and ends the schedule picks, beside `revokers` until they
+/// finish. Then checks the audit lines in `lines`.
 fn run(control: &Control, revokers: Vec<Revoke>, lines: &Lines) {
     let mut rng = shuttle::rand::thread_rng();
     let ends = [End::Complete, End::Fail, End::Stream, End::Hold];
-    let mut changes = control.changes();
     let mut threads = Vec::new();
-    for key in [ALICE, BOB, CAROL, [ALICE, BOB, CAROL][rng.gen_range(0..3)]] {
+    for key in [
+        ANA,
+        LEE,
+        TELLER_1,
+        [ANA, LEE, TELLER_1][rng.gen_range(0..3)],
+    ] {
         let (control, end) = (control.clone(), ends[rng.gen_range(0..ends.len())]);
         threads.push(thread::spawn(move || client(&control, &key, end)));
     }
     threads.extend(revokers.into_iter().map(thread::spawn));
-    let done = Arc::new(AtomicBool::new(false));
-    let gateway = thread::spawn({
-        let (control, done) = (control.clone(), done.clone());
-        move || {
-            while !done.load(Ordering::SeqCst) {
-                if changes.has_changed().unwrap() {
-                    // Seen before the recheck, so a change during it starts another.
-                    changes.mark_unchanged();
-                    drop(control.recheck());
-                }
-                thread::yield_now();
-            }
-            if changes.has_changed().unwrap() {
-                drop(control.recheck());
-            }
-        }
-    });
     for thread in threads {
         thread.join().unwrap();
     }
-    done.store(true, Ordering::SeqCst);
-    gateway.join().unwrap();
 
     let requests = control.inner.requests.lock();
-    for request in requests.open.values() {
-        assert!(
-            control.current().is_ok() && control.still_allowed(request).is_ok(),
-            "a request outlived its revocation"
-        );
-    }
     let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
     let mut revoked = BTreeSet::new();
     let mut opened_under = BTreeMap::new();
@@ -277,7 +254,7 @@ fn run(control: &Control, revokers: Vec<Revoke>, lines: &Lines) {
                     "granted after revocation\n{text}"
                 );
             }
-            "request_completed" | "request_failed" | "request_cut" => {
+            "request_completed" | "request_failed" => {
                 ends.entry(id).or_default().push(action.to_owned());
             }
             _ => {}
@@ -293,7 +270,7 @@ fn run(control: &Control, revokers: Vec<Revoke>, lines: &Lines) {
     }
 }
 
-/// Alice's `User` is deleted; bob's session expires; carol's session is deleted, as a sweep
+/// Ana's `User` is deleted; lee's session expires; teller-1's session is deleted, as a sweep
 /// deletes it, and created again under the same key. Each runs in a thread of its own and logs
 /// the session it revokes as soon as the cache has the change.
 fn revocations(world: World) -> Vec<Revoke> {
@@ -301,45 +278,43 @@ fn revocations(world: World) -> Vec<Revoke> {
         control,
         mut users,
         sessions,
-        alice,
-        carol,
-        alices,
-        mut bobs,
-        carols,
+        ana,
+        teller_1,
+        anas,
+        mut lees,
+        teller_1s,
     } = world;
     let sessions = Arc::new(Mutex::new(sessions));
-    let deleting_alice: Revoke = Box::new({
+    let deleting_ana: Revoke = Box::new({
         let control = control.clone();
         move || {
-            users.apply_watcher_event(&watcher::Event::Delete(alice.clone()));
-            tracing::event!(target: "schedules", tracing::Level::INFO, revoked = alices.uid());
+            users.apply_watcher_event(&watcher::Event::Delete(ana.clone()));
+            tracing::event!(target: "schedules", tracing::Level::INFO, revoked = anas.uid());
             thread::yield_now();
-            control.observe(&Ok(watcher::Event::Delete(alice)));
+            control.observe(&Ok(watcher::Event::Delete(ana)));
         }
     });
-    let expiring_bob: Revoke = Box::new({
-        let (control, sessions) = (control.clone(), sessions.clone());
+    let expiring_lee: Revoke = Box::new({
+        let sessions = sessions.clone();
         move || {
             // A session never changes, so this write stands in for the clock passing its expiry.
-            bobs.spec.expires_at = Time(Timestamp::now() - SignedDuration::from_secs(1));
-            let expired = watcher::Event::Apply(bobs.clone());
+            lees.spec.expires_at = Time(Timestamp::now() - SignedDuration::from_secs(1));
+            let expired = watcher::Event::Apply(lees.clone());
             sessions.lock().unwrap().apply_watcher_event(&expired);
-            tracing::event!(target: "schedules", tracing::Level::INFO, revoked = bobs.uid());
-            thread::yield_now();
-            control.deadline_reached();
+            tracing::event!(target: "schedules", tracing::Level::INFO, revoked = lees.uid());
         }
     });
-    let replacing_carol: Revoke = Box::new(move || {
-        let deleted = watcher::Event::Delete(carols.clone());
+    let replacing_teller_1: Revoke = Box::new(move || {
+        let deleted = watcher::Event::Delete(teller_1s.clone());
         sessions.lock().unwrap().apply_watcher_event(&deleted);
-        tracing::event!(target: "schedules", tracing::Level::INFO, revoked = carols.uid());
+        tracing::event!(target: "schedules", tracing::Level::INFO, revoked = teller_1s.uid());
         thread::yield_now();
         control.observe(&Ok(deleted));
-        let again = watcher::Event::Apply(session(CAROL, "uid-carols-again", &carol));
+        let again = watcher::Event::Apply(session(TELLER_1, "uid-teller-1s-again", &teller_1));
         sessions.lock().unwrap().apply_watcher_event(&again);
         control.observe(&Ok(again));
     });
-    vec![deleting_alice, expiring_bob, replacing_carol]
+    vec![deleting_ana, expiring_lee, replacing_teller_1]
 }
 
 /// The `User` watch fails and stays failing past `STALE_AFTER`, by the paused clock.
@@ -351,10 +326,8 @@ fn stale_watch(world: World, runtime: &Runtime) -> Vec<Revoke> {
             .observe::<User>(&Err(watcher::Error::NoResourceVersion));
         thread::yield_now();
         // Crossing `STALE_AFTER` is a moment, not a cache write, so a decision that read the
-        // clock just before may still grant, and nothing is logged as revoked: the wake-up cuts.
+        // clock just before may still grant, and nothing is logged as revoked.
         handle.block_on(tokio::time::advance(STALE_AFTER));
-        thread::yield_now();
-        world.control.deadline_reached();
     })]
 }
 
@@ -403,7 +376,7 @@ fn check(schedule: impl Fn(&Fixture) + Send + Sync + 'static) {
 }
 
 #[test]
-fn requests_end_once_and_none_outlives_a_revocation_an_expiry_or_a_replaced_session() {
+fn requests_end_once_and_none_is_granted_after_a_revocation_an_expiry_or_a_replaced_session() {
     check(|fixture| {
         let world = world(fixture.client.clone());
         let control = world.control.clone();
@@ -412,7 +385,7 @@ fn requests_end_once_and_none_outlives_a_revocation_an_expiry_or_a_replaced_sess
 }
 
 #[test]
-fn requests_end_once_and_none_outlives_a_stale_watch() {
+fn requests_end_once_while_a_watch_goes_stale() {
     check(|fixture| {
         let world = world(fixture.client.clone());
         let control = world.control.clone();

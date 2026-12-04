@@ -34,36 +34,43 @@ async fn each_decision_is_audited_before_its_reply_by_uid_alone() {
         .control
         .open_request(&key_hash("key-b"), Some(&name("unknown-model")));
     let after_refusal = captured.audit();
-    let bobs = world
+    let lees = world
         .control
         .open_request(&key_hash("key-b"), None)
         .unwrap()
         .request;
-    let bob = user("bob", &["finance"]);
-    remove(&mut world.sessions, session("key-b", &bob, &["finance"]));
-    assert_eq!(world.control.recheck().len(), 1);
-    let after_cut = captured.audit();
+    world
+        .control
+        .dispatch(&key_hash("key-b"), lees, &name(DEPLOYMENT))
+        .unwrap();
+    let lee = user("lee", &["finance"]);
+    remove(&mut world.sessions, session("key-b", &lee, &["finance"]));
+    assert_eq!(
+        denial(world.control.complete_request(&key_hash("key-b"), lees)),
+        Denial::SessionClosed
+    );
+    let after_end = captured.audit();
 
     let counts = [
         &after_open,
         &after_dispatch,
         &after_complete,
         &after_refusal,
-        &after_cut,
+        &after_end,
     ]
     .map(Vec::len);
     assert_eq!(
         counts,
-        [1, 2, 3, 4, 6],
+        [1, 2, 3, 4, 7],
         "each line is written before its reply"
     );
     let granted = &after_complete[1];
-    let alice = user("alice", &[]).uid().unwrap();
+    let ana = user("ana", &[]).uid().unwrap();
     for (field, value) in [
         ("event.name", "l8s.decision"),
         ("l8s.action", "granted"),
         ("l8s.decision", "allow"),
-        ("user.id", alice.as_str()),
+        ("user.id", ana.as_str()),
         ("gen_ai.conversation.id", "session-key-a"),
         ("l8s.label", "finance"),
         ("gen_ai.request.model", MODEL),
@@ -80,18 +87,19 @@ async fn each_decision_is_audited_before_its_reply_by_uid_alone() {
     ));
     assert_eq!(after_refusal[3]["l8s.decision"], "forbid");
     assert_eq!(after_refusal[3]["l8s.reason"], "no_deployment_for_label");
-    let cut = &after_cut[5];
+    let ended = &after_end[6];
     for (field, value) in [
-        ("l8s.action", "request_cut"),
+        ("l8s.action", "request_completed"),
+        ("l8s.decision", "forbid"),
         ("l8s.reason", "session_closed"),
-        ("user.id", bob.uid().unwrap().as_str()),
+        ("user.id", lee.uid().unwrap().as_str()),
         ("gen_ai.conversation.id", "session-key-b"),
     ] {
-        assert_eq!(cut[field], value, "{field} in {cut}");
+        assert_eq!(ended[field], value, "{field} in {ended}");
     }
-    assert_eq!(cut["l8s.request"], bobs);
+    assert_eq!(ended["l8s.request"], lees);
 
-    for who in ["alice", "bob"] {
+    for who in ["ana", "lee"] {
         assert!(!captured.text().contains(who), "{}", captured.text());
     }
 }

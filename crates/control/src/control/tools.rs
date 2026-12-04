@@ -7,19 +7,18 @@ use serde_json::{Value, json};
 
 use super::{Audit, CONDITION_TYPES, Control};
 use crate::call::ErrorReply;
-use crate::crd::{Approval, Isolation, Tool};
+use crate::crd::{Isolation, Tool};
 use crate::wire::{KeyHash, Name};
 
 /// The header agentgateway reads a session's tags from: sorted, comma-separated, and empty for
 /// public data. The gateway sets it, and drops any a client sent.
 pub const TAGS_HEADER: &str = "l8s-tags";
 /// The port agentgateway serves MCP on.
-pub const AGENTGATEWAY_PORT: u16 = 3000;
+const AGENTGATEWAY_PORT: u16 = 3000;
 
 /// Why control doesn't serve a `Tool` yet.
 enum Unserved {
     PerLabelNotBuilt,
-    ApprovalNotBuilt,
     Deleting,
 }
 
@@ -29,8 +28,6 @@ fn served(tool: &Tool) -> Result<(), Unserved> {
         Err(Unserved::Deleting)
     } else if tool.spec.isolation == Isolation::PerLabel && !tool.spec.capabilities.internet {
         Err(Unserved::PerLabelNotBuilt)
-    } else if tool.spec.approval != Approval::Never {
-        Err(Unserved::ApprovalNotBuilt)
     } else {
         Ok(())
     }
@@ -48,10 +45,6 @@ impl Control {
                 Unserved::PerLabelNotBuilt => (
                     "PerLabelNotBuilt",
                     "isolation perLabel is built only for a tool that reaches the internet: use perCall",
-                ),
-                Unserved::ApprovalNotBuilt => (
-                    "ApprovalNotBuilt",
-                    "approval always and agent aren't enforced yet: use never",
                 ),
                 Unserved::Deleting => ("Deleting", "the Tool is being deleted"),
             };
@@ -159,8 +152,8 @@ impl Control {
                 )},
             }));
             let approved: Vec<String> = Label::new(&tool.spec.approved_for)
-                .compartments()
-                .map(|c| c.as_str().to_owned())
+                .tags()
+                .map(|t| t.as_str().to_owned())
                 .collect();
             let receives = if tool.spec.capabilities.internet || approved.is_empty() {
                 format!("{tags} == \"\"")
@@ -254,7 +247,7 @@ mod tests {
         }
     }
 
-    /// Needs a Tokio runtime, for the client control is built with. Control with every cache listed, and alice, cleared for finance and legal, holding a key
+    /// Needs a Tokio runtime, for the client control is built with. Control with every cache listed, and ana, cleared for finance and legal, holding a key
     /// at each of `labels`: key `i` is `KeyHash([i; 32])`.
     fn world(labels: &[&[&str]]) -> World {
         let (users, mut users_writer) = reflector::store();
@@ -276,8 +269,8 @@ mod tests {
             "lemonade",
             Duration::from_secs(3600),
         );
-        let alice = User {
-            metadata: meta("alice"),
+        let ana = User {
+            metadata: meta("ana"),
             spec: UserSpec {
                 clearance: vec!["finance".to_owned(), "legal".to_owned()],
             },
@@ -286,7 +279,7 @@ mod tests {
             let session: Session = Session {
                 metadata: ObjectMeta {
                     creation_timestamp: Some(Time(Timestamp::now())),
-                    owner_references: alice.owner_ref(&()).map(|owner| vec![owner]),
+                    owner_references: ana.owner_ref(&()).map(|owner| vec![owner]),
                     ..meta(&String::from(KeyHash([i; 32])))
                 },
                 spec: SessionSpec {
@@ -296,7 +289,7 @@ mod tests {
             };
             sessions_writer.apply_watcher_event(&watcher::Event::Apply(session));
         }
-        users_writer.apply_watcher_event(&watcher::Event::Apply(alice));
+        users_writer.apply_watcher_event(&watcher::Event::Apply(ana));
         control.observe::<User>(&Ok(watcher::Event::InitDone));
         control.observe::<Session>(&Ok(watcher::Event::InitDone));
         control.observe::<Model>(&Ok(watcher::Event::InitDone));
@@ -434,24 +427,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn per_label_tools_and_approvals_are_refused_until_they_are_built() {
+    async fn per_label_tools_are_refused_until_they_are_built() {
         let mut world = world(&[&[]]);
         let mut per_label = tool("docs", &[], false);
         per_label.spec.isolation = crate::crd::Isolation::PerLabel;
-        let mut approved = tool("runner", &[], false);
-        approved.spec.approval = crate::crd::Approval::Agent;
-        for (tool, reason) in [
-            (per_label, "PerLabelNotBuilt"),
-            (approved, "ApprovalNotBuilt"),
-        ] {
-            let name = tool.metadata.name.clone().unwrap();
-            let [(_, accepted, why, _), (_, ready, _, _)] = world.control.tool_conditions(&tool);
-            assert_eq!((accepted, why, ready), (false, reason, false));
-            world
-                .tools
-                .apply_watcher_event(&watcher::Event::Apply(tool));
-            assert_eq!(denial(&world.control, 0, &name), Some(Denial::UnknownTool));
-        }
+        let [(_, accepted, why, _), (_, ready, _, _)] = world.control.tool_conditions(&per_label);
+        assert_eq!((accepted, why, ready), (false, "PerLabelNotBuilt", false));
+        world
+            .tools
+            .apply_watcher_event(&watcher::Event::Apply(per_label));
+        assert_eq!(denial(&world.control, 0, "docs"), Some(Denial::UnknownTool));
         assert_eq!(
             world.control.tools_config()["binds"][0]["listeners"][0]["routes"],
             json!([])

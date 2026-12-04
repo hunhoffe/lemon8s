@@ -5,7 +5,13 @@ on:
     - cron: "43 4 * * 3"
   push:
     branches: [main]
-    paths: [deploy/chart/lemonnetes/values.yaml]
+    paths: &images
+      - deploy/chart/lemonnetes/values.yaml
+      - deploy/chart/lemonnetes/tests/all-values.yaml
+      - deploy/chart/lemonnetes/tests/hosts-values.yaml
+  # A gate: fails on what the weekly scan would report, and uploads nothing.
+  pull_request:
+    paths: *images
   workflow_dispatch:
 
 permissions: {}
@@ -13,6 +19,12 @@ permissions: {}
 defaults:
   run:
     shell: bash
+
+env:
+  HELM_VERSION: v4.3.2
+  HELM_SHA256: d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983
+  # Never trivy-action, setup-trivy, or Trivy 0.69.4 to 0.69.6, which were compromised.
+  TRIVY: docker.io/aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
 
 jobs:
   images:
@@ -22,22 +34,39 @@ jobs:
     permissions:
       contents: read
     outputs:
-      images: ${{ steps.pinned.outputs.images }}
+      images: ${{ steps.rendered.outputs.images }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Every image values.yaml pins by digest
-        id: pinned
+      - name: Helm
         run: |
-          images=$(grep -oE '[a-z0-9][a-z0-9./_-]*:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}' deploy/chart/lemonnetes/values.yaml) ||
-            { echo "values.yaml pins no image by digest" >&2; exit 1; }
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL -o "$RUNNER_TEMP/helm.tar.gz" "https://get.helm.sh/helm-$HELM_VERSION-linux-amd64.tar.gz"
+          echo "$HELM_SHA256  $RUNNER_TEMP/helm.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/helm.tar.gz" -C "$RUNNER_TEMP/bin" --strip-components=1 linux-amd64/helm
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Every image the chart runs, with every value and with several hosts
+        id: rendered
+        run: |
+          chart=deploy/chart/lemonnetes
+          for values in all-values hosts-values; do
+            helm template lemonade "$chart" -f "$chart/tests/$values.yaml"
+            echo ---
+          done > "$RUNNER_TEMP/rendered.yaml"
+          # The gateway's and the docs fetcher's images are empty in values.yaml until a release pins the ones it built.
+          images=$(docker run --rm -i docker.io/mikefarah/yq:4.54.3@sha256:7834187596ad56fd5a81436114e0b0b9dd54c91bb43946d1f7145b2be5f9c3d2 \
+            -N '.. | select(has("containers")) | (.containers[], .initContainers[]?) | .image' < "$RUNNER_TEMP/rendered.yaml" |
+            grep -vE '/l8s-(gateway|docs-fetch):' | sort -u)
+          echo "$images"
           echo "images=$(jq -Rnc '[inputs]' <<< "$images")" >> "$GITHUB_OUTPUT"
 
   scan:
     name: Scan ${{ matrix.image }}
     needs: images
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -52,9 +81,7 @@ jobs:
         env:
           IMAGE: ${{ matrix.image }}
         run: |
-          # Never trivy-action, setup-trivy, or Trivy 0.69.4 to 0.69.6, which were compromised.
-          docker run --rm -v "$RUNNER_TEMP:/out" \
-            docker.io/aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb \
+          docker run --rm -v "$RUNNER_TEMP:/out" "$TRIVY" \
             image --quiet --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --format sarif --output /out/trivy.sarif "$IMAGE"
           # One category per image, so each image's results replace only its own.
           repository=${IMAGE%%:*}
@@ -64,3 +91,21 @@ jobs:
         with:
           sarif_file: ${{ runner.temp }}/trivy.sarif
           category: ${{ steps.trivy.outputs.category }}
+
+  gate:
+    name: No HIGH or CRITICAL vulnerability with a fix in ${{ matrix.image }}
+    needs: images
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.images.outputs.images) }}
+    steps:
+      - name: Trivy
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: docker run --rm "$TRIVY" image --quiet --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "$IMAGE"

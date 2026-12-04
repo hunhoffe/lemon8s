@@ -20,7 +20,7 @@ We'll acknowledge your report as soon as we can and keep you updated while we fi
 
 ## Supported versions
 
-Lemonnetes is a prototype, and every release is an alpha, published on [GitHub Releases](https://github.com/lemonade-sdk/lemonnetes/releases), with its chart and its images on ghcr.io. Only the latest release is supported: fixes land on `main` and ship in the next release, and earlier releases aren't patched. Before installing a release, [verify it](RELEASING.md#verify-a-release).
+Lemonnetes is an alpha prototype, and every release is published on [GitHub Releases](https://github.com/lemonade-sdk/lemonnetes/releases), with its chart and its images on ghcr.io. Only the latest release and `main` are supported: fixes land on `main` and in the next release, and earlier releases aren't patched. Before installing a release, [verify it](RELEASING.md#verify-a-release).
 
 ## Out of scope
 

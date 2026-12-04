@@ -22,8 +22,11 @@ pub const RANCHER_DESKTOP_KUBERNETES: &str = "1.37.1";
 pub const RANCHER_DESKTOP_CONTEXT: &str = "rancher-desktop";
 /// How long Rancher Desktop may take to start, as CI allows it; its start can hang on Windows.
 pub const RANCHER_DESKTOP_START: Duration = Duration::from_mins(6);
-const DEVICE_PLUGIN_REPO: &str = "https://rocm.github.io/k8s-device-plugin";
 const DEVICE_PLUGIN_VERSION: &str = "0.22.0";
+/// The device plugin's chart archive at `DEVICE_PLUGIN_VERSION`, as its Helm repository's index
+/// lists it.
+const DEVICE_PLUGIN_CHART_SHA256: &str =
+    "791ada88f09b5159ad89f2c006b61079d075d020f924cafd5fe3e31712232695";
 const DEVICE_PLUGIN_IMAGE_TAG: &str =
     "1.31.0.9@sha256:26212c665aab415019cfca7a7f1a5c495a306c1e1e03c88f67dfcfda8e81b6e5";
 
@@ -227,19 +230,33 @@ fn chart_steps(
     let mut steps = Vec::new();
     steps.push(Step::Kube(Kube::WaitNode));
     if device_groups.is_some() {
+        let archive = installed
+            .dirs
+            .cache
+            .join(format!("amd-gpu-{DEVICE_PLUGIN_VERSION}.tgz"));
+        steps.push(Step::Run(Run::new([
+            "curl".to_owned(),
+            "-fsSL".to_owned(),
+            "--create-dirs".to_owned(),
+            "-o".to_owned(),
+            archive.display().to_string(),
+            format!(
+                "https://github.com/ROCm/k8s-device-plugin/releases/download/amd-gpu-helm-{DEVICE_PLUGIN_VERSION}/amd-gpu-{DEVICE_PLUGIN_VERSION}.tgz"
+            ),
+        ])));
+        steps.push(Step::Check {
+            path: archive.clone(),
+            sha256: DEVICE_PLUGIN_CHART_SHA256,
+        });
         steps.push(Step::Helm(helm(
             installed,
             [
-                "upgrade",
-                "--install",
-                "amd-gpu",
-                "amd-gpu",
-                "--repo",
-                DEVICE_PLUGIN_REPO,
-                "--version",
-                DEVICE_PLUGIN_VERSION,
-                "--set",
-                &format!("dp.image.tag={DEVICE_PLUGIN_IMAGE_TAG}"),
+                "upgrade".to_owned(),
+                "--install".to_owned(),
+                "amd-gpu".to_owned(),
+                archive.display().to_string(),
+                "--set".to_owned(),
+                format!("dp.image.tag={DEVICE_PLUGIN_IMAGE_TAG}"),
             ],
             "kube-system",
         )));

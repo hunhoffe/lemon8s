@@ -1,6 +1,6 @@
 # Proposal: shared tools, through the gateway's `/mcp`
 
-Status: discussed in [issue 53](https://github.com/lemonade-sdk/lemonnetes/issues/53). The first and third of four parts are built, and [design.md](../design.md#tools) describes them; the other two are planned, on the [roadmap](../../ROADMAP.md#tools-beyond-the-code-runner).
+Status: discussed in [issue 53](https://github.com/lemonade-sdk/lemonnetes/issues/53). The first and third of four parts are built, and [design.md](../design.md#tools) describes them: the Tool resource, whom a tool serves, the code runner and its sandboxes, the docs fetcher, and why Lemonade's own `/mcp` stays unreachable. This page describes the other two, per-label instances and approvals with agents' keys, which are on the [roadmap](../../ROADMAP.md#tools-beyond-the-code-runner).
 
 ## The problem
 
@@ -18,34 +18,13 @@ flowchart LR
   control["Control"] -->|"writes its configuration from the Tools"| agw
 ```
 
-### A Tool, declared like a Model
+### Per-label instances
 
-A Tool resource names its MCP server, states its capabilities (whether it reaches the internet, holds a credential, or has side effects), lists the tags it's approved for, and sets its isolation and its approval rule. Control applies the rule below and writes agentgateway's configuration from the Tools, so a new tool needs no change to the gateway. Only the approval rule and the tools' descriptions can change; a new label, a new server, or new capabilities make a new Tool.
-
-### Who a tool serves
-
-A tool serves a session whose every tag it's approved for. A tool that reaches the internet serves public sessions only, whatever it's approved for; results from such a tool carry `integrity: untrusted`. A setting per tag that lets data of that tag leave is a roadmap item, brought in by a team asking for it.
-
-### Isolation: per call or per label, never shared
-
-A Tool declares one of two:
-
-- **Per call:** each call runs somewhere new, an agent-sandbox sandbox deleted after the call. The code runner works this way.
-- **Per label:** one instance of the tool's server for each label in use, which control creates and removes as it does engines. Team documents search works this way, with each label's documents mounted read-only into its own instance.
-
-No tool server holds two labels' data at once, except a per-call tool's own front end, which keeps nothing between calls.
+A Tool declares its isolation, `perCall` or `perLabel`, and control serves a `perLabel` Tool only when its one server is enough, as for the docs fetcher. Part 2 runs one instance of the tool's server for each label in use, which control creates and removes as it does engines. Team documents search works this way, with each label's documents mounted read-only into its own instance. No tool server holds two labels' data at once, except a per-call tool's own front end, which keeps nothing between calls.
 
 ### Approvals: the gateway holds the call
 
-A Tool's approval rule is `never`, `always`, or `agent`: when a key issued to an agent makes the call. The gateway holds the call until the person approves it, through `l8s approvals` or inline in the chat app through MCP elicitation where the client supports it. Which versions of Open WebUI and Claude Code support elicitation is checked before that part lands. A timeout refuses, and every decision is audited.
-
-### The sandbox: a locked-down container now, a VM later
-
-The code runner's sandboxes run under restricted Pod Security, with no network, no service-account token, CPU, memory, and time limits, and no grace period, and each is deleted after its call. A values setting takes a VM runtime class later, as the [Firecracker proposal](firecracker-agents.md) describes. Until then, a sandbox shares the host's kernel, a risk [security.md](../security.md) states.
-
-### Lemonade's own `/mcp` stays unreachable
-
-Lemonade's MCP tools choose engines inside its pod and bypass routing by exact label. A tool backed by a model calls the gateway's own routes, which check the label.
+Part 4 adds the Tool's `approval` field, its approval rule: `never`, `always`, or `agent`, when a key issued to an agent makes the call; the built parts have no such field. Under a rule that asks, the gateway holds the call until the person approves it, through `l8s approvals` or inline in the chat app through MCP elicitation where the client supports it. Which versions of Open WebUI and Claude Code support elicitation is checked before that part lands. A timeout refuses, and every decision is audited.
 
 ### Agents' keys
 
@@ -64,10 +43,3 @@ A Session gains an optional agent name and tool list, never wider than the perso
 - **Open WebUI holds one key per connection.** An admin adds an MCP connection with one key, so everyone who uses it works at that key's label. Access control in Open WebUI scopes the connection to the people cleared for it; a key per person would need Open WebUI to send each person's own.
 - **A key on `/mcp` and MCP's authorization.** MCP's authorization is OAuth 2.1; whether a bearer key fits clients that expect it is open. Claude Code and Open WebUI take a bearer key in a header.
 - **A tool's own timeout.** agentgateway waits 600 seconds for any tool, as the gateway waits for agentgateway; each tool bounds its own work.
-
-## Checked instead
-
-- **kmcp 0.4.0 and ToolHive 0.73.0,** each an operator with CRDs for MCP servers: kmcp has no tool allowlist or egress fields, and ToolHive's broker and authorization repeat what the gateway and agentgateway already do. Tool servers are plain Deployments and Services instead.
-- **agentgateway with its controller,** through the Gateway API: its 1.3.1 CRDs fail on K3s 1.37, with 51 CEL rules over the cost budget, while 1.4.0 and later install. The standalone binary needs no CRDs or controller, only a configuration file.
-- **A route per label,** for labels with a live key: agentgateway reloads a mounted ConfigMap after the kubelet updates it, up to about a minute later, so a new label's first key would wait for its tools. A rule per tool on the tags header needs a change only when a Tool changes.
-- **agent-sandbox's own MCP server,** which lets the model create, name, and keep sandboxes across calls, and run commands in any of them by name: a sandbox would outlive its call, and another session could reach it.
