@@ -544,6 +544,7 @@ def test_a_key_with_tags_neither_lists_nor_calls_the_docs_fetcher(gateway, keys,
     assert refused["error"]["message"].startswith("internet_tool_public_only"), refused
 
 
+@pytest.mark.usefixtures("gateway")
 def test_a_pod_with_the_docs_fetchers_labels_reaches_only_listed_hosts_through_the_proxy():
     pod = {
         "apiVersion": "v1",
