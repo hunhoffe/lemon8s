@@ -110,7 +110,7 @@ python3 -m venv .venv
 .venv/bin/pip install --require-hashes -r tests/requirements.txt
 .venv/bin/pip install "ruff==$(sed -n 's/^  RUFF_VERSION: //p' .github/workflows/check.yml)" \
   "typos==$(sed -n 's|.*crate-ci/typos@[0-9a-f]* # v||p' .github/workflows/check.yml)"
-.venv/bin/typos
+.venv/bin/typos --config .github/typos.toml
 .venv/bin/ruff check
 .venv/bin/ruff format --check
 docker run --rm -v "$PWD:/workdir:ro" docker.io/davidanson/markdownlint-cli2:v0.24.2 \

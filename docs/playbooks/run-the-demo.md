@@ -84,7 +84,7 @@ Work in this order:
 2. Write the helm-unittest tests first, run `helm unittest deploy/chart/lemonnetes`, and show that they fail.
 3. Implement the change.
 4. Check that values.schema.json still parses as JSON: with the code-runner_run tool, which runs a program in a sandbox with no network, load the file's content with Python's json module, passing the content in the program.
-5. Run `helm unittest deploy/chart/lemonnetes`, the `helm lint --strict` commands and the two-renders check from CONTRIBUTING.md's chart section (skip the catalog lint, which needs yq, and kubeconform, which needs the internet), and `typos`. All must pass.
+5. Run `helm unittest deploy/chart/lemonnetes`, the `helm lint --strict` commands and the two-renders check from CONTRIBUTING.md's chart section (skip the catalog lint, which needs yq, and kubeconform, which needs the internet), and `typos --config .github/typos.toml`. All must pass.
 6. Commit on the current branch, chart-pod-annotations, with a short message.
 7. Write a pull request description to ~/pr.md: what changed, how it was tested, and "Fixes #67".
 ```
