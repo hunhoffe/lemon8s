@@ -241,9 +241,14 @@ def pytest_collection_modifyitems(
 
 
 ANNOTATIONS = {"left": 10}
+# pytest cuts a long value's repr with "...", so a key's halves are redacted wherever they show: any
+# run of 8 hex digits, and whatever follows l8s-.
 KEYLIKE = re.compile(
-    r"l8s[-_][0-9a-f]{16,}|(?i:bearer)\s+\S+|(?i:api[-_]?key)[\"']?\s*[:=]\s*[\"']?[^\"'\s,}]+"
+    r"l8s[-_][^\s'\"]*|[0-9a-fA-F]{8,}|(?i:bearer)\s+\S+"
+    r"|(?i:api[-_]?key)[\"']?\s*[:=]\s*[\"']?[^\"'\s,}]+"
 )
+# The arguments pytest prints for a failing frame, one name = value per line, such as the keys.
+ARGUMENT = re.compile(r"^[A-Za-z_]\w* = .*$\n?", re.MULTILINE)
 
 
 def annotate(title: str, text: str) -> None:
@@ -251,7 +256,8 @@ def annotate(title: str, text: str) -> None:
 
     Args:
         title: The annotation's title, such as the test's node id.
-        text: The failure; only its first 3,000 characters are shown.
+        text: The failure, without its frames' arguments; only its last 3,000 characters, which
+            end with the assertion, are shown.
     """
     if os.environ.get("GITHUB_ACTIONS") != "true" or ANNOTATIONS["left"] == 0:
         return
@@ -260,7 +266,7 @@ def annotate(title: str, text: str) -> None:
         if name.startswith("KEY") or name == "OPENAI_API_KEY":
             for secret in value.split():
                 text = text.replace(secret, f"<{name}>")
-    text = KEYLIKE.sub("<redacted>", text)[:3000]
+    text = KEYLIKE.sub("<redacted>", ARGUMENT.sub("", text))[-3000:]
     escape = {"%": "%25", "\r": "%0D", "\n": "%0A"}
     data = "".join(escape.get(c, c) for c in text)
     title = "".join({**escape, ":": "%3A", ",": "%2C"}.get(c, c) for c in title)

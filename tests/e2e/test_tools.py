@@ -62,8 +62,10 @@ class Mcp:
                 for line in text.splitlines()
                 if line.startswith("data:") and line[5:].strip()
             ]
-        else:
+        elif headers.get("Content-Type", "").startswith("application/json"):
             messages = [json.loads(text)] if text.strip() else []
+        else:
+            messages = []
         return status, dict(headers), messages
 
     def call(self, method: str, params: dict | None = None) -> dict:
@@ -477,7 +479,13 @@ def listed(gateway: Lemonade, key: str) -> list[str]:
     )
     if initialized.get("error", {}).get("message", "").startswith("no_tools"):
         return []
-    return mcp.tools()
+    status, _, messages = mcp.post({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+    # agentgateway can reload between the session's two requests: once its route is gone, it
+    # answers 404, which ends the session, with no tool to list.
+    if status == 404:
+        return []
+    assert status == 200 and messages and "result" in messages[0], (status, messages)
+    return sorted(t["name"] for t in messages[0]["result"]["tools"])
 
 
 def test_a_deleted_tool_is_refused_at_once_and_leaves_the_list_once_agentgateway_reloads(
@@ -491,7 +499,9 @@ def test_a_deleted_tool_is_refused_at_once_and_leaves_the_list_once_agentgateway
     try:
         refused = mcp.run("python", "print(1)")
         assert refused["error"]["message"].startswith("unknown_tool"), refused
-        # kubelet updates a mounted ConfigMap within about a minute, then agentgateway reloads.
+        # kubelet projects a changed ConfigMap into the pod within its sync period, 1 minute by
+        # default, plus the watch's own delay; agentgateway then reloads. Three times that, for a
+        # slow VM.
         deadline = time.monotonic() + 180
         while RUN in listed(gateway, keys["finance"]):
             assert time.monotonic() < deadline, "agentgateway never dropped the tool"
