@@ -768,7 +768,11 @@ def test_the_gateways_log_and_metrics_hold_no_prompt_answer_key_or_person(
             {"engineService": {"name": "elsewhere"}},
             "a ModelDeployment never changes",
         ),
-        ("model", {"approvedFor": ["legal"]}, "approvedFor are immutable"),
+        (
+            "models.l8s.lemonade-server.ai",
+            {"approvedFor": ["legal"]},
+            "approvedFor are immutable",
+        ),
     ],
 )
 def test_no_engine_changes_its_label_or_service_in_place(gateway, kind, spec, refusal):
