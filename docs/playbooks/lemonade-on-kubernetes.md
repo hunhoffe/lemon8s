@@ -482,7 +482,7 @@ helm -n lemonade upgrade lemonade deploy/chart/lemonnetes --reset-then-reuse-val
 kubectl -n lemonade rollout restart deploy/lemonade
 ```
 
-The old keys stop working once the pod restarts. With the gateway, also run `kubectl -n lemonade rollout restart deploy/lemonade-gateway`, which reads the key when it starts; until then, apps get `engine_misconfigured`. With a Secret of your own, replace its keys, then run only the restarts.
+The old keys stop working once the pod restarts. With the gateway, also run `kubectl -n lemonade rollout restart deploy/lemonade-gateway`, which reads the key when it starts; until then, apps get `engine_misconfigured`. With a Secret of your own, replace its keys, then run only the restarts. Helm's earlier revisions of the release, in the `sh.helm.release.v1.lemonade.*` Secrets, keep the old keys for up to `--history-max` revisions, readable by anyone who can read the namespace's Secrets.
 
 ## Collect its metrics
 
