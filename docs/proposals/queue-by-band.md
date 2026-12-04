@@ -61,7 +61,7 @@ Real sessions are sparser (in FreeInference, user idle time is 49.1% and tool ex
 
 ## Open questions
 
-- **Usage counts.** Fairness in tokens needs the engine's counts, and Lemonade's Messages route reports 0 for every count in llama.cpp streams until it asks llama-server for usage, a two-line change upstream ([design.md](../design.md#claude-codes-settings)).
+- **Usage counts.** Fairness in tokens needs the engine's counts, and Lemonade's Messages route reports 0 for every count in llama.cpp streams until it asks llama-server for usage ([findings](../findings.md#coder-hosted-claude-code-in-a-restricted-container-with-no-lemonnetes-code-and-the-shared-prompt-cache-cut-a-repeated-calls-first-token-from-10150-s-to-0041-s)).
 - **The parameters.** The kept slot, the agent floor, k, and the token weights rest on a few saturating runs, until real agent load retunes them, such as GitHub Copilot's agent trace replayed beside BurstGPT's chat trace, reporting the p99 worst gap between tokens and tasks per GPU-hour.
 - **Separate agent engines.** Whether each label needs an engine of its own for agents.
 

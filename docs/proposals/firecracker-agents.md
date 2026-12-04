@@ -37,7 +37,7 @@ The supervisor, about 250 lines, cold-boots the VM with transparent huge pages, 
 - **At most 8 hours.** Each run is a Job with `activeDeadlineSeconds: 28800`, `backoffLimit: 0`, and `podReplacementPolicy: Failed`; one Job name per agent keeps one run per agent.
 - **An idle stop after 15 minutes:** no gateway call in flight or finished within the window, and the `vmm` container's CPU under 5% of one vCPU for a minute, read from its own cgroup's `cpu.stat`, so it works while the API server is down.
 
-Both are AWS Bedrock AgentCore Runtime's defaults (`maxLifetime` 28,800 s, `idleRuntimeSessionTimeout` 900 s). Published sessions outlast them: in FreeInference's trace, 10% of human-driven coding-agent sessions ran past 8.1 hours, and on one day of GitHub Copilot's coding-agent data, 10% of the gaps between turns exceeded 1,917 s ([findings](../findings.md#7-what-do-real-chat-and-agent-workloads-look-like), our computation).
+Both are AWS Bedrock AgentCore Runtime's defaults (`maxLifetime` 28,800 s, `idleRuntimeSessionTimeout` 900 s).
 
 On a stop or SIGTERM, the supervisor stops the agent, waits up to the pod's 30-second grace period for the workspace to flush and unmount, and ends the VM. The next run cold-boots from the image plus the workspace's files, with snapshots only if frameworks can't resume from their files.
 

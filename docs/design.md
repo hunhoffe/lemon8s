@@ -79,7 +79,7 @@ The chart is tested on Kubernetes 1.35 to 1.37 and requires 1.35 or later. Every
 
 ### The hardware
 
-Lemonade serves from a GPU (Vulkan, ROCm, or CUDA), an NPU, or the CPU, and the chart requests whatever a device plugin offers. Tested: a Strix Halo's GPU, with AMD's device plugin, and the CPU. A Strix Halo's GPU has a 512 MiB carve-out and maps system memory, GTT, up to 62.5 GiB by default. Kubernetes counts neither GTT nor VRAM ([below](#engines-sized-under-the-gpus-memory)).
+Lemonade serves from a GPU (Vulkan, ROCm, or CUDA), an NPU, or the CPU, and the chart requests whatever a device plugin offers. Tested, with AMD's device plugin: a Strix Halo's GPU, a Radeon Pro W7900 on ROCm, and Radeon 860M and 890M GPUs on Vulkan ([findings](findings.md#9-what-does-serving-from-several-hosts-take)); and the CPU, in CI. A Strix Halo's GPU has a 512 MiB carve-out and maps system memory, GTT, up to 62.5 GiB by default. Kubernetes counts neither GTT nor VRAM ([below](#engines-sized-under-the-gpus-memory)).
 
 ## Serving
 

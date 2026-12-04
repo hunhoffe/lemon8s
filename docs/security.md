@@ -23,7 +23,7 @@ This page states what Lemonnetes's first release protects, from whom, what it tr
 
 ## How to read this page
 
-**Status.** This page describes the first release, 0.1.0-alpha. Every mitigation is built and in the release unless marked **after the release**. A **stated risk** is a gap the release ships with, closed by a roadmap entry where one exists; an **accepted** risk is one no release plans to close. Most measurements come from one Strix Halo (Ryzen AI Max+ 395, 128 GB), a few from a second, and the rest from CI on the CPU; each names its device, and [findings.md](findings.md) gives its conditions.
+**Status.** This page describes the first release, 0.1.0-alpha. Every mitigation is built and in the release unless marked **after the release**. A **stated risk** is a gap the release ships with, closed by a roadmap entry where one exists; an **accepted** risk is one no release plans to close. Most measurements come from one Strix Halo (Ryzen AI Max+ 395, 128 GB), a few from a second, a Radeon Pro W7900 on ROCm, and Radeon 860M and 890M GPUs on Vulkan, and the rest from CI on the CPU; each names its device, and [findings.md](findings.md) gives its conditions.
 
 **Words,** as in [design.md](design.md): a **host** is a computer running Lemonnetes; a **workstation** is a host its **owner** also uses day to day. A **label** is the set of data tags a conversation carries, such as `{finance}`, fixed by the person's key; a person's **clearance** is the tags they may use. An **engine** is one model loaded for one label, a process of its own inside Lemonade. A **Session** is one key's record, and an **operator**, in the `l8s:operators` group, issues keys. **Control** is the policy library in the gateway that decides each request.
 
