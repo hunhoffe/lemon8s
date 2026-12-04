@@ -70,7 +70,7 @@ On Linux in K3s, kind, k0s, minikube, RKE2, kubeadm, and across hosts in k3d, ea
 | --- | --- | --- |
 | K3s | The chart's own, self-signed | The gateway through K3s's built-in load balancer at the host's address; the tests after an upgrade from the base branch's chart, as [Run the checks yourself](#run-the-checks-yourself) describes; the tests marked `slow`, which download more than 1 GB, such as image generation's model |
 | kind | cert-manager's | Open WebUI and the dashboards, below |
-| k0s | The chart's own | A namespace admin installs the chart, after a cluster admin applies its cluster-scoped objects, as the playbook's second install path says, and then installs it once more without the gateway, with `--skip-crds` and `gateway.enabled=false` alone |
+| k0s | The chart's own | A namespace admin installs the chart, after a cluster admin applies its cluster-scoped objects, as [Install as a namespace admin](../docs/playbooks/other-distributions.md#install-as-a-namespace-admin) says, and then installs it once more without the gateway, with `--skip-crds` and `gateway.enabled=false` alone |
 | minikube, RKE2, and kubeadm | The chart's own | — |
 | Several hosts, in k3d | The chart's own | Only the `llamacpp` engines' tests, chat, embeddings, and rerank, where its hosts.yaml places them |
 | Rancher Desktop, on Windows | The chart's own | Every engine but Kokoro, the largest, with whisper.cpp transcribing a recording in [speech.wav](../tests/e2e/speech.wav) in place of Kokoro's speech, to stay within its time limit; the dashboards, below |

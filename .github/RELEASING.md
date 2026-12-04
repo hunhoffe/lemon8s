@@ -2,7 +2,7 @@
 
 ## 1. Prepare
 
-Open [Chart.yaml](../deploy/chart/lemonnetes/Chart.yaml) in GitHub's editor, set `version` to the next alpha, such as `0.1.1-alpha` for fixes or `0.2.0-alpha` for a breaking change, and commit it to a new branch, which starts a pull request. On that branch, replace the old version with the new one in the README and the [playbook](../docs/playbooks/lemonade-on-kubernetes.md), in each `--version` of the chart and each `releases/download/v<version>/` of the CLI.
+Open [Chart.yaml](../deploy/chart/lemonnetes/Chart.yaml) in GitHub's editor, set `version` to the next alpha, such as `0.1.1-alpha` for fixes or `0.2.0-alpha` for a breaking change, and commit it to a new branch, which starts a pull request. On that branch, replace the old version with the new one in the README and the [playbooks](../docs/playbooks), in each `--version` of the chart and each `releases/download/v<version>/` of the CLI.
 
 Check: the pull request changes only those lines, and **Checks** passes. It fails if any of them differs from Chart.yaml's version, or if the new one isn't an alpha newer than the latest release. The pull request's **Release** run builds every file the release publishes, and publishes nothing, as does **Run workflow** on the Release workflow, from any branch.
 

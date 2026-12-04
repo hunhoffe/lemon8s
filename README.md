@@ -24,7 +24,7 @@ After the first release, the [roadmap](ROADMAP.md) plans answers that stop as so
 
 On Linux, these steps use K3s with an AMD GPU, and need `curl`, `git`, Helm, and Docker. The host's `kernel.yama.ptrace_scope` must be 1 or more, as on Ubuntu by default, so an engine can't read another engine's memory through ptrace: `l8s install` stops at 0, and on a kernel without Yama, Lemonade starts with a warning in its log. Lemonnetes uses port 13308, so a Lemonade already running on the host can keep its 13305. The two then share the GPU's memory, with nothing dividing it, so either can take memory the other needs.
 
-On Windows, Lemonnetes runs on the CPU in [Rancher Desktop](https://docs.rancherdesktop.io/getting-started/installation/), which needs Windows 11 or Windows Server 2025, with WSL installed first, and comes with Helm and `nerdctl`; when it first starts, choose containerd as the container engine. WSL2 offers the GPU only as `/dev/dxg`, which doesn't work in pods yet, and doesn't offer the NPU. For other distributions, see [Run it on other distributions](docs/playbooks/lemonade-on-kubernetes.md#run-it-on-other-distributions).
+On Windows, Lemonnetes runs on the CPU in [Rancher Desktop](https://docs.rancherdesktop.io/getting-started/installation/), which needs Windows 11 or Windows Server 2025, with WSL installed first, and comes with Helm and `nerdctl`; when it first starts, choose containerd as the container engine. WSL2 offers the GPU only as `/dev/dxg`, which doesn't work in pods yet, and doesn't offer the NPU. For other distributions, see [Run it on other distributions](docs/playbooks/other-distributions.md).
 
 1. Until the first release publishes them, build the `l8s` CLI and the gateway's image from this repository. On Linux:
 
@@ -75,7 +75,7 @@ On Windows, Lemonnetes runs on the CPU in [Rancher Desktop](https://docs.rancher
 
    The OpenAI SDKs read these variables, and other apps take the same URL, key, and model name in their settings. Have each trust the certificate in `L8S_CA` for this URL only, never system-wide, as the playbook's [Give each person a key](docs/playbooks/lemonade-on-kubernetes.md#give-each-person-a-key) shows per app.
 
-The [Run Lemonade on Kubernetes](docs/playbooks/lemonade-on-kubernetes.md) playbook compares this with Lemonade on its own and covers changing settings, giving each person a key, with tags of data, running without the gateway, issuing new keys, uninstalling, troubleshooting, and common questions.
+The [Run Lemonade on Kubernetes](docs/playbooks/lemonade-on-kubernetes.md) playbook compares this with Lemonade on its own and covers changing settings, giving each person a key, with tags of data, running without the gateway, issuing new keys, and uninstalling.
 
 [Host agents with Coder](docs/playbooks/agents-with-coder.md) runs Claude Code for each person on the cluster, with every model call going through the gateway.
 
@@ -89,7 +89,7 @@ The [Run Lemonade on Kubernetes](docs/playbooks/lemonade-on-kubernetes.md) playb
 - [Security](docs/security.md): how Lemonnetes keeps people's data apart, and the risks it doesn't close.
 - [Findings](docs/findings.md): the measurements behind the design, with their conditions and limits.
 - [Roadmap](ROADMAP.md): what's planned after the first release, and what brings each piece in.
-- Playbooks: [Run Lemonade on Kubernetes](docs/playbooks/lemonade-on-kubernetes.md); [Host agents with Coder](docs/playbooks/agents-with-coder.md), with its files in [deploy/coder](deploy/coder); [Connect apps to the gateway](docs/playbooks/connect-apps.md); [Watch the hosts on a dashboard](docs/playbooks/dashboards.md), with its files in [deploy/monitoring](deploy/monitoring); and [Run the demo](docs/playbooks/run-the-demo.md).
+- Playbooks: [Run Lemonade on Kubernetes](docs/playbooks/lemonade-on-kubernetes.md), with [Serve models](docs/playbooks/models.md), [Run it on several hosts](docs/playbooks/several-hosts.md), [Give keys shared tools](docs/playbooks/shared-tools.md), [Run it on other distributions and Windows](docs/playbooks/other-distributions.md), and [Troubleshooting and questions](docs/playbooks/troubleshooting.md); [Host agents with Coder](docs/playbooks/agents-with-coder.md), with its files in [deploy/coder](deploy/coder); [Connect apps to the gateway](docs/playbooks/connect-apps.md); [Watch the hosts on a dashboard](docs/playbooks/dashboards.md), with its files in [deploy/monitoring](deploy/monitoring); and [Run the demo](docs/playbooks/run-the-demo.md).
 
 ## Contributing
 

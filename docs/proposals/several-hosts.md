@@ -1,6 +1,6 @@
 # Proposal: several hosts
 
-Status: on the [roadmap](../../ROADMAP.md#several-hosts). What's built, the chart's `hosts`, is in [design.md](../design.md#several-hosts-on-main) and the playbook's [Run it on several hosts](../playbooks/lemonade-on-kubernetes.md#run-it-on-several-hosts); this page covers the rest: joining and leaving with one command, labels only an admin can set, the owner's clearance, conformance, and pausing.
+Status: on the [roadmap](../../ROADMAP.md#several-hosts). What's built, the chart's `hosts`, is in [design.md](../design.md#several-hosts-on-main) and the playbook's [Run it on several hosts](../playbooks/several-hosts.md); this page covers the rest: joining and leaving with one command, labels only an admin can set, the owner's clearance, conformance, and pausing.
 
 ## The problem
 

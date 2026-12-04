@@ -704,9 +704,9 @@ jobs:
 
       - name: The registry's certificate and each host's registries.yaml, with the playbook's own commands
         run: |
-          section='## Run it on several hosts'
+          section='## Set up the hosts'
           block() {
-            awk -v section="$section" -v want="$1" '/^## /{on = $0 == section} on && /^   ```$/{code = 0} on && code == want{print substr($0, 4)} on && /^   ```bash$/{code = ++n}' docs/playbooks/lemonade-on-kubernetes.md
+            awk -v section="$section" -v want="$1" '/^## /{on = $0 == section} on && /^   ```$/{code = 0} on && code == want{print substr($0, 4)} on && /^   ```bash$/{code = ++n}' docs/playbooks/several-hosts.md
           }
           mkdir "$RUNNER_TEMP/registry"
           block 1 > "$RUNNER_TEMP/certificate.sh"
@@ -777,7 +777,7 @@ jobs:
           script=$RUNNER_TEMP/run-the-demo.sh
           {
             step "$demo" "## On one host" flat
-            step docs/playbooks/lemonade-on-kubernetes.md "## Give keys shared tools" 1
+            step docs/playbooks/shared-tools.md "## Turn tools on" 1
             step "$demo" "## Set it up" 3
             step docs/playbooks/connect-apps.md "## Open WebUI" all
           } > "$script"

@@ -69,7 +69,7 @@ The trial didn't test the gateway, per-person keys, a model large enough for rea
 
 ## The host and the cluster
 
-By default, everything runs on one host: Lemonade, the gateway, Coder, and the workspaces. With the chart's `hosts`, several hosts form one K3s cluster behind one gateway, each with a Lemonade of its own, and get their models as images from a registry on the server and from each other; the playbook's [Run it on several hosts](playbooks/lemonade-on-kubernetes.md#run-it-on-several-hosts) sets it up. Joining and leaving with one command, trust and owner labels, and conformance checks are on the [roadmap](../ROADMAP.md#several-hosts). A ROCm host's GPUs must all be of one family, since its llama.cpp build carries ROCm's runtime for one family, and its pod stops before Lemonade starts if it gets a GPU of another; telling a host's GPUs apart is on the [roadmap](../ROADMAP.md#several-kinds-of-hosts-in-one-cluster).
+By default, everything runs on one host: Lemonade, the gateway, Coder, and the workspaces. With the chart's `hosts`, several hosts form one K3s cluster behind one gateway, each with a Lemonade of its own, and get their models as images from a registry on the server and from each other; the playbook's [Run it on several hosts](playbooks/several-hosts.md) sets it up. Joining and leaving with one command, trust and owner labels, and conformance checks are on the [roadmap](../ROADMAP.md#several-hosts). A ROCm host's GPUs must all be of one family, since its llama.cpp build carries ROCm's runtime for one family, and its pod stops before Lemonade starts if it gets a GPU of another; telling a host's GPUs apart is on the [roadmap](../ROADMAP.md#several-kinds-of-hosts-in-one-cluster).
 
 ### Several hosts (on main)
 
@@ -85,7 +85,7 @@ The chart supports Kubernetes 1.35 to 1.37. Every pull request runs the end-to-e
 
 ### NetworkPolicy, enforced (on main)
 
-Every boundary between pods rests on NetworkPolicy: only the gateway reaches Lemonade, and workspaces reach only the gateway, Coder, and DNS. So the cluster's network plugin must enforce it. The playbook's [Run it on other distributions](playbooks/lemonade-on-kubernetes.md#run-it-on-other-distributions) says so, and CI checks it on every distribution: a probe pod is refused, then reaches Lemonade once the policy is deleted.
+Every boundary between pods rests on NetworkPolicy: only the gateway reaches Lemonade, and workspaces reach only the gateway, Coder, and DNS. So the cluster's network plugin must enforce it. The playbook's [Run it on other distributions](playbooks/other-distributions.md) says so, and CI checks it on every distribution: a probe pod is refused, then reaches Lemonade once the policy is deleted.
 
 ### Linux and Windows (on main)
 

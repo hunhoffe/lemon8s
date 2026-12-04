@@ -6,14 +6,14 @@ These steps take bare hosts to the demo: the order of the steps, the model and i
 
 ## What you need
 
-- **Two or more Linux hosts with AMD GPUs,** on one LAN, with the ports that [Run it on several hosts](lemonade-on-kubernetes.md#run-it-on-several-hosts) lists, and on the server, what the README's [Try it](../../README.md#try-it) and the agents playbook's [Run the demo](agents-with-coder.md#run-the-demo) need: `curl`, `git`, Docker, Helm, `kubectl`, `jq`, and `openssl`. The model, Qwen3.6-35B-A3B, downloads 23.3 GB.
+- **Two or more Linux hosts with AMD GPUs,** on one LAN, with the ports that [Run it on several hosts](several-hosts.md) lists, and on the server, what the README's [Try it](../../README.md#try-it) and the agents playbook's [Run the demo](agents-with-coder.md#run-the-demo) need: `curl`, `git`, Docker, Helm, `kubectl`, `jq`, and `openssl`. The model, Qwen3.6-35B-A3B, downloads 23.3 GB.
 - **Without a GPU,** the same steps run on the CPU of one host, as [On the CPU](#on-the-cpu) says, but the coding task needs the GPU's model.
 
 ## Set it up
 
 Run these on the server, from the repository's root.
 
-1. Build the `l8s` CLI and the gateway's image, as the README's [Try it](../../README.md#try-it) step 1 does. Then set up the hosts and install Lemonnetes on them, as [Run it on several hosts](lemonade-on-kubernetes.md#run-it-on-several-hosts) steps 1 to 6 do, with the demo's model and an engine on each of two hosts in step 5's values, in place of its `models` and `engines`. Name your hosts' nodes, from `kubectl get nodes`, in place of `workstation-1` and `workstation-2`:
+1. Build the `l8s` CLI and the gateway's image, as the README's [Try it](../../README.md#try-it) step 1 does. Then set up the hosts and install Lemonnetes on them, as [Run it on several hosts](several-hosts.md) steps 1 to 6 do, with the demo's model and an engine on each of two hosts in step 5's values, in place of its `models` and `engines`. Name your hosts' nodes, from `kubectl get nodes`, in place of `workstation-1` and `workstation-2`:
 
    ```yaml
    models: [Qwen3.6-35B-A3B]
@@ -30,16 +30,16 @@ Run these on the server, from the repository's root.
    deploy/coder/demo.sh --distribution k3s --release lemonade --host workstation-1
    ```
 
-3. Turn on the code runner. First install agent-sandbox, as [Give keys shared tools](lemonade-on-kubernetes.md#give-keys-shared-tools) step 1 does. Then turn tools on without tags, so the code runner serves keys with no tags, such as ana's:
+3. Turn on the code runner. First install agent-sandbox, as [Give keys shared tools](shared-tools.md#turn-tools-on) step 1 does. Then turn tools on without tags, so the code runner serves keys with no tags, such as ana's:
 
    ```bash
    helm -n lemonade upgrade lemonade deploy/chart/lemonnetes --reset-then-reuse-values --set tools.enabled=true
    ```
 
-4. Turn on the docs fetcher, as [Give keys shared tools](lemonade-on-kubernetes.md#give-keys-shared-tools) step 4 does. Its example lists the sites the demo reads: `kubernetes.io`, `helm.sh`, and `docs.github.com`. With no sites, the default, there's no docs fetcher.
-5. Install Open WebUI for ana, as [Connect apps](connect-apps.md#open-webui) steps 1 to 3 do, and make its first account. Then give it the shared tools, as the Open WebUI line of [Give keys shared tools](lemonade-on-kubernetes.md#give-keys-shared-tools) step 3 says, at `https://lemonade.lemonade.svc:13308/mcp`, with the key that Connect apps step 1 left in `L8S_KEY`.
+4. Turn on the docs fetcher, as [Give keys shared tools](shared-tools.md#turn-tools-on) step 4 does. Its example lists the sites the demo reads: `kubernetes.io`, `helm.sh`, and `docs.github.com`. With no sites, the default, there's no docs fetcher.
+5. Install Open WebUI for ana, as [Connect apps](connect-apps.md#open-webui) steps 1 to 3 do, and make its first account. Then give it the shared tools, as the Open WebUI line of [Give keys shared tools](shared-tools.md#turn-tools-on) step 3 says, at `https://lemonade.lemonade.svc:13308/mcp`, with the key that Connect apps step 1 left in `L8S_KEY`.
 6. Install Prometheus and Perses, and turn on the gateway's metrics and the dashboard, as [Install Prometheus and Perses](dashboards.md#install-prometheus-and-perses) does. Then open the dashboard, as [Open it](dashboards.md#open-it) does.
-7. Prepare ana's workspace, with the CLIs that demo.sh left in `.demo`, as [Give a person an agent](agents-with-coder.md#give-a-person-an-agent) sets them up. Bring this repository in on a new branch, `chart-pod-annotations`, in place of `my-change`, and set the name and email on the agent's commits, as the agents playbook's [Work on a repository](agents-with-coder.md#work-on-a-repository) steps 1 and 2 do. Then connect Claude Code to the shared tools, as the Claude Code line of [Give keys shared tools](lemonade-on-kubernetes.md#give-keys-shared-tools) step 3 says, and check that the checkout passes the chart's tests before the task starts:
+7. Prepare ana's workspace, with the CLIs that demo.sh left in `.demo`, as [Give a person an agent](agents-with-coder.md#give-a-person-an-agent) sets them up. Bring this repository in on a new branch, `chart-pod-annotations`, in place of `my-change`, and set the name and email on the agent's commits, as the agents playbook's [Work on a repository](agents-with-coder.md#work-on-a-repository) steps 1 and 2 do. Then connect Claude Code to the shared tools, as the Claude Code line of [Give keys shared tools](shared-tools.md#turn-tools-on) step 3 says, and check that the checkout passes the chart's tests before the task starts:
 
    ```bash
    coder ssh demo -- sh -s <<'EOF'
