@@ -1,7 +1,16 @@
 {{- $hosts := .Values.tools.docsFetch.hosts | default list | uniq | sortAlpha }}
 {{- if and .Values.tools.enabled $hosts }}
+{{- $description := include "l8s.docsFetchDescription" (dict "hosts" $hosts) }}
+{{- if gt (len $description) 4096 }}
+{{- fail (printf "tools.docsFetch.hosts make the fetch tool's description %d characters, past a Tool's 4,096: list fewer hosts, or one *.example.com for the names under a domain" (len $description)) }}
+{{- end }}
 {{- $fetch := printf "%s-docs-fetch" .Release.Name }}
 {{- $proxy := printf "%s-docs-fetch-proxy" .Release.Name }}
+{{- range list $fetch $proxy }}
+{{- if gt (len .) 63 }}
+{{- fail (printf "the Service %s would be longer than Kubernetes's 63 characters; use a shorter release name" .) }}
+{{- end }}
+{{- end }}
 {{- $envoy := include "l8s.docsFetchProxyConfig" (dict "hosts" $hosts) }}
 apiVersion: v1
 kind: ConfigMap
@@ -255,5 +264,5 @@ spec:
   approvedFor: []
   isolation: perLabel
   descriptions:
-    fetch: {{ include "l8s.docsFetchDescription" (dict "hosts" $hosts) | quote }}
+    fetch: {{ $description | quote }}
 {{- end }}

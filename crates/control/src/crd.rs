@@ -280,7 +280,8 @@ pub struct ToolSpec {
     pub descriptions: BTreeMap<String, String>,
 }
 
-/// The schema of `ToolSpec::descriptions`: at most 32, each of at most 4,096 characters.
+/// The schema of `ToolSpec::descriptions`: at most 32, each of at most 4,096 characters, and
+/// 8,192 together, so every Tool's fit agentgateway's configuration in one `ConfigMap`.
 struct Descriptions;
 
 impl JsonSchema for Descriptions {
@@ -293,10 +294,16 @@ impl JsonSchema for Descriptions {
             "type": "object",
             "maxProperties": 32,
             "additionalProperties": {"type": "string", "maxLength": 4096},
-            "x-kubernetes-validations": [{
-                "rule": "self.all(tool, tool.size() <= 128 && tool.matches('^[A-Za-z0-9_.-]+$'))",
-                "message": "a tool's name is letters, digits, dots, hyphens, and underscores",
-            }],
+            "x-kubernetes-validations": [
+                {
+                    "rule": "self.all(tool, tool.size() <= 128 && tool.matches('^[A-Za-z0-9_.-]+$'))",
+                    "message": "a tool's name is letters, digits, dots, hyphens, and underscores",
+                },
+                {
+                    "rule": "self.map(tool, self[tool].size()).sum() <= 8192",
+                    "message": "a Tool's descriptions hold at most 8,192 characters together",
+                },
+            ],
         })
     }
 }

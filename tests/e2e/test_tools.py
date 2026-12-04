@@ -4,12 +4,14 @@ docs fetcher, for public keys, which reaches only the hosts it lists."""
 import concurrent.futures
 import http.client
 import json
+import secrets
 import subprocess
 import time
 import urllib.parse
 
 import pytest
 from conftest import Lemonade, kubectl, pinned
+from test_gateway import gateway_metrics, masked
 
 # The code runner's tool, as agentgateway names it: the Tool's name, then the server's own.
 RUN = "code-runner_run"
@@ -156,6 +158,25 @@ def test_a_key_with_a_tag_the_tool_isnt_approved_for_neither_lists_nor_calls_it(
 
     refused = mcp.run("python", "print(1)")
     assert refused["error"]["message"].startswith("tool_serves_other_label"), refused
+
+
+def test_the_tools_logs_and_the_gateways_metrics_hold_no_code_output_or_key(
+    gateway, keys
+):
+    nonce = secrets.token_hex(16)
+    code = f"print('{nonce}')"
+    result = ran(Mcp(gateway, keys["finance"]).start().run("python", code))
+    assert result["stdout"] == f"{nonce}\n", result
+    refused = Mcp(gateway, keys["legal"]).start().run("python", code)
+    assert refused["error"]["message"].startswith("tool_serves_other_label"), refused
+
+    hidden = {"nonce": nonce} | {f"KEY_{n.upper()}": key for n, key in keys.items()}
+    for deployment in ["gateway", "agentgateway", "code-runner"]:
+        logs = kubectl("logs", f"deploy/lemonade-{deployment}", "--all-containers")
+        leaked = masked(logs, hidden)
+        assert not leaked, (deployment, leaked)
+    leaked = masked(gateway_metrics(), hidden)
+    assert not leaked, leaked
 
 
 def test_a_label_header_the_client_sends_changes_nothing(gateway, keys):
@@ -544,6 +565,7 @@ def test_a_key_with_tags_neither_lists_nor_calls_the_docs_fetcher(gateway, keys,
     assert refused["error"]["message"].startswith("internet_tool_public_only"), refused
 
 
+@pytest.mark.usefixtures("gateway")
 def test_a_pod_with_the_docs_fetchers_labels_reaches_only_listed_hosts_through_the_proxy():
     pod = {
         "apiVersion": "v1",
