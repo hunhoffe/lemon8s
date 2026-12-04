@@ -14,7 +14,7 @@ Issues are labeled as Lemonade's are. To find a first contribution, filter by `g
 
 - **Kind,** one per issue, which the issue forms set: `bug`, `enhancement`, or `documentation`.
 - **Size,** on issues ready to pick up: `size::small`, 4 hours of work or less; `size::medium`, 1 to 2 days; or `size::large`, 2 to 5 days.
-- **Area,** one or more: `area::chart`, `area::gateway`, `area::control` (control, its custom resource definitions, and the policy crate), `area::cli`, `area::agents` (deploy/coder and the agents playbook), and `area::ci` (.github and the test tooling). Pull requests get theirs, and `documentation` for docs, automatically from the files they change.
+- **Area,** one or more: `area::chart`, `area::gateway`, `area::control` (control, its custom resource definitions, and the policy crate), `area::cli`, `area::tools` (the code runner, the docs fetcher, and their templates), `area::agents` (deploy/coder and the agents playbook), and `area::ci` (.github and the test tooling). Pull requests get theirs, and `documentation` for docs, automatically from the files they change.
 - **`good first issue`:** suits a first contribution, needs no GPU, and says how to check the result.
 - **`rfc:open-for-comment`:** a design in [docs/proposals](../docs/proposals), open for discussion before anyone builds it.
 - **`help wanted`:** outside experience or hardware would help.
@@ -65,6 +65,7 @@ out=$(mktemp -d)
 every=deploy/chart/lemonnetes/tests/all-values.yaml
 helm lint --strict deploy/chart/lemonnetes --set "deviceGroups={992}" --set gateway.enabled=false
 helm lint --strict deploy/chart/lemonnetes -f "$every"
+helm lint --strict deploy/chart/lemonnetes -f deploy/chart/lemonnetes/tests/hosts-values.yaml --kube-version 1.37.2
 catalog=$(docker run --rm -i "$(pin docker.io/mikefarah/yq:)" -o=json -I=0 .models < deploy/chart/lemonnetes/catalog.yaml)
 helm lint --strict deploy/chart/lemonnetes --set gateway.enabled=false --set "deviceGroups={992}" \
   --set "gateway.apiServer.cidrs={192.0.2.1/32}" --set "gateway.apiServer.ports={6443}" --set-json "models=$catalog"
@@ -72,12 +73,14 @@ helm lint --strict deploy/chart/lemonnetes --set gateway.enabled=false --set "de
   helm template lemonade deploy/chart/lemonnetes --set "deviceGroups={992}" --set gateway.enabled=false
   echo ---
   helm template lemonade deploy/chart/lemonnetes -f "$every" | tee "$out/every.yaml"
+  echo ---
+  helm template lemonade deploy/chart/lemonnetes -f deploy/chart/lemonnetes/tests/hosts-values.yaml --kube-version 1.37.2
 } > "$out/chart.yaml"
 helm template lemonade deploy/chart/lemonnetes -f "$every" | diff "$out/every.yaml" -
 crds=$(pin https://raw.githubusercontent.com/datreeio/)
 for kubernetes in 1.35.0 1.36.0 1.37.2; do
   docker run --rm -i "$(pin ghcr.io/yannh/kubeconform:)" -strict -summary -kubernetes-version "$kubernetes" \
-    -schema-location default -schema-location "$crds" -skip Model,ModelDeployment - < "$out/chart.yaml"
+    -schema-location default -schema-location "$crds" -skip Model,ModelDeployment,Tool,SandboxTemplate,SandboxWarmPool - < "$out/chart.yaml"
 done
 docker build --target tools -t l8s-workspace-tools deploy/coder/claude-code
 docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD/deploy/chart:/chart" -w /chart \
@@ -95,7 +98,7 @@ docker run --rm -v "$PWD:/repo" -w /repo --entrypoint shellcheck "$(pin docker.i
 docker run --rm -v "$PWD:/repo:ro" -w /repo "$(pin ghcr.io/zizmorcore/zizmor:)" --offline .
 ```
 
-In K3s, the end-to-end tests run after an upgrade: the job installs the base branch's chart, downloads a model, applies the pull request's custom resource definitions, and upgrades to its chart, with the gateway, using the [playbook's](../docs/playbooks/lemonade-on-kubernetes.md#change-a-setting) command for running on the CPU only. It then installs the PodMonitor CRD and turns on the chart's PodMonitor with the playbook's command. After the tests, it rolls back, upgrades again, uninstalls, and installs again, checking that the model stays on its volume throughout and the keys stay the same until the uninstall. So a chart change must keep what an install of `main`'s chart relies on: the values `main` accepts, the selector labels, the PersistentVolumeClaim's name, and the Secret's name and keys. A change that has to break one of these starts with an issue. To try an upgrade yourself, in a test cluster with the namespace from the README's step 3, pinning the context as CI does:
+In K3s, the end-to-end tests run after an upgrade: the job installs the base branch's chart, downloads a model, applies the pull request's custom resource definitions, and upgrades to its chart, with the gateway, using the [playbook's](../docs/playbooks/lemonade-on-kubernetes.md#change-a-setting) command for running on the CPU only. It then installs the PodMonitor CRD and turns on the chart's PodMonitor with the playbook's command. After the tests, it rolls back, upgrades again, uninstalls, and installs again, checking that the model stays on its volume throughout and the keys stay the same until the uninstall. So a chart change must keep what an install of `main`'s chart relies on: the values `main` accepts, the selector labels, the PersistentVolumeClaim's name, and the Secret's name and keys. A change that has to break one of these starts with an issue. To try an upgrade yourself, in a test cluster with a namespace `lemonade` labeled `pod-security.kubernetes.io/enforce=restricted`, as the run on kind below makes it:
 
 ```bash
 base=$(mktemp -d)
