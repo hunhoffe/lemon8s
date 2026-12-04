@@ -6,8 +6,8 @@
 set -euo pipefail
 
 tr -d '\r' < docs/playbooks/dashboards.md | sed -n '/^## Install Prometheus and Perses$/,/^## Open it$/p' |
-  grep '^helm ' > "$RUNNER_TEMP/dashboards.sh"
-[ "$(grep -c . "$RUNNER_TEMP/dashboards.sh")" = 3 ]
+  awk '/^```$/{code = 0} code{print} /^```bash$/{code = 1}' > "$RUNNER_TEMP/dashboards.sh"
+[ "$(grep -c . "$RUNNER_TEMP/dashboards.sh")" = 7 ]
 bash -e "$RUNNER_TEMP/dashboards.sh"
 # The playbook's upgrade starts a new Lemonade, whose own metrics start empty until its next answer: one short chat
 # completion on each engine fills them, as a person's first request would.
