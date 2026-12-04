@@ -58,10 +58,10 @@ Run these on the server, from the repository's root.
 
 ### The coding task
 
-The task is a chart change with tests, which the workspace can check offline. Paste it into Claude Code as it is:
+The task is [issue 67](https://github.com/lemonade-sdk/lemonnetes/issues/67), a chart change with tests, which the workspace can check offline. Paste it into Claude Code as it is:
 
 ```text
-Fix this issue in this repository. The workspace has no internet, so here is its text:
+Fix issue 67 of this repository. The workspace has no internet, so here is its text:
 
 ---
 # Let operators add annotations and labels to Lemonnetes's pods
@@ -86,7 +86,7 @@ Work in this order:
 4. Check that values.schema.json still parses as JSON: with the code-runner_run tool, which runs a program in a sandbox with no network, load the file's content with Python's json module, passing the content in the program.
 5. Run `helm unittest deploy/chart/lemonnetes`, the `helm lint --strict` commands and the two-renders check from CONTRIBUTING.md's chart section (skip the catalog lint, which needs yq, and kubeconform, which needs the internet), and `typos`. All must pass.
 6. Commit on the current branch, chart-pod-annotations, with a short message.
-7. Write a pull request description to ~/pr.md: what changed, and how it was tested.
+7. Write a pull request description to ~/pr.md: what changed, how it was tested, and "Fixes #67".
 ```
 
 Review the branch before you push it, as [Work on a repository](agents-with-coder.md#work-on-a-repository) step 4 says, and write the pull request in your own words, as [CONTRIBUTING.md](../../.github/CONTRIBUTING.md#ai-tools) asks.
