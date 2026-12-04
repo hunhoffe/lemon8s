@@ -1,6 +1,7 @@
 # The gateway's image: docker build -t l8s-gateway crates
 # The CLI alone: docker build --target cli --output <directory> crates
 # The CLI for Windows: docker build --target cli-windows --output <directory> crates, or cli-windows-arm64 for Arm
+# The gateway for Windows nodes: docker build --target gateway-windows --output <directory> crates
 # The third-party notices alone: docker build --target notices --output <directory> crates
 # The image and the Linux CLI cross-compile, so --platform linux/amd64,linux/arm64 builds both on either.
 FROM --platform=$BUILDPLATFORM docker.io/library/rust:1.100.0-slim-trixie@sha256:6f14b2b4b278ec0d50aa1d69541c304ce0f95e0f6268487aa9924af1c2e9aebe AS rust
@@ -68,6 +69,12 @@ RUN cargo build --release --locked -p cli --target x86_64-pc-windows-gnu
 
 FROM scratch AS cli-windows
 COPY --from=build-windows /src/target/x86_64-pc-windows-gnu/release/l8s.exe /l8s.exe
+
+FROM build-windows AS build-gateway-windows
+RUN cargo build --release --locked -p gateway --target x86_64-pc-windows-gnu
+
+FROM scratch AS gateway-windows
+COPY --from=build-gateway-windows /src/target/x86_64-pc-windows-gnu/release/l8s-gateway.exe /l8s-gateway.exe
 
 # Rust's gnullvm targets expect LLVM's MinGW toolchain, whose libunwind zig also provides. -Brepro is
 # LLD's --no-insert-timestamp.

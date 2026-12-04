@@ -36,7 +36,10 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::server::graceful::GracefulShutdown;
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
+#[cfg(unix)]
 use tokio::signal::unix::{SignalKind, signal};
+#[cfg(windows)]
+use tokio::signal::windows::ctrl_shutdown;
 use tokio::sync::Semaphore;
 use tokio_rustls::TlsAcceptor;
 use tracing_appender::non_blocking::{NonBlockingBuilder, WorkerGuard};
@@ -157,7 +160,11 @@ async fn run() -> Result<(), String> {
         .map_err(|e| format!("{HEALTH}: {e}"))?;
     tokio::spawn(serve_health(health));
     tracing::info!(listen = %LISTEN, health = %HEALTH, "serving");
+    #[cfg(unix)]
     let mut terminate = signal(SignalKind::terminate()).map_err(|e| e.to_string())?;
+    // Windows asks a container's processes to stop with CTRL_SHUTDOWN_EVENT, where Linux sends SIGTERM.
+    #[cfg(windows)]
+    let mut terminate = ctrl_shutdown().map_err(|e| e.to_string())?;
     let graceful = GracefulShutdown::new();
     let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let sources = Sources::new(per_source);
