@@ -36,7 +36,7 @@ gh attestation verify l8s-linux-amd64 --repo lemonade-sdk/lemonnetes --signer-wo
 
 `SHA256SUMS` lists every file's SHA-256, for `sha256sum -c SHA256SUMS --ignore-missing`. The images are attested too: verify `oci://ghcr.io/lemonade-sdk/l8s-gateway:0.1.0-alpha` and `oci://ghcr.io/lemonade-sdk/l8s-docs-fetch:0.1.0-alpha` the same way. Each architecture's image, under its own digest, has its provenance attested too, and an attested SPDX SBOM, which lists the Rust crates in the gateway or the Python packages in the docs fetcher; [THIRD-PARTY.md](../../THIRD-PARTY.md) lists the rest of each image. Each CLI file has an attested SPDX SBOM of its Rust crates too. The images' and the chart's attestations are also pushed to ghcr.io, beside what they attest, for tools that read them there; `gh attestation verify --bundle-from-oci` checks those copies.
 
-Verifying protects you from a file that didn't come from an admin's release: only the Release workflow, run for a `v*` tag, makes these attestations. That rests on the repository's settings, which [RELEASING.md](../../.github/RELEASING.md) lists: only admins can create `v*` tags, a published release can't change, and the `release` environment needs an admin's approval.
+Verifying protects you from a file that didn't come from an admin's release: only the Release workflow, run for a `v*` tag, makes these attestations. That rests on the repository's settings, which [RELEASING.md](../../.github/RELEASING.md#one-time-settings) lists: only admins can create `v*` tags, a published release can't change, and the `release` environment needs an admin's approval.
 
 ## Point kubectl and Helm at the cluster
 

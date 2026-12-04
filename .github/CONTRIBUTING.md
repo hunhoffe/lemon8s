@@ -63,7 +63,7 @@ A CLI built this way has no release, so `l8s install` needs `--chart`; a release
 
 ## Tests
 
-A pull request merges once the **Checks** job passes, which needs the checks in the next three sections. On your first pull request, a maintainer approves the checks before they start.
+A pull request merges once the **Checks** job passes, which needs the checks in the next three sections, and [the release's dry run](#the-releases-dry-run) passes too, as its **Package the chart, and check the release's files** job shows. On your first pull request, a maintainer approves the checks before they start.
 
 ### What every pull request runs
 
@@ -296,7 +296,7 @@ CI runs the end-to-end tests only on the CPU, so a pull request that changes the
 
 A pin by hand changes with its checksum or digest. A new Rust or zig, or a new MinGW-w64 or GCC in the Dockerfile's Debian, also updates [about.hbs](../crates/about.hbs)'s versions and license texts. Keep kind, the schema check, and the chart's `kubeVersion` on the oldest supported Kubernetes.
 
-Admins release from the browser, as [RELEASING.md](RELEASING.md) describes. Every pull request checks that the chart's version is an alpha, and that the README and the playbooks use it everywhere: in the chart's `--version`, the CLI's downloads, and the tag the agents demo clones.
+Admins release from the browser, as [RELEASING.md](RELEASING.md) describes. Every pull request checks that the chart's version is an alpha, and that the README and the playbooks use it everywhere, such as in the chart's `--version`, the CLI's downloads, and the tag the agents demo clones.
 
 ## AI tools
 
