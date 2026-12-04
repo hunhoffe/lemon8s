@@ -25,7 +25,6 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
-use control::crd::definitions;
 use k8s_openapi::jiff::SignedDuration;
 
 use crate::config::{Flags, Settings};
@@ -162,8 +161,6 @@ enum Command {
         #[arg(long, value_name = "NODE")]
         host: Option<String>,
     },
-    /// Print the custom resource definitions.
-    Crds,
 }
 
 #[derive(Subcommand)]
@@ -283,16 +280,8 @@ async fn run(cli: Cli) -> Result<ExitCode, String> {
         release,
         ..Flags::default()
     };
-    if let Command::Crds = cli.command {
-        for definition in definitions() {
-            let json = serde_json::to_string_pretty(&definition).map_err(|e| e.to_string())?;
-            println!("---\n{json}");
-        }
-        return Ok(ExitCode::SUCCESS);
-    }
     let settings = Settings::of_process(cli.command.flags(base))?;
     match cli.command {
-        Command::Crds => {}
         Command::Install {
             models,
             cpu,

@@ -224,9 +224,6 @@ jobs:
           cargo test -p control --features shuttle --lib --locked
           cargo test -p gateway --features shuttle --bins --locked
 
-      - name: The chart's custom resource definitions are control's
-        run: cargo run -q --locked -p cli -- crds | diff - ../deploy/chart/lemonnetes/crds/l8s.yaml
-
       - name: Kind
         timeout-minutes: 10
         run: bash ../.github/scripts/cluster.sh kind

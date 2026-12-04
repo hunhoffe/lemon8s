@@ -272,7 +272,7 @@ rust cargo test --workspace --locked --test kube -- --ignored
 kind delete cluster --name l8s-test --kubeconfig /tmp/l8s-cargo/kubeconfig
 ```
 
-CI fails if the chart's [custom resource definitions](../deploy/chart/lemonnetes/crds) differ from control's: `rust cargo run -q --locked -p cli -- crds | diff - deploy/chart/lemonnetes/crds/l8s.yaml`. After changing control's types, write them with `rust cargo run -q --locked -p cli -- crds > deploy/chart/lemonnetes/crds/l8s.yaml`. The gateway's image and the CLI build from the [Dockerfile](../crates/Dockerfile).
+The tests fail if the chart's [custom resource definitions](../deploy/chart/lemonnetes/crds) differ from control's. After changing control's types, write them with `rust env L8S_BLESS=1 cargo test -p control --locked --test crds`. The gateway's image and the CLI build from the [Dockerfile](../crates/Dockerfile).
 
 CI runs the end-to-end tests only on the CPU, so a pull request that changes the chart states the GPU backends and hardware they passed on, installed with `--set backend=<name>` and run with `--backend <name>`. Without a GPU, say so, and a maintainer will run them.
 

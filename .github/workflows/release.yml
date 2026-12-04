@@ -311,18 +311,11 @@ jobs:
           merge-multiple: true
           path: ${{ runner.temp }}/cli
 
-      - name: It prints the chart's custom resource definitions
-        env:
-          FILE: ${{ matrix.file }}
-        run: |
-          chmod +x "$RUNNER_TEMP/cli/$FILE"
-          # Windows checks the chart out with CRLF.
-          diff <("$RUNNER_TEMP/cli/$FILE" crds) <(tr -d '\r' < deploy/chart/lemonnetes/crds/l8s.yaml)
-
       - name: Its install defaults to this release's chart
         env:
           FILE: ${{ matrix.file }}
         run: |
+          chmod +x "$RUNNER_TEMP/cli/$FILE"
           version=$(tr -d '\r' < deploy/chart/lemonnetes/Chart.yaml | sed -n 's/^version: //p')
           "$RUNNER_TEMP/cli/$FILE" install --dry-run --no-k3s --cpu | tee "$RUNNER_TEMP/plan"
           grep -qF "oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version $version " "$RUNNER_TEMP/plan"
