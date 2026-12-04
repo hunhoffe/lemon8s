@@ -378,12 +378,15 @@ jobs:
       - name: The agents playbook's demo, with CI's own workspace in place of Claude Code's
         if: matrix.shard == 'apps'
         timeout-minutes: 20
-        run: bash deploy/coder/demo.sh --distribution k3s --workspace tests/e2e/workspace --gateway-image l8s-gateway:ci --release lemonade
+        run: |
+          source .github/scripts/annotate-failures.sh 'demo'
+          bash deploy/coder/demo.sh --distribution k3s --workspace tests/e2e/workspace --gateway-image l8s-gateway:ci --release lemonade
 
       - name: The Connect apps playbook's Open WebUI as written, an answer through its API, and what its pod reaches
         if: matrix.shard == 'apps'
         timeout-minutes: 20
         run: |
+          source .github/scripts/annotate-failures.sh 'Open WebUI'
           script=$RUNNER_TEMP/open-webui.sh
           awk '/^## /{on = $0 == "## Open WebUI"} on && /^   ```$/{code = 0} on && code{print substr($0, 4)} on && /^   ```bash$/{code = 1}' docs/playbooks/connect-apps.md > "$script"
           grep -qF 'helm install open-webui ' "$script" ||
@@ -438,7 +441,9 @@ jobs:
       - name: The dashboards playbook's Prometheus and Perses, and data for each of the dashboard's queries
         if: matrix.shard == 'apps'
         timeout-minutes: 10
-        run: bash .github/scripts/dashboards.sh
+        run: |
+          source .github/scripts/annotate-failures.sh 'dashboards'
+          bash .github/scripts/dashboards.sh
 
       - name: Roll back to the base chart
         if: matrix.shard == 'upgrade' && steps.base.outputs.chart
@@ -621,12 +626,16 @@ jobs:
       - name: The agents playbook's demo, with CI's own workspace in place of Claude Code's
         if: matrix.shard == 'apps'
         timeout-minutes: 20
-        run: bash deploy/coder/demo.sh --distribution k3s --workspace tests/e2e/workspace --workspace-image l8s-workspace:ci --gateway-image l8s-gateway:ci --release lemonade
+        run: |
+          source .github/scripts/annotate-failures.sh 'demo'
+          bash deploy/coder/demo.sh --distribution k3s --workspace tests/e2e/workspace --workspace-image l8s-workspace:ci --gateway-image l8s-gateway:ci --release lemonade
 
       - name: The dashboards playbook's Prometheus and Perses, and data for each of the dashboard's queries
         if: matrix.shard == 'apps'
         timeout-minutes: 10
-        run: bash .github/scripts/dashboards.sh
+        run: |
+          source .github/scripts/annotate-failures.sh 'dashboards'
+          bash .github/scripts/dashboards.sh
 
       - name: Cluster state
         if: ${{ !success() }}
@@ -865,7 +874,9 @@ jobs:
         env:
           KIND_CLUSTER_NAME: l8s
           K0S: docker exec -i k0s k0s
-        run: bash deploy/coder/demo.sh --distribution "$FLAVOR" --workspace tests/e2e/workspace --gateway-image l8s-gateway:ci --release lemonade
+        run: |
+          source .github/scripts/annotate-failures.sh 'demo'
+          bash deploy/coder/demo.sh --distribution "$FLAVOR" --workspace tests/e2e/workspace --gateway-image l8s-gateway:ci --release lemonade
 
       - name: Cluster state
         if: ${{ !success() }}
@@ -922,7 +933,9 @@ jobs:
 
       - name: The agents playbook's demo, with CI's own workspace in place of Claude Code's, its engine on one of the hosts
         timeout-minutes: 20
-        run: bash deploy/coder/demo.sh --distribution k3d --workspace tests/e2e/workspace --gateway-image l8s-gateway:ci --release lemonade
+        run: |
+          source .github/scripts/annotate-failures.sh 'demo'
+          bash deploy/coder/demo.sh --distribution k3d --workspace tests/e2e/workspace --gateway-image l8s-gateway:ci --release lemonade
 
       - name: Cluster state
         if: ${{ !success() }}
