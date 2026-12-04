@@ -1,0 +1,301 @@
+name: Footprint
+
+# What K3s and Lemonnetes take in memory, CPU, and disk beside Lemonade alone, on a hosted runner's CPU,
+# each scenario measured idle and under light load, three runners at once. Results are notices and the
+# step summary; the raw samples are the artifact.
+on:
+  workflow_dispatch:
+  # A workflow_dispatch workflow shows Run workflow only once it's on the default branch.
+  push:
+    branches: [footprint]
+
+permissions:
+  contents: read
+
+env:
+  HELM_VERSION: v4.3.2
+  MODEL: Qwen3-0.6B
+  IDLE_SECONDS: "300"
+  SAMPLE_SECONDS: "180"
+  LOAD_SECONDS: "120"
+  INTERVAL_SECONDS: "10"
+  CONCURRENCY: "4"
+  MAX_TOKENS: "32"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  footprint:
+    name: Footprint, run ${{ matrix.run }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1, 2, 3]
+    env:
+      RUN: ${{ matrix.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+          checksum-policy: required
+
+      - name: The runner, and l8s install's K3s version, script checksum, and flags
+        run: |
+          results=$RUNNER_TEMP/footprint
+          mkdir -p "$results"
+          rs=crates/cli/src/install.rs
+          k3s_version=$(sed -n 's/^pub const K3S_VERSION: &str = "\(.*\)";$/\1/p' "$rs")
+          k3s_sha256=$(grep -A1 '^pub const K3S_INSTALL_SH_SHA256' "$rs" | sed -n 's/^ *"\([0-9a-f]\{64\}\)";$/\1/p')
+          k3s_exec=$(grep -o 'INSTALL_K3S_EXEC=[^"]*' "$rs")
+          lemonade_image=$(sed -n 's/^image: //p' deploy/chart/lemonnetes/values.yaml)
+          [ -n "$k3s_version" ] && [ -n "$k3s_sha256" ] && [ "$(grep -c 'INSTALL_K3S_EXEC=' "$rs")" = 1 ] && [ -n "$lemonade_image" ]
+          {
+            echo "RESULTS=$results"
+            echo "K3S_VERSION=$k3s_version"
+            echo "K3S_INSTALL_SHA256=$k3s_sha256"
+            echo "K3S_EXEC=$k3s_exec"
+            echo "LEMONADE_IMAGE=$lemonade_image"
+          } >> "$GITHUB_ENV"
+          jq -n \
+            --arg commit "$GITHUB_SHA" \
+            --arg runner "$ImageOS $ImageVersion, $(lscpu | sed -n 's/^Model name: *//p'), $(nproc) CPUs, $(free -m | awk '/^Mem:/ {print $2}') MiB, kernel $(uname -r), $(stat -fc %T /sys/fs/cgroup)" \
+            --arg docker "$(docker version -f '{{.Server.Version}}')" \
+            --arg k3s "$k3s_version, install.sh sha256 $k3s_sha256, $k3s_exec" \
+            --arg lemonade "$lemonade_image" \
+            --arg model "$MODEL, catalog.yaml's pin, llama.cpp on the CPU; one engine, ctx_size 4096 x engineParallel 4, as the chart sets it" \
+            --arg idle "$IDLE_SECONDS s idle after a warm-up of 8 requests (4 at once) and a page-cache drop, then $SAMPLE_SECONDS s sampled every $INTERVAL_SECONDS s" \
+            --arg load "$CONCURRENCY requests at once for $LOAD_SECONDS s (after 10 s of ramp), max_tokens $MAX_TOKENS, one fixed 8-word prompt, non-streamed, each answer checked for tokens" \
+            --arg memory "host: MemTotal - MemAvailable; cgroup v2: memory.current - inactive_file (working set) and anon; processes: smaps_rollup Pss and Rss summed by command name" \
+            --arg cpu "host: /proc/stat non-idle share x CPUs, per interval; cgroup v2: cpu.stat usage_usec; processes: utime + stime" \
+            --arg disk "du -sB1 -x; images as K3s's crictl and Docker report them" \
+            --arg timing "wall clock, date +%s.%N and Python's time.time()" \
+            '$ARGS.named' > "$results/environment.json"
+          echo '{}' > "$results/timing.json"
+          cat "$results/environment.json"
+
+      - name: Build the CLI, the gateway's and the docs fetcher's images, and the chart with the gateway's image pinned, as the README job does
+        timeout-minutes: 45
+        run: |
+          version=$(sed -n 's/^version: //p' deploy/chart/lemonnetes/Chart.yaml)
+          docker build --target cli --build-arg "L8S_VERSION=$version" --output "$RUNNER_TEMP/bin" crates
+          docker build -t l8s-gateway:ci crates
+          docker build -t l8s-docs-fetch:ci deploy/docs-fetch
+          docker save l8s-gateway:ci -o "$RUNNER_TEMP/gateway.tar"
+          values=deploy/chart/lemonnetes/values.yaml
+          [ "$(grep -c '^  image: ""$' "$values")" = 1 ]
+          sed -i 's|^  image: ""$|  image: l8s-gateway:ci|' "$values"
+          helm package deploy/chart/lemonnetes -d "$RUNNER_TEMP"
+          echo "CHART=$RUNNER_TEMP/lemonnetes-$version.tgz" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          docker pull "$LEMONADE_IMAGE"
+          docker builder prune -af
+          docker image ls
+
+      - name: 0. The runner idle
+        timeout-minutes: 15
+        run: |
+          sudo python3 -I .github/scripts/footprint.py scenario --label runner --dir "$RESULTS" \
+            --idle "$IDLE_SECONDS" --seconds "$SAMPLE_SECONDS" --interval "$INTERVAL_SECONDS"
+
+      - name: 1. Lemonade alone in Docker, with the chart's image, settings, model, and engine
+        timeout-minutes: 30
+        run: |
+          config=$RUNNER_TEMP/lemonade-config
+          data=$RUNNER_TEMP/lemonade-data
+          mkdir -p "$config"
+          sudo install -d -o 10001 -g 10001 "$data"
+          # The same values l8s install --cpu --model sets; helm template can't read the cluster, so it gets the rest.
+          helm template lemonade "$CHART" --namespace lemonade \
+            --set-json "models=[\"$MODEL\"]" --set-json 'devices={"amd.com/gpu":0}' --set-json 'backend="cpu"' \
+            --set-json 'gateway.apiServer={"cidrs":["10.43.0.1/32"],"ports":[6443]}' --set clusterDNS.serviceIP=10.43.0.10 --set node=footprint \
+            --show-only templates/configmap.yaml > "$config/configmap.yaml"
+          docker run --rm -i "$(grep -om1 'docker.io/mikefarah/yq:[^ ]*' .github/pins/Dockerfile)" -o json '.data' < "$config/configmap.yaml" > "$config/data.json"
+          for name in $(jq -r 'keys[]' "$config/data.json"); do
+            jq -j --arg name "$name" '.[$name]' "$config/data.json" > "$config/$name"
+          done
+          jq '.offline = false' "$config/defaults.json" > "$config/download.json"
+          engine=$(jq -r .model_name "$config/engine-0.json")
+          cat "$config/defaults.json" "$config/model-0.json" "$config/engine-0.json"
+          # The download Job's import, then the pod's start, with Lemonade's saved settings cleared as the chart clears them.
+          cat > "$config/import.sh" <<'EOF'
+          set -eu
+          lemond --host 127.0.0.1 --port 13305 --no-broadcast &
+          curl -q -sf --retry 60 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:13305/live
+          lemonade import /etc/lemonade/model-0.json
+          lemonade import /etc/lemonade/engine-0.json
+          EOF
+          cat > "$config/serve.sh" <<'EOF'
+          set -eu
+          config=$HOME/.config/lemonade/config.json
+          [ ! -e "$config" ] || perl -MJSON::PP -0777 -i -pe '$c = eval { decode_json($_) }; if (ref $c eq "HASH") { delete @$c{qw(offline model_catalogs telemetry cloud_providers)}; $_ = JSON::PP->new->pretty->canonical->encode($c) }' "$config"
+          exec lemond --host 0.0.0.0 --no-broadcast
+          EOF
+          docker run --rm --user 10001:10001 --network host -v "$data:/var/lib/lemonade" -v "$config:/etc/lemonade:ro" \
+            -e HOME=/var/lib/lemonade -e LEMONADE_DEFAULTS_PATH=/etc/lemonade/download.json \
+            --entrypoint sh "$LEMONADE_IMAGE" /etc/lemonade/import.sh
+          key=$(openssl rand -hex 24)
+          echo "::add-mask::$key"
+          admin=$(openssl rand -hex 24)
+          echo "::add-mask::$admin"
+          id=$(docker run -d --name lemonade --user 10001:10001 --network host --cap-drop ALL --security-opt no-new-privileges \
+            -v "$data:/var/lib/lemonade" -v "$config:/etc/lemonade:ro" \
+            -e HOME=/var/lib/lemonade -e LEMONADE_DEFAULTS_PATH=/etc/lemonade/defaults.json \
+            -e "LEMONADE_API_KEY=$key" -e "LEMONADE_ADMIN_API_KEY=$admin" -e radv_clear_lds=true \
+            --entrypoint sh "$LEMONADE_IMAGE" /etc/lemonade/serve.sh)
+          curl -q -sf --retry 120 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:13305/live
+          sudo python3 -I .github/scripts/footprint.py scenario --label baseline --dir "$RESULTS" \
+            --idle "$IDLE_SECONDS" --seconds "$SAMPLE_SECONDS" --load-seconds "$LOAD_SECONDS" --interval "$INTERVAL_SECONDS" \
+            --docker "lemonade=$id" --url http://127.0.0.1:13305/v1 --key "$key" --model "$engine" \
+            --concurrency "$CONCURRENCY" --max-tokens "$MAX_TOKENS" --path "$data" --docker-image "$LEMONADE_IMAGE"
+          docker logs --tail 20 lemonade
+          docker rm -f lemonade
+
+      - name: 2. K3s alone, from K3s's install script with l8s install's flags
+        timeout-minutes: 20
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/k3s-install.sh" "https://raw.githubusercontent.com/k3s-io/k3s/$K3S_VERSION/install.sh"
+          echo "$K3S_INSTALL_SHA256  $RUNNER_TEMP/k3s-install.sh" | sha256sum -c -
+          sudo env "INSTALL_K3S_VERSION=$K3S_VERSION" "$K3S_EXEC" sh "$RUNNER_TEMP/k3s-install.sh"
+          mkdir -p ~/.kube
+          (umask 077 && sudo k3s kubectl config view --raw | tee ~/.kube/config >/dev/null)
+          kubectl wait --for=condition=Ready node --all --timeout=5m
+          for deployment in coredns local-path-provisioner metrics-server; do
+            kubectl -n kube-system wait --for=create "deploy/$deployment" --timeout=3m
+            kubectl -n kube-system rollout status "deploy/$deployment" --timeout=5m
+          done
+          kubectl get pods -A -o wide
+          sudo python3 -I .github/scripts/footprint.py scenario --label k3s --dir "$RESULTS" \
+            --idle "$IDLE_SECONDS" --seconds "$SAMPLE_SECONDS" --interval "$INTERVAL_SECONDS" \
+            --kubeconfig ~/.kube/config --k3s
+
+      - name: 3. K3s and Lemonnetes's defaults, from l8s install, with the time to the first answer
+        timeout-minutes: 45
+        run: |
+          start=$(date +%s.%N)
+          L8S_CHART=$CHART l8s install --cpu --image-archive "$RUNNER_TEMP/gateway.tar" --model "$MODEL"
+          installed=$(date +%s.%N)
+          l8s user add ana
+          key=$(l8s key create --user ana)
+          echo "::add-mask::$key"
+          eval "$(L8S_KEY=$key l8s env)"
+          answered=$(python3 -I .github/scripts/footprint.py first-answer --url "$OPENAI_BASE_URL" --key "$key" --ca "$L8S_CA" \
+            --model "$MODEL" --max-tokens "$MAX_TOKENS" --since "$start")
+          jq --arg installed "$(awk -v a="$installed" -v b="$start" 'BEGIN {printf "%.1f", a - b}')" --arg answered "$answered" \
+            '. + {"l8s install, K3s rerun and model download included, s": $installed, "l8s install to first answer, s": $answered}' \
+            "$RESULTS/timing.json" > "$RUNNER_TEMP/timing.json"
+          mv "$RUNNER_TEMP/timing.json" "$RESULTS/timing.json"
+          kubectl get pods -A -o wide
+          sudo python3 -I .github/scripts/footprint.py scenario --label defaults --dir "$RESULTS" \
+            --idle "$IDLE_SECONDS" --seconds "$SAMPLE_SECONDS" --load-seconds "$LOAD_SECONDS" --interval "$INTERVAL_SECONDS" \
+            --kubeconfig ~/.kube/config --url "$OPENAI_BASE_URL" --key "$key" --ca "$L8S_CA" --model "$MODEL" \
+            --concurrency "$CONCURRENCY" --max-tokens "$MAX_TOKENS" --k3s
+
+      - name: Cold start, from helm install to the first answer, with the images and the model already on the host
+        timeout-minutes: 30
+        run: |
+          helm -n lemonade get values lemonade -o yaml > "$RUNNER_TEMP/values.yaml"
+          cat "$RUNNER_TEMP/values.yaml"
+          helm -n lemonade uninstall lemonade --wait --timeout 10m
+          kubectl -n lemonade wait --for=delete deploy/lemonade deploy/lemonade-gateway --timeout=10m
+          kubectl -n lemonade get pvc lemonade-models
+          start=$(date +%s.%N)
+          helm upgrade --install lemonade "$CHART" --namespace lemonade -f "$RUNNER_TEMP/values.yaml" --timeout 30m
+          installed=$(date +%s.%N)
+          l8s user add ana
+          key=$(l8s key create --user ana)
+          echo "::add-mask::$key"
+          # Until ServiceLB gives the new Service its address, l8s env offers localhost.
+          until out=$(L8S_KEY=$key l8s env) && [[ $out != *"://localhost:"* ]]; do sleep 1; done
+          eval "$out"
+          answered=$(python3 -I .github/scripts/footprint.py first-answer --url "$OPENAI_BASE_URL" --key "$key" --ca "$L8S_CA" \
+            --model "$MODEL" --max-tokens "$MAX_TOKENS" --since "$start")
+          jq --arg installed "$(awk -v a="$installed" -v b="$start" 'BEGIN {printf "%.1f", a - b}')" --arg answered "$answered" \
+            '. + {"helm install, cold, s": $installed, "helm install to first answer, cold, s": $answered}' \
+            "$RESULTS/timing.json" > "$RUNNER_TEMP/timing.json"
+          mv "$RUNNER_TEMP/timing.json" "$RESULTS/timing.json"
+          cat "$RESULTS/timing.json"
+          kubectl -n lemonade logs job/lemonade-download --tail=20 || true
+
+      - name: 4. With shared tools, as the shared tools playbook turns them on, with the docs fetcher
+        timeout-minutes: 40
+        env:
+          AGENT_SANDBOX: https://github.com/kubernetes-sigs/agent-sandbox/releases/download/v1.0.12/sandbox-with-extensions.yaml
+          AGENT_SANDBOX_SHA256: 1fe83dff2536a643edf7d001c4585d77155176f6d570204f408159d9ac9d0fe5
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/agent-sandbox.yaml" "$AGENT_SANDBOX"
+          echo "$AGENT_SANDBOX_SHA256  $RUNNER_TEMP/agent-sandbox.yaml" | sha256sum -c
+          sed -i 's#image: registry.k8s.io/agent-sandbox/agent-sandbox-controller:v1.0.12$#&@sha256:b0ee91a42129919179baf5f429979fee3ab1a3dac6855110b4648a6ff4b44103#' "$RUNNER_TEMP/agent-sandbox.yaml"
+          kubectl apply --server-side -f "$RUNNER_TEMP/agent-sandbox.yaml"
+          kubectl -n agent-sandbox-system create configmap agent-sandbox-config --from-literal=allowed-label-domains=l8s.io
+          kubectl -n agent-sandbox-system rollout restart deploy/agent-sandbox-controller
+          kubectl -n agent-sandbox-system rollout status deploy/agent-sandbox-controller --timeout=5m
+          bash .github/scripts/load-image.sh k3s l8s-docs-fetch:ci
+          helm -n lemonade upgrade lemonade "$CHART" --reset-then-reuse-values --timeout 30m \
+            --set tools.enabled=true --set tools.docsFetch.image=l8s-docs-fetch:ci \
+            --set-json 'tools.docsFetch.hosts=["kubernetes.io","helm.sh","docs.github.com"]'
+          kubectl -n lemonade rollout status deploy/lemonade --timeout=15m
+          kubectl -n lemonade rollout status deploy/lemonade-gateway --timeout=5m
+          kubectl -n lemonade wait --for=create tool/code-runner tool/docs-fetch --timeout=5m
+          kubectl -n lemonade wait --for=condition=Ready tool/code-runner tool/docs-fetch --timeout=5m
+          kubectl -n lemonade get tools
+          key=$(l8s key create --user ana)
+          echo "::add-mask::$key"
+          eval "$(L8S_KEY=$key l8s env)"
+          kubectl get pods -A -o wide
+          sudo python3 -I .github/scripts/footprint.py scenario --label tools --dir "$RESULTS" \
+            --idle "$IDLE_SECONDS" --seconds "$SAMPLE_SECONDS" --load-seconds "$LOAD_SECONDS" --interval "$INTERVAL_SECONDS" \
+            --kubeconfig ~/.kube/config --url "$OPENAI_BASE_URL" --key "$key" --ca "$L8S_CA" --model "$MODEL" \
+            --concurrency "$CONCURRENCY" --max-tokens "$MAX_TOKENS" --k3s
+          kubectl -n lemonade-sandboxes get pods -o wide
+
+      - name: 5. With monitoring, as the dashboards playbook installs it, each dashboard query checked
+        timeout-minutes: 40
+        run: |
+          bash .github/scripts/dashboards.sh
+          # dashboards.sh leaves its port-forward to Perses running, which isn't part of the stack.
+          pkill -f 'port-forward svc/perses 18080:8080' || true
+          key=$(l8s key create --user ana)
+          echo "::add-mask::$key"
+          eval "$(L8S_KEY=$key l8s env)"
+          kubectl get pods -A -o wide
+          sudo python3 -I .github/scripts/footprint.py scenario --label monitoring --dir "$RESULTS" \
+            --idle "$IDLE_SECONDS" --seconds "$SAMPLE_SECONDS" --load-seconds "$LOAD_SECONDS" --interval "$INTERVAL_SECONDS" \
+            --kubeconfig ~/.kube/config --url "$OPENAI_BASE_URL" --key "$key" --ca "$L8S_CA" --model "$MODEL" \
+            --concurrency "$CONCURRENCY" --max-tokens "$MAX_TOKENS" --k3s
+          kubectl -n monitoring port-forward svc/kube-prometheus-stack-prometheus 19090:9090 >"$RUNNER_TEMP/port-forward-prometheus.log" 2>&1 &
+          forward=$!
+          curl -sf --retry 30 --retry-delay 1 --retry-all-errors -o /dev/null http://localhost:19090/-/ready
+          stats='{}'
+          for query in prometheus_tsdb_head_series 'rate(prometheus_tsdb_head_samples_appended_total[5m])' \
+            prometheus_tsdb_wal_storage_size_bytes prometheus_tsdb_storage_blocks_bytes 'sum by (job) (scrape_samples_scraped)'; do
+            answer=$(curl -fsS http://localhost:19090/api/v1/query --data-urlencode "query=$query" | jq -c '[.data.result[] | {(.metric.job // "value"): .value[1]}] | add')
+            stats=$(jq -c --arg query "$query" --argjson answer "$answer" '. + {("Prometheus " + $query): $answer}' <<<"$stats")
+          done
+          kill "$forward"
+          jq --argjson stats "$stats" '. + $stats' "$RESULTS/timing.json" > "$RUNNER_TEMP/timing.json"
+          mv "$RUNNER_TEMP/timing.json" "$RESULTS/timing.json"
+          cat "$RESULTS/timing.json"
+
+      - name: Results
+        if: ${{ !cancelled() }}
+        run: python3 -I .github/scripts/footprint.py report --dir "$RESULTS" --run "$RUN" --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Raw samples
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: footprint-run-${{ matrix.run }}
+          path: ${{ runner.temp }}/footprint
+          retention-days: 30
+
+      - name: Cluster state
+        if: ${{ failure() }}
+        run: bash .github/scripts/cluster-state.sh k3s
