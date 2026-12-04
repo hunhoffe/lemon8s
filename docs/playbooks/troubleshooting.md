@@ -79,7 +79,7 @@ l8s models load Qwen3-4B-Instruct-2507 --ctx-size 8192
 
 ## Questions
 
-**How safe is it?** With the gateway, [security.md](../security.md) says what Lemonnetes protects, and what it doesn't. Without it, only the host reaches Lemonade, with no TLS and one shared key, which every request but the liveness check needs. The key can't change Lemonade's settings, but with the pinned Lemonade release, it can load and delete models, read Lemonade's log, slots, and latest token counts, and erase slots. Models loaded without the gateway's engines lack `--cache-ram 0`, so until llama.cpp's fix for [issue 27148](https://github.com/ggml-org/llama.cpp/issues/27148) ships in Lemonade, its cache can carry one conversation's content into another.
+**How safe is it?** With the gateway, [security.md](../security.md) says what Lemonnetes protects, and what it doesn't. Without it, only the host reaches Lemonade, with no TLS and one shared key, which every request but the liveness check needs. The key can't change Lemonade's settings, but with the pinned Lemonade release, it can load and delete models, read Lemonade's log, slots, and latest token counts, and erase slots. Every `llamacpp` model runs with `--cache-ram 0` without the gateway too, so llama-server's host-memory cache can't carry one conversation's content into another ([why](../design.md#llamacpps-host-memory-cache-off)); conversations still share the engine's slots, and their timing.
 
 **Does it work with other GPUs, or with NPUs?** The chart requests any device a device plugin offers, through `devices`; [The hardware](../design.md#the-hardware) lists what's tested. `flm` models on the NPU are accepted but untested ([why](../design.md#every-recipe-lemonade-serves-on-linux)).
 

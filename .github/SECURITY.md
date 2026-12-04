@@ -1,6 +1,6 @@
 # Security policy
 
-Lemonnetes aims to keep each conversation private to the people, agents, and hosts allowed to see it. Today it protects what the playbook's [How safe is it?](../docs/playbooks/troubleshooting.md#questions) describes, and any way around that is a vulnerability we want to hear about.
+Lemonnetes aims to keep each conversation private to the people, agents, and hosts allowed to see it. Today it protects what [security.md](../docs/security.md) describes, and any way around that is a vulnerability we want to hear about.
 
 ## Report a vulnerability
 

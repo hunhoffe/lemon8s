@@ -26,7 +26,7 @@ Four rules shape the design:
 - **The key decides, not the request.** A key binds a person and a label, and the gateway routes by the key's label, never by a field the client sends.
 - **Labels stay apart.** A conversation reaches only an engine whose label is exactly its own, and engines of different labels share no process and no prompt cache.
 - **Agents reach models only through the gateway,** from hardened containers whose only routes out lead to the gateway, Coder, and cluster DNS.
-- **Existing components first.** Helm values and Kubernetes YAML around existing components, with Lemonnetes's own Rust only where nothing existing fits: the gateway, control, and the CLI.
+- **Existing components first.** Helm values and Kubernetes YAML around existing components, with Lemonnetes's own Rust only where nothing existing fits: the gateway, control, the CLI, and the code runner.
 
 ```mermaid
 flowchart TB
@@ -113,7 +113,7 @@ A recipe passes once each registered name runs in its own process (measured for 
 
 ### A fixed context per engine
 
-Each engine gets `--parallel N` and a fixed `ctx_size` of N times one request's context, and the chart refuses a model that sets `--parallel`. N is `engineParallel`, 4 by default. Left alone, Lemonade sizes the context to free memory: 262,144 tokens and 40,155 MiB of GTT for Qwen3-4B on a Strix Halo ([findings](findings.md#on-a-strix-halo-the-gpus-memory-is-system-memory-capped-at-625-gib-and-lemonades-default-context-fills-it)), and on the CPU it ignores the pod's memory limit ([Lemonade issue 4302](https://github.com/lemonade-sdk/lemonade/issues/4302)).
+Each engine gets `--parallel N` and a fixed `ctx_size` of N times one request's context, and the chart refuses `--parallel` in the arguments of a model an engine serves. N is `engineParallel`, 4 by default. Left alone, Lemonade sizes the context to free memory: 262,144 tokens and 40,155 MiB of GTT for Qwen3-4B on a Strix Halo ([findings](findings.md#on-a-strix-halo-the-gpus-memory-is-system-memory-capped-at-625-gib-and-lemonades-default-context-fills-it)), and on the CPU it ignores the pod's memory limit ([Lemonade issue 4302](https://github.com/lemonade-sdk/lemonade/issues/4302)).
 
 ### Models pinned file by file
 
@@ -129,7 +129,7 @@ Lemonade's pod holds every label's conversations, so a NetworkPolicy denies it a
 
 The gateway is Lemonnetes's own Rust program and the only way in: it terminates TLS, checks the key and the fields, routes by the key's label, and streams the answer back. Control, in its process, decides each request from Kubernetes objects and the request's metadata, never its prompt. The gateway opens a new connection to an engine for each request, so no idle connection waits on a host that stopped. It runs as one replica with a `Recreate` rollout, so a restart is a short outage; two replicas would each admit an engine's full `engineParallel`. Its liveness probe is plain HTTP on a port only its node reaches, so neither a stalled API server nor a full TLS port restarts it. `gateway.enabled=false` keeps Lemonade's own Service instead.
 
-By default, the node is the cluster's only Node, the certificate names its InternalIP and ExternalIP, and each chat model from the chart's pinned catalog gets one engine, for keys with no tags, at a `ctxSize` of 4,096, loaded at its first request. The certificate always names the gateway's Service names, `localhost`, and 127.0.0.1, where `l8s forward` serves it.
+By default, the node is the cluster's only Node, the certificate names its InternalIP and ExternalIP, and each chat model from the chart's pinned catalog gets one engine, for keys with no tags, at a `ctxSize` of 4,096, loaded at its first request. The chart's or cert-manager's certificate always names the gateway's Service names, `localhost`, and 127.0.0.1, where `l8s forward` serves it; a certificate of your own must name `localhost` for `l8s forward`.
 
 Control defines five custom resources: a **User**, a person and the tags they're cleared for; a **Session**, one key's SHA-256, person, label, and expiry; a **Model**, Lemonade's definition of a model with each file's pin; a **ModelDeployment**, a model served for one label; and a **Tool**, an MCP server ([below](#tools)). The API server refuses changes to a ModelDeployment and to a Model's source, checkpoints, or approvals, so a new label is a new engine.
 
@@ -181,7 +181,7 @@ Once the gateway knows a request's Session, the answer, refusals included, carri
 
 ### Bounds before and after the key
 
-Each engine admits `engineParallel` running requests (4 by default) and 32 waiting; a request that finds no place, or waits 30 s for a slot, gets 429 `engine_busy` with `Retry-After`. Before the key check, a client has 10 seconds to send its headers, one address holds at most 64 of 512 connections (`gateway.connectionsPerSource`), and bodies held at once total at most 128 MiB. A stream silent for 60 s (`gateway.idleTimeoutSeconds`) ends as cut off. On `/v1/messages`, where Lemonade is silent during prefill, the gateway sends Anthropic's `ping` each second and waits 10 minutes, or `gateway.idleTimeoutSeconds` if longer; other routes get Lemonade's own comment each second. The gateway closes the connection after every answer. The gateway's pod is Guaranteed, with a PriorityClass. There's no queue by priority: an agent burst can fill an engine's 4 places while a person waits ([queue by band](proposals/queue-by-band.md)).
+Each engine admits `engineParallel` running requests (4 by default) and 32 waiting; a request that finds no place, or waits 30 s for a slot, gets 429 `engine_busy` with `Retry-After`. Before the key check, a client has 10 seconds to send its headers, one address holds at most 64 of 512 connections (`gateway.connectionsPerSource`), and bodies held at once total at most 128 MiB. A stream silent for 60 s (`gateway.idleTimeoutSeconds`) ends as cut off. On `/v1/messages`, where Lemonade is silent during prefill, the gateway sends Anthropic's `ping` each second and waits 10 minutes, or `gateway.idleTimeoutSeconds` if longer; other routes get Lemonade's own comment each second. The gateway closes the connection after any answer before a valid key. The gateway's pod is Guaranteed, with a PriorityClass. There's no queue by priority: an agent burst can fill an engine's 4 places while a person waits ([queue by band](proposals/queue-by-band.md)).
 
 The gateway doesn't cap output, but a request can't go past its slot: prompt and answer together stop at `ctxSize`, with `length`. Claude Code asks for up to 32,000 tokens, and the agents template caps it at an eighth of `ctxSize`, 8,192 at the demo's 65,536. At Qwen3-4B's 70.19 tok/s after a 2K-token prompt and 41.11 tok/s after 16K on a Strix Halo ([findings](findings.md#on-a-strix-halos-gpu-with-the-engine-alone-qwen3-4b-decodes-at-7019-toks-and-qwen3-30b-a3b-at-8000-toks-after-a-2k-token-prompt-after-a-16k-token-prompt-the-first-token-takes-16157-s-and-19974-s)), 8,192 tokens hold a slot for about 117 s or 199 s (derived), longer as decode slows with the context; a client with no cap can hold one until its answer reaches `ctxSize`.
 
@@ -253,7 +253,7 @@ flowchart LR
 
 ### Coder hosts the agents
 
-Coder 2.40.0, from its own chart, hosts any agent through templates with no Lemonnetes code: a template of 160 lines and 100 lines of namespace, RBAC, and NetworkPolicy YAML ([findings](findings.md#coder-hosted-claude-code-in-a-restricted-container-with-no-lemonnetes-code-and-the-shared-prompt-cache-cut-a-repeated-calls-first-token-from-10150-s-to-0041-s)). Of the alternatives, JupyterHub's pods don't meet restricted Pod Security as shipped, code-server serves one person per install, agent-sandbox leaves the way in to the platform, and PrimusClaw, an agent-hosting platform, puts the caller's model key in every sandbox.
+Coder 2.40.0, from its own chart, hosts any agent through templates with no Lemonnetes code: a template of about 230 lines, a 55-line namespace and NetworkPolicy, and Coder's chart values for its RBAC ([findings](findings.md#coder-hosted-claude-code-in-a-restricted-container-with-no-lemonnetes-code-and-the-shared-prompt-cache-cut-a-repeated-calls-first-token-from-10150-s-to-0041-s)). Of the alternatives, JupyterHub's pods don't meet restricted Pod Security as shipped, code-server serves one person per install, agent-sandbox leaves the way in to the platform, and PrimusClaw, an agent-hosting platform, puts the caller's model key in every sandbox.
 
 Coder's core is AGPL-3.0, and it needs PostgreSQL 11 or newer, which it doesn't ship, so Lemonnetes's chart doesn't bundle Coder's. Coder's free tier caps "Active Coder Agents" at 5, which by Coder's docs counts its own agent product, not agents in workspace templates; Coder hasn't confirmed that in writing.
 
@@ -307,6 +307,6 @@ The kernel's OOM killer and the kubelet act alone, and an OOM kill in Lemonade's
 
 ## Releases and tests
 
-- **CI:** every job runs on every pull request, as [CONTRIBUTING.md](../.github/CONTRIBUTING.md#tests) lists them.
+- **CI:** every Check and Release job runs on every pull request, and the image scan on those that change the chart's images, as [CONTRIBUTING.md](../.github/CONTRIBUTING.md#tests) lists them.
 - **Releases:** versions are `0.MINOR.PATCH-alpha`, marked as alpha everywhere a release shows. [RELEASING.md](../.github/RELEASING.md) lists what each release publishes, built twice and published only where both builds match byte for byte, and how to verify it. Nothing publishes from main.
 - **Upgrades:** Helm never upgrades CRDs, so every upgrade first applies `crds/` with `kubectl apply --server-side`, as the upgrade job tests.

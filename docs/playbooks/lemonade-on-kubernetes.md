@@ -223,7 +223,7 @@ Without the Prometheus Operator, admit your scraper the same way, and scrape `le
 - **With hosts, the registry-status Job,** its ServiceAccount, Role, RoleBinding, and NetworkPolicy: `kubectl -n lemonade delete job,networkpolicy,serviceaccount,role,rolebinding -l app.kubernetes.io/component=registry-status`.
 - **With hosts, your `l8s-registry-tls` Secret:** `kubectl -n lemonade delete secret l8s-registry-tls`.
 - **With hosts, each host's image copies:** on each host, `sudo k3s crictl rmi` each image `sudo k3s crictl images` lists under the registry's address.
-- **With tools, agent-sandbox,** and with it the sandboxes' namespace: `kubectl delete -f agent-sandbox.yaml`.
+- **With tools, agent-sandbox** and its namespace, `agent-sandbox-system`: `kubectl delete -f agent-sandbox.yaml`. The uninstall removes the sandboxes' own namespace.
 - **With the gateway, the custom resource definitions,** and the Users and keys made from them: `helm show crds oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version 0.1.0-alpha | kubectl delete -f -`.
 - **The certificate apps trust,** kept so they keep working after a reinstall: with cert-manager, the install's CA, `kubectl -n lemonade delete secret lemonade-gateway-ca`; without it, the chart's own certificate, `kubectl -n lemonade delete secret lemonade-gateway-tls`.
 

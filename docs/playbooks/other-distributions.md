@@ -1,6 +1,6 @@
 # Run it on other distributions and Windows
 
-The chart supports Kubernetes 1.35 to 1.37, on any distribution with a default storage class; CI tests [these](../design.md#distributions-networkpolicy-and-windows) on the CPU. A GPU needs its vendor's device plugin, and keeping other pods out needs a network plugin that enforces NetworkPolicy. With Cilium, set `policyCIDRMatchMode` to `nodes`, so the gateway's NetworkPolicy can let it reach the API server.
+The chart supports Kubernetes 1.35 to 1.37, on any distribution with a default storage class; CI tests [these](../../.github/CONTRIBUTING.md#the-end-to-end-tests-on-the-cpu) on the CPU. A GPU needs its vendor's device plugin, and keeping other pods out needs a network plugin that enforces NetworkPolicy. With Cilium, set `policyCIDRMatchMode` to `nodes`, so the gateway's NetworkPolicy can let it reach the API server.
 
 ## A LoadBalancer
 
@@ -47,5 +47,5 @@ GitOps tools such as Argo CD render the chart without reading the cluster, so se
 - `tls.source` to `cert-manager` or `existing`, not the chart's own certificate, which they'd make again at each render.
 - `apiKey.existingSecret`.
 - `node`, the addresses apps use, and `gateway.apiServer`, from `kubectl get endpointslice -n default kubernetes`.
-- With tools, `tools.agentgateway.existingSecret`.
+- With tools, `tools.agentgateway.existingSecret`, and `clusterDNS.serviceIP`, from `kubectl -n kube-system get service -l k8s-app=kube-dns`.
 - With several hosts, the registry's push password, as [Upgrade, or move from one host](several-hosts.md#upgrade-or-move-from-one-host) says.
