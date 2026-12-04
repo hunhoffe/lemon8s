@@ -75,9 +75,9 @@ updates:
     ignore:
       - dependency-name: kindest/node
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
-      - dependency-name: docker.io/rancher/k3s
+      - dependency-name: rancher/k3s
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
-      - dependency-name: docker.io/k0sproject/k0s
+      - dependency-name: k0sproject/k0s
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
 
   - package-ecosystem: rust-toolchain

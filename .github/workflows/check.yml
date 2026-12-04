@@ -36,10 +36,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Spelling
-        uses: crate-ci/typos@276087d9a4f06398b3e04825487805e2d7375888 # v1.52.2
-        with:
-          config: .github/typos.toml
+      - name: Spelling, with the agents workspace's typos
+        run: |
+          docker build --target tools -t l8s-workspace-tools deploy/coder/claude-code
+          docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD:/repo:ro" -w /repo l8s-workspace-tools typos --config .github/typos.toml
 
       - name: Markdown
         uses: DavidAnson/markdownlint-cli2-action@3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7 # v25.1.0
@@ -110,14 +110,20 @@ jobs:
           docker run --rm -v "$PWD/deploy/monitoring/tests:/tests:ro" -v "$RUNNER_TEMP/rules:/rules:ro" -w /tests --entrypoint /bin/promtool \
             "$prometheus" test rules scopes.promtool.yaml
 
-      - name: The agents workspace's Helm and typos are the versions CI runs
+      - name: The agents workspace's Helm is the version CI runs
         run: |
           dockerfile=deploy/coder/claude-code/Dockerfile
           helm=$(sed -n 's|.*get\.helm\.sh/helm-\(v[0-9.]*\)-linux-amd64\.tar\.gz.*|\1|p' "$dockerfile")
-          typos=$(sed -n 's|.*crate-ci/typos/releases/download/v\([0-9.]*\)/.*|\1|p' "$dockerfile")
-          ci_typos=$(sed -n 's|.*crate-ci/typos@[0-9a-f]* # v||p' .github/workflows/check.yml)
-          echo "Helm: $helm in $dockerfile, $HELM_VERSION in CI; typos: $typos in $dockerfile, $ci_typos in CI"
-          [ -n "$helm" ] && [ "$helm" = "$HELM_VERSION" ] && [ -n "$typos" ] && [ "$typos" = "$ci_typos" ]
+          echo "Helm: $helm in $dockerfile, $HELM_VERSION in CI"
+          [ -n "$helm" ] && [ "$helm" = "$HELM_VERSION" ]
+
+      - name: The gateway's image builds with the Rust that rust-toolchain.toml pins, as the macOS CLI does
+        run: |
+          toolchain=$(sed -n 's/^channel = "\(.*\)"$/\1/p' crates/rust-toolchain.toml)
+          image=$(sed -n 's|.*docker\.io/library/rust:\([0-9.]*\)-.*|\1|p' crates/Dockerfile)
+          env=$(sed -n 's/^ENV RUSTUP_TOOLCHAIN=//p' crates/Dockerfile)
+          echo "rust-toolchain.toml: $toolchain; crates/Dockerfile: the image $image, RUSTUP_TOOLCHAIN $env"
+          [ -n "$toolchain" ] && [ "$image" = "$toolchain" ] && [ "$env" = "$toolchain" ]
 
       - name: Workflows and scripts
         run: |
@@ -280,9 +286,9 @@ jobs:
           fi
           # Each link on its own, since a line can hold several.
           escaped=${version//./\\.}
-          if grep -noE -e 'charts/lemonnetes --version [^ ]+' -e 'lemonade-sdk/lemonnetes/releases/download/[^/]+/' -e 'git clone( --branch [^ ]+)?' \
-            README.md docs/playbooks/*.md | grep -vE -e "--version $escaped\$" -e "/download/v$escaped/\$" -e "--branch v$escaped\$"; then
-            echo "::error::The README and the playbooks must install the released chart and CLI, and clone the release's tag, of version $version, the version in Chart.yaml"
+          if grep -noE -e 'charts/lemonnetes --version [^ ]+' -e 'lemonade-sdk/lemonnetes/releases/download/[^/]+/' -e 'git clone( --branch [^ ]+)?' -e '[0-9]+\.[0-9]+\.[0-9]+-alpha' \
+            README.md docs/playbooks/*.md | grep -vE -e "--version $escaped\$" -e "/download/v$escaped/\$" -e "--branch v$escaped\$" -e ":$escaped\$"; then
+            echo "::error::The README and the playbooks must install the released chart and CLI, clone the release's tag, and name the release, all of version $version, the version in Chart.yaml"
             exit 1
           fi
           if grep -nE 'helm( -n [^ ]+)? (install|upgrade)( --install)? [^ ]+ (\./)?deploy/chart' README.md docs/playbooks/*.md; then
@@ -470,6 +476,8 @@ jobs:
         shell: pwsh
         env:
           RD_LOGS_DIR: ${{ runner.temp }}/rd-logs
+          # The README's job keeps WSL's default, as a person's computer has it.
+          WSL_MEMORY: ${{ github.job == 'e2e-windows' && '12GB' || '' }}
         run: ./.github/scripts/start-rancher-desktop.ps1
 
       - &redact-rancher-desktop-logs
@@ -477,14 +485,20 @@ jobs:
         id: redact-rancher-desktop-logs
         if: ${{ failure() || steps.start-rancher-desktop.outputs.retried == 'true' }}
         run: |
-          # Rancher Desktop logs the Docker config it writes, with the runner's Docker Hub credential in it.
-          mkdir -p "$RUNNER_TEMP/rd-logs-redacted"
+          mkdir -p "$RUNNER_TEMP/rd-logs-redacted" "$RUNNER_TEMP/rd-diagnostics"
           if [ -d "$RUNNER_TEMP/rd-logs" ]; then
             cp -r "$RUNNER_TEMP/rd-logs/." "$RUNNER_TEMP/rd-logs-redacted"
-            find "$RUNNER_TEMP/rd-logs-redacted" -type f -exec sed -i -e '/"auths"/d' -e '/docker config/Id' {} +
           fi
-          if grep -rl '"auth":' "$RUNNER_TEMP/rd-logs-redacted" "$RUNNER_TEMP/rd-diagnostics"; then
-            echo "::error::these logs still hold a credential, so they aren't uploaded"
+          find "$RUNNER_TEMP/rd-logs-redacted" "$RUNNER_TEMP/rd-diagnostics" -type f -exec bash .github/scripts/redact-credentials.sh {} +
+          for log in "$RUNNER_TEMP"/rd-diagnostics/attempt-*/rd-logs/background.log; do
+            if [ -f "$log" ]; then
+              echo "The end of $log:"
+              tail -n 50 "$log" | cut -c 1-500
+            fi
+          done
+          if grep -rlF -f <(jq -r '.auths[]?.auth // empty' "$HOME/.docker/config.json" 2>/dev/null || true) \
+            "$RUNNER_TEMP/rd-logs-redacted" "$RUNNER_TEMP/rd-diagnostics"; then
+            echo "::error::these logs still hold the runner's Docker credential, so they aren't uploaded"
             exit 1
           fi
 
@@ -538,7 +552,7 @@ jobs:
           kubectl -n monitoring get pods,events || true
           kubectl -n agents describe pods || true
           cat "$RUNNER_TEMP/port-forward.log" "$RUNNER_TEMP/port-forward-gateway.log" .demo/port-forward.log "$RUNNER_TEMP/port-forward-perses.log" || true
-          tail -n 200 "$RUNNER_TEMP"/rd-logs/{k3s,background,wsl}.log 2>&1 | grep -v -i -e '"auths"' -e 'docker config' || true
+          tail -n 200 "$RUNNER_TEMP"/rd-logs/{k3s,background,wsl}.log 2>&1 | bash .github/scripts/redact-credentials.sh || true
 
   readme-windows:
     name: The README's Windows steps, in Rancher Desktop
@@ -561,7 +575,7 @@ jobs:
           name: windows
           path: ${{ runner.temp }}/windows
 
-      - name: Try it's Windows steps as written, in PowerShell, with windows-builds' image and CLI, and this pull request's packaged chart through L8S_CHART, in place of the release's
+      - name: Try it's Windows steps as written, in Windows PowerShell with Windows' own curl, with windows-builds' image and CLI, and this pull request's packaged chart through L8S_CHART, in place of the release's
         timeout-minutes: 40
         run: |
           script=$RUNNER_TEMP/try-it.ps1
@@ -575,9 +589,6 @@ jobs:
             { echo "::error::Try it no longer runs '$download' for this job to replace; update the job with it"; exit 1; }
           grep -qF "$install" "$script" ||
             { echo "::error::Try it no longer installs with '$install' as this job expects; update the job with it"; exit 1; }
-          forward="first run \`.\\l8s.exe forward\` in a second PowerShell window"
-          grep -qF "$forward" README.md ||
-            { echo "::error::Try it no longer says '$forward', which this job does in the background; update the job with it"; exit 1; }
           nerdctl --namespace k8s.io load < "$RUNNER_TEMP/windows/gateway.tar"
           # The CLI where the download leaves it, and the chart with the gateway's image pinned, as the release packages it.
           cp "$RUNNER_TEMP/windows/l8s.exe" .
@@ -585,12 +596,18 @@ jobs:
           [ "$(tr -d '\r' < "$values" | grep -c '^  image: ""$')" = 1 ]
           sed -i 's|^  image: ""\(\r\?\)$|  image: l8s-gateway:ci\1|' "$values"
           helm package deploy/chart/lemonnetes
-          "$RUNNER_TEMP/windows/l8s.exe" forward >"$RUNNER_TEMP/forward.log" 2>&1 &
+          # As a person's Windows 11 runs them: in Windows PowerShell 5.1, with System32 ahead of Git's tools on PATH.
+          # Each line checks its exit code, since Windows PowerShell can't stop on a failed command.
           {
-            echo "\$ErrorActionPreference = 'Stop'; \$PSNativeCommandUseErrorActionPreference = \$true"
-            grep -vxF "$download" "$script"
+            cat <<'EOF'
+          $env:Path = "$env:SystemRoot\System32;$env:Path"
+          $curl = (Get-Command curl.exe).Source
+          Write-Output "PowerShell $($PSVersionTable.PSVersion), $curl"
+          if ($PSVersionTable.PSVersion.Major -ne 5 -or $curl -ne "$env:SystemRoot\System32\curl.exe") { Write-Output 'Not Windows PowerShell 5.1 with Windows'' own curl'; exit 1 }
+          EOF
+            grep -vxF "$download" "$script" | sed "s/\$/\\nif (\$LASTEXITCODE) { exit \$LASTEXITCODE }/"
           } > "$script.ci.ps1"
-          L8S_CHART=lemonnetes-$version.tgz pwsh -NoProfile -File "$script.ci.ps1" | tee "$RUNNER_TEMP/windows.log"
+          L8S_CHART=lemonnetes-$version.tgz powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$script.ci.ps1" | tee "$RUNNER_TEMP/windows.log"
           grep -q '"object": *"chat.completion"' "$RUNNER_TEMP/windows.log"
 
       - name: Cluster state
@@ -601,7 +618,7 @@ jobs:
           kubectl -n lemonade logs deploy/lemonade --tail=200 || true
           kubectl -n lemonade logs -l 'app.kubernetes.io/component in (download,scale)' --prefix --tail=200 || true
           kubectl -n lemonade logs deploy/lemonade-gateway --tail=200 || true
-          tail -n 200 "$RUNNER_TEMP"/rd-logs/{k3s,background,wsl}.log 2>&1 | grep -v -i -e '"auths"' -e 'docker config' || true
+          tail -n 200 "$RUNNER_TEMP"/rd-logs/{k3s,background,wsl}.log 2>&1 | bash .github/scripts/redact-credentials.sh || true
 
   e2e-flavors:
     name: End-to-end on ${{ matrix.flavor }}

@@ -75,10 +75,11 @@ export L8S_AS=l8s-demo L8S_AS_GROUPS=l8s:operators
    ```bash
    id=$(coder users show lee -o json | jq -b -r .id)
    l8s key create --user lee --expires 30d |
-     kubectl -n agents create secret generic "l8s-key-$id" --from-file=key=/dev/stdin
+     jq -R -b --arg name "l8s-key-$id" '{apiVersion: "v1", kind: "Secret", metadata: {name: $name}, stringData: {key: .}}' |
+     kubectl -n agents create -f -
    ```
 
-   The pipe keeps the key out of the process list. On Windows, where kubectl can't open `/dev/stdin`, make the Secret in PowerShell, as step 1 of [Connect apps](connect-apps.md#open-webui) does, named `l8s-key-<id>`, in `agents`. To give the key tags, add `--label`; an engine must serve the template's model for exactly those tags.
+   The pipe keeps the key out of the process list, and runs as written in Git Bash on Windows too, as `demo.sh` does. To give the key tags, add `--label`; an engine must serve the template's model for exactly those tags.
 3. They create a workspace from the `claude-code` template, in the dashboard or with `coder create --template claude-code <name>`.
 
 A key lasts at most `sessions.maxLifetimeDays`, 30 days by default. To renew it, delete their Secret, issue a key into it again, and restart their workspaces. To take an agent's access away, close its key, then delete the Secret:
