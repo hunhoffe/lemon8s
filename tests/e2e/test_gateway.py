@@ -654,7 +654,6 @@ def gateway_metrics() -> str:
         encoding="utf-8",
     ) as forward:
         try:
-            # Read in a thread, so a port-forward that never comes up fails in time, not hangs.
             first: queue.Queue[str] = queue.Queue()
             threading.Thread(
                 target=lambda: first.put(forward.stdout.readline()), daemon=True
