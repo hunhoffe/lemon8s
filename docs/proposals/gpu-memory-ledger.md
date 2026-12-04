@@ -1,6 +1,6 @@
 # Proposal: GPU memory as a resource, and the eviction ladder
 
-Status: on the roadmap, as GPU memory that Kubernetes counts, under [engines and hardware](../../ROADMAP.md#engines-and-hardware), and the eviction ladder, under [operations](../../ROADMAP.md#operations); not built.
+Status: on the roadmap, as GPU memory that Kubernetes counts, under [engines and hardware](../../ROADMAP.md#engines-and-hardware), and the eviction ladder, under [operations](../../ROADMAP.md#operations), referenced by [RFC #32](https://github.com/lemonade-sdk/lemonnetes/issues/32); not built.
 
 ## The problem
 
@@ -49,9 +49,9 @@ Step 1 is best effort: a compromised guest can ignore the balloon, so step 0's b
 
 ## The evidence
 
-On a Strix Halo (Ryzen AI Max+ 395, 128 GB), with Vulkan, beside design.md's [GTT, spill, and KV-cache measurements](../design.md#engines-sized-under-the-gpus-memory):
+On a Strix Halo, with Vulkan, beside [section 4 of findings.md](../findings.md#4-what-does-kubernetes-see-and-miss-of-a-hosts-gpu-and-npu):
 
-- **GTT is invisible to the kubelet too.** The Qwen3-4B load that took 40,155 MiB of GTT took 40,482 MiB of the host's available memory, while the kubelet's `memory.available` fell 86 MiB (one snapshot). At 144 KiB per token, 262,144 tokens plus the 2,382 MiB file come to 39,246 of the 40,155 MiB measured.
+- **GTT is invisible to the kubelet too.** The Qwen3-4B load that took 40,155 MiB of GTT took 40,482 MiB of the host's available memory, while the kubelet's `memory.available` fell 86 MiB (one snapshot).
 - **The ladder's mechanisms work, one agent at a time,** with Firecracker in a K3s pod: the balloon returned 448 MiB to the host in 67.8 ms (n = 10, free page reporting off); growing a guest by 1 GiB took 112 ms with virtio-mem and 180 ms with the balloon, and shrinking it 239 and 238 ms (n = 10).
 - **Free page reporting returns memory with no host action:** of 512 MiB freed in the guest, it returned 458 MiB within 10 s on Firecracker.
 - **No signal warns yet.** With swap off, ramps of synthetic agents ended in OOM kills, not stalls: PSI `some` stayed at or below 1.08% at the last step before the kills.

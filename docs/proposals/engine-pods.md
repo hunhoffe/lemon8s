@@ -50,11 +50,7 @@ A reconciler of about 80 lines in the gateway unloads any engine no pod claims, 
 
 ## The evidence
 
-On a Strix Halo (Ryzen AI Max+ 395, 128 GB), with Vulkan:
-
-- **Load and unload are quick.** Lemonade loaded Qwen3-4B Q4_K_M in 2.8–3.4 s at an 8,192-token context and in 6,589 ms at its default context, and unloaded it in 2.1–2.2 s.
-- **One Lemonade pod ran a separate engine per registered name** once `max_loaded_models` was raised from its default of 1.
-- **Each engine holds its own weights.** A second Qwen3-4B engine at 8,192 tokens added 3,645 MiB of GTT, and a second Qwen3-30B-A3B engine 18,412 MiB.
+On a Strix Halo, with Vulkan, load and unload take seconds ([findings](../findings.md#loading-a-model-through-lemonade-took-1573-to-6589-ms-on-a-strix-halo-and-unloading-took-2103-to-2203-ms)), and one Lemonade pod ran a separate engine, with its own weights, per registered name once `max_loaded_models` was raised from its default of 1 ([findings](../findings.md#each-labels-engine-holds-its-own-copy-of-the-models-weights)).
 
 Scaling from zero isn't measured.
 

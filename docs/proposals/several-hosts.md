@@ -1,6 +1,6 @@
 # Proposal: several hosts
 
-Status: partly built, as [design.md](../design.md#several-hosts) describes and the [several-hosts playbook](../playbooks/several-hosts.md) sets up. The rest is on the [roadmap](several-hosts.md), discussed in [issue 34](https://github.com/lemonade-sdk/lemonnetes/issues/34).
+Status: partly built, as [design.md](../design.md#several-hosts) describes and the [several-hosts playbook](../playbooks/several-hosts.md) sets up. The rest is on the [roadmap](../../ROADMAP.md#several-hosts), discussed in [issue 34](https://github.com/lemonade-sdk/lemonnetes/issues/34).
 
 ## The problem
 

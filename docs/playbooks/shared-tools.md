@@ -1,6 +1,6 @@
 # Give keys shared tools
 
-With tools on, the gateway serves MCP at `/mcp`, and each key sees and calls only the tools approved for every one of its tags ([design.md](../design.md#tools)). The code runner runs each call's Python program or shell script in a new sandbox with no network, deleted after the call. The docs fetcher reads the sites you list, for public keys only.
+With tools on, the gateway serves MCP at `/mcp`, and each key sees and calls only the tools approved for every one of its tags: the code runner, which runs each call's program in a sandbox of its own, and the docs fetcher, which reads the sites you list, for public keys only ([how they work](../design.md#tools)).
 
 ## Turn tools on
 

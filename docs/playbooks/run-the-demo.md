@@ -54,10 +54,11 @@ Run these on the server, from the repository's root.
 
 ## What you'll see
 
-1. **A chat that reads documentation:** in Open WebUI, ask Qwen3.6-35B-A3B a question that needs a page, such as "Read <https://kubernetes.io/docs/concepts/overview/working-with-objects/annotations/> with the docs fetcher, and tell me when to use an annotation rather than a label." The chat shows its `docs-fetch_fetch` call, then streams an answer from the page.
-2. **Claude Code at work:** run `cd lemonnetes && claude` in the workspace's **Terminal**, or `coder ssh -t demo -- 'cd lemonnetes && claude'`, as [Open Claude Code](agents-with-coder.md#open-claude-code) says; the **Claude Code** button opens the home folder instead. Trust the folder and paste [the task](#the-coding-task). Claude Code shows its new tests failing, makes the change, checks the schema through `code-runner_run`, runs the chart's checks, commits, and writes the pull request's description.
-3. **The hosts' load:** on the dashboard, **GPU busy** and **GPU memory used** rise on the host serving Claude Code, as do the agents' lines of **Tokens per second** and **Time to first token**. A request that offers tools counts as an agent's, so Open WebUI's chats count as agents' when it sends its tools. The View switches the CPU and memory graphs between **People's work**, Open WebUI, and **Agents' work**, the workspace, as [What each graph shows](dashboards.md#what-each-graph-shows) explains.
-4. **The change, reviewed:** take the branch and the description out and review them, as [Work on a repository](agents-with-coder.md#work-on-a-repository) step 4 does, with `chart-pod-annotations` in place of `my-change`. Write the pull request in your own words, as [CONTRIBUTING.md](../../.github/CONTRIBUTING.md#ai-tools) asks.
+1. **The hosts, ready:** `./l8s status` on the server lists each host, its Lemonade, the gateway, and the two engines, each on its host and ready.
+2. **A chat that reads documentation:** in Open WebUI, ask Qwen3.6-35B-A3B a question that needs a page, such as "Read <https://kubernetes.io/docs/concepts/overview/working-with-objects/annotations/> with the docs fetcher, and tell me when to use an annotation rather than a label." The chat shows its `docs-fetch_fetch` call, then streams an answer from the page.
+3. **Claude Code at work:** run `cd lemonnetes && claude` in the workspace's **Terminal**, or `coder ssh -t demo -- 'cd lemonnetes && claude'`, as [Open Claude Code](agents-with-coder.md#open-claude-code) says; the **Claude Code** button opens the home folder instead. Trust the folder and paste [the task](#the-coding-task). Claude Code shows its new tests failing, makes the change, checks the schema through `code-runner_run`, runs the chart's checks, commits, and writes the pull request's description.
+4. **The hosts' load:** on the dashboard, **GPU busy** and **GPU memory used** rise on the host serving Claude Code, as do the agents' lines of **Tokens per second**, **Requests in each engine**, and **Time to first token**, and **Serving's request mix** between agents and chat. A request that offers tools counts as an agent's, so Open WebUI's chats count as agents' when it sends its tools. The View switches the CPU and memory graphs between **People's work**, Open WebUI, and **Agents' work**, the workspace, as [What each graph shows](dashboards.md#what-each-graph-shows) explains.
+5. **The change, reviewed:** take the branch and the description out and review them, as [Work on a repository](agents-with-coder.md#work-on-a-repository) step 4 does, with `chart-pod-annotations` in place of `my-change`. Write the pull request in your own words, as [CONTRIBUTING.md](../../.github/CONTRIBUTING.md#ai-tools) asks.
 
 ### The coding task
 
@@ -94,7 +95,7 @@ Work in this order:
 
 ## On one host
 
-Install with the README's [Try it](../../README.md#try-it) step 2 and the demo's model in place of step 1. `./l8s logs download -f` shows the download's progress from another terminal. In place of step 2, put the Qwen3.6-35B-A3B entries from the agents playbook's [Run the demo](agents-with-coder.md#run-the-demo) in demo.yaml's `models` and `engines`, and run the script without `--host`. Steps 3 to 7 are the same.
+Install with the README's [Try it](../../README.md#try-it) step 2 and the demo's model in place of step 1. In place of step 2, put the Qwen3.6-35B-A3B entries from the agents playbook's [Run the demo](agents-with-coder.md#run-the-demo) in demo.yaml's `models` and `engines`, and run the script without `--host`. Steps 3 to 7 are the same.
 
 ```bash
 ./l8s install --chart deploy/chart/lemonnetes --model Qwen3.6-35B-A3B --gateway-image l8s-gateway:dev --image-archive gateway.tar
@@ -112,6 +113,13 @@ Follow [On one host](#on-one-host) with `--cpu --model Qwen3-0.6B` in place of `
 ## On Windows
 
 Follow [On the CPU](#on-the-cpu) in Rancher Desktop, as the README's [Try it](../../README.md#try-it) installs it. The install and step 5 have PowerShell commands; run `demo.sh`, with `--distribution rancher-desktop`, and steps 3, 4, 6, and 7 in Git Bash. CI runs the README's Windows steps, `demo.sh`, and the code runner's tests in Rancher Desktop, but not these steps as written. The GPU graphs stay empty. A Windows host can't join GPU hosts, since WSL2 gives pods no GPU.
+
+## The demo's settings
+
+- **Model:** Qwen3.6-35B-A3B, unsloth's UD-Q4_K_XL GGUF with its F16 `mmproj` file, pinned by the chart's [catalog](../../deploy/chart/lemonnetes/catalog.yaml).
+- **Engines:** `qwen-1` and `qwen-2`, one on each of two hosts, for keys with no tags, each with a `ctxSize` of 32,768 and `engineParallel` 1, as step 1 sets them.
+- **Claude Code:** the release the workspace's [Dockerfile](../../deploy/coder/claude-code/Dockerfile) pins, with answers capped at 4,096 tokens (`max_output_tokens`) and its context (`context_tokens`) at the engine's `ctxSize`.
+- **Docs fetcher:** `kubernetes.io`, `helm.sh`, and `docs.github.com`.
 
 ## Troubleshooting
 

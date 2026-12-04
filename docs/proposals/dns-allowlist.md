@@ -1,6 +1,6 @@
 # Proposal: a DNS allowlist
 
-Status: on the [roadmap](../../ROADMAP.md#operations), not built. Untested: drawn from documentation and source read on 2026-12-01.
+Status: on the [roadmap](../../ROADMAP.md#operations), referenced by [RFC #35](https://github.com/lemonade-sdk/lemonnetes/issues/35); not built. Untested: drawn from documentation and source read on 2026-12-01.
 
 ## The problem
 
