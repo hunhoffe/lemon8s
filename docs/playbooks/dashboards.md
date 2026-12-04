@@ -108,11 +108,9 @@ Prometheus shows these alerts at <http://localhost:9090/alerts> through `kubectl
 
 What the metrics name:
 
-- **The gateway's metrics** name no person, key, session, or request, and hold no prompt or answer, as [design.md](../design.md#metrics-and-the-dashboard) says.
+- **The gateway's metrics,** and Lemonade's it relays, name no person, key, Session, or request, and reach only Prometheus's pods ([design.md](../design.md#metrics-and-the-dashboard)). The relay also drops labels such as `checkpoint`, a repository path that can name a person, and adds `engine_service`, the Service it reached that Lemonade through.
 - **kube-state-metrics** names nodes, Models, ModelDeployments, and only `lemonade`'s and `monitoring`'s pods and Jobs, since elsewhere a pod's name, such as a workspace's, can name a person. It reads no Users or Sessions, whose names do.
 - **cAdvisor's relabeling** keeps pod names only in `lemonade`, `monitoring`, and `coder`. In `agents`, `lemonade-sandboxes`, and Open WebUI's namespaces, it keeps only each pod's UID and scope, and Open WebUI's namespace as `open-webui`, before Prometheus stores anything. For a sandbox, kube-state-metrics keeps only allowlisted pod labels, by UID, and the recording rules join its caller's kind by that UID.
-- **Lemonade's metrics:** the gateway relays them at `/metrics/lemonade`, reading them with Lemonade's `api-key`, so Prometheus holds no key. It keeps only labels that name a model or an engine's kind, drops the rest, such as `checkpoint`, a repository path that can name a person, and adds `engine_service`, the Service it reached that Lemonade through.
-- **Who reads them:** only Prometheus's pods, in `metrics.namespace` with the labels in `metrics.prometheusLabels`, reach the gateway's port 13310.
 
 ## Use your own Prometheus and Perses
 

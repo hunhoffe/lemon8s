@@ -1,13 +1,13 @@
 # Proposal: agents in Firecracker microVMs
 
-Status: on the [roadmap](../../ROADMAP.md#tools-and-agents), not built.
+Status: on the [roadmap](../../ROADMAP.md#tools-and-agents), referenced by [RFC #53](https://github.com/lemonade-sdk/lemonnetes/issues/53); not built.
 
 ## The problem
 
 A hosted agent runs in a hardened container ([design.md](../design.md#the-hardened-workspace-pod)). Two risks remain:
 
-- **The agent shares the host's kernel.** A container escape reaches the host, its Secrets, the cluster's database, and the gateway's CA.
-- **The key sits in the agent's container.** A steered agent can read it and use it until it expires, though only against the gateway, Coder, and DNS.
+- **The agent shares the host's kernel,** so an escape reaches the host ([security.md](../security.md#threats)).
+- **The key sits in the agent's container,** where a steered agent can read it and use it until it expires, though only against the gateway, Coder, and DNS.
 
 Each agent runs whole in its own microVM, loop included, since the loop reads untrusted data, with no network device and no key inside; a proxy outside adds the key.
 
@@ -37,7 +37,7 @@ The supervisor, about 250 lines, cold-boots the VM with transparent huge pages, 
 - **At most 8 hours.** Each run is a Job with `activeDeadlineSeconds: 28800`, `backoffLimit: 0`, and `podReplacementPolicy: Failed`; one Job name per agent keeps one run per agent.
 - **An idle stop after 15 minutes:** no gateway call in flight or finished within the window, and the `vmm` container's CPU under 5% of one vCPU for a minute, read from its own cgroup's `cpu.stat`, so it works while the API server is down.
 
-Both are AWS Bedrock AgentCore Runtime's defaults (`maxLifetime` 28,800 s, `idleRuntimeSessionTimeout` 900 s). Published sessions outlast them: in FreeInference's trace, 10% of human-driven coding-agent sessions ran past 8.1 hours, and on one day of GitHub Copilot's coding-agent data, 10% of the gaps between turns exceeded 1,917 s ([findings](../findings.md#7-what-do-real-chat-and-agent-workloads-look-like), our computation).
+Both are AWS Bedrock AgentCore Runtime's defaults (`maxLifetime` 28,800 s, `idleRuntimeSessionTimeout` 900 s).
 
 On a stop or SIGTERM, the supervisor stops the agent, waits up to the pod's 30-second grace period for the workspace to flush and unmount, and ends the VM. The next run cold-boots from the image plus the workspace's files, with snapshots only if frameworks can't resume from their files.
 
@@ -98,11 +98,11 @@ On kind, on GitHub's x64 runners, which give `/dev/kvm` after a udev rule:
 
 ## The evidence
 
-On a Strix Halo (Ryzen AI Max+ 395, 128 GB), with Firecracker 1.18 and a Linux 6.18.66 guest:
+On a Strix Halo, with Firecracker 1.18 and a Linux 6.18.66 guest:
 
 - **Memory:** an awake synthetic agent (1 vCPU, a 1 GiB guest, 300 MiB of unique data touched, 5 ms of work every 10 s) cost 370.0–371.3 MiB of host memory, at 100 agents and at the largest counts that fit. Pausing agents freed none of it.
 - **Density:** keeping 16 GiB available, 272 awake agents fit with no model and 176 beside Qwen3-4B at 262,144 tokens (about 40 GiB of GTT), on Firecracker and on Cloud Hypervisor (one ramp each, in steps of 16); the next step ended in OOM kills, not stalls.
-- **Inference beside idle agents:** with 0 to 176 agents awake beside Qwen3-4B Q4_K_M, time to first token stayed at 978–1,017 ms and decode at 67.2–68.1 tok/s (n = 10 each; the 0-agent baseline ran 6 hours earlier, so differences under 3% aren't resolved).
+- **Inference beside idle agents:** with 0 to 176 agents awake beside Qwen3-4B, no slowdown was detected ([findings](../findings.md#the-engine-uses-little-cpu-and-idle-agents-beside-it-caused-no-slowdown-that-could-be-detected)).
 - **Boot:** for a guest that touches 300 MiB before it reports ready, transparent huge pages cut a cold boot from 1,207 ms to 199 ms.
 - **In a pod:** in a privileged K3s pod without the jailer, the 15 Firecracker medians rerun there were within −12.5% to +1.0% of the host's, in sessions 4 hours apart, so session and pod effects aren't separated.
 - **Resizing:** in the [ladder's evidence](gpu-memory-ledger.md#the-evidence).

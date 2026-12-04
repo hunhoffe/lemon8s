@@ -3,10 +3,8 @@
 Lemonnetes runs [Lemonade](https://github.com/lemonade-sdk/lemonade), AMD's local LLM server, on Kubernetes for a team. A gateway gives each person a key of their own and keeps conversations with different kinds of data on separate engines, and [Coder](https://github.com/coder/coder), an existing Helm chart, hosts each person's agents beside the engines. This page describes each piece: what it does, its limits and defaults, and why.
 
 - [security.md](security.md) covers the threats and the risks that remain.
-- [findings.md](findings.md) gives every measurement with its full conditions and limits.
+- [findings.md](findings.md) gives every measurement with its device, conditions, and limits; most come from one Strix Halo, and CI runs on the CPU.
 - [ROADMAP.md](../ROADMAP.md) covers what comes next.
-
-**Measurements.** Most come from one Strix Halo, a Ryzen AI Max+ 395 with 128 GB of unified memory and a Radeon 8060S integrated GPU (gfx1151), and CI runs on the CPU; each number names its device, and [findings.md](findings.md) gives its conditions.
 
 **Words.** A **host** is a computer running Lemonnetes. A **workstation** is a host someone also uses day to day, and that person is its **owner**; a **server** is a host nobody uses day to day. A **tag** names a kind of data, such as `finance` or `legal`, and a **label** is the set of tags a conversation carries: `{finance}`, `{finance, legal}`, or the empty label for public data. An **engine** is one model loaded for one label, running as its own process. A **client** is an app that calls the gateway. **Control** is the policy library inside the gateway that decides each request. A **Session** is the record of one key: its person, its label, and its expiry. An **operator** is a person in the `l8s:operators` Kubernetes group, who issues keys.
 
@@ -55,7 +53,7 @@ flowchart TB
 
 ### The demo
 
-[Run the demo](playbooks/run-the-demo.md) takes bare hosts to one team's private AI: a chat in Open WebUI reads documentation, Claude Code fixes an issue in this repository from a Coder workspace, and a dashboard shows the hosts' GPUs and the gateway's traffic. Every request goes through the gateway, with the person's key, to Lemonade on two hosts' GPUs; no cloud model is called. CI runs the one-host steps on kind on the CPU. Anthropic doesn't support Claude Code against other models through a gateway, so the checks are Lemonnetes's own.
+[Run the demo](playbooks/run-the-demo.md) takes bare hosts to one team's private AI, with every request through the gateway to Lemonade on two hosts' GPUs. Anthropic doesn't support Claude Code against other models through a gateway, so the checks are Lemonnetes's own.
 
 ## The host and the cluster
 
@@ -71,7 +69,7 @@ A ROCm build carries ROCm's runtime for one GPU family, so a Job builds it on th
 
 ### Distributions, NetworkPolicy, and Windows
 
-The chart is tested on Kubernetes 1.35 to 1.37 and requires 1.35 or later. Every pull request runs the end-to-end tests, on the CPU, on K3s, kind (at 1.35), k0s, minikube, RKE2, kubeadm with Cilium, and Rancher Desktop on Windows. Every boundary between pods is a NetworkPolicy, so the network plugin must enforce it ([other distributions](playbooks/other-distributions.md)); CI checks that a probe pod is refused, then reaches Lemonade once the policy is deleted. On Windows, Rancher Desktop runs K3s in WSL2, which gives pods no GPU or NPU, so engines run on the CPU.
+[Other distributions](playbooks/other-distributions.md) gives the Kubernetes versions the chart supports, and [CONTRIBUTING](../.github/CONTRIBUTING.md#tests) the distributions CI tests. Every boundary between pods is a NetworkPolicy, so the network plugin must enforce it. On Windows, Rancher Desktop runs K3s in WSL2, which gives pods no GPU or NPU, so engines run on the CPU.
 
 ### One CLI over K3s's installer, Helm, and the Kubernetes API
 
@@ -79,7 +77,7 @@ The chart is tested on Kubernetes 1.35 to 1.37 and requires 1.35 or later. Every
 
 ### The hardware
 
-Lemonade serves from a GPU (Vulkan, ROCm, or CUDA), an NPU, or the CPU, and the chart requests whatever a device plugin offers. Tested: a Strix Halo's GPU, with AMD's device plugin, and the CPU. A Strix Halo's GPU has a 512 MiB carve-out and maps system memory, GTT, up to 62.5 GiB by default. Kubernetes counts neither GTT nor VRAM ([below](#engines-sized-under-the-gpus-memory)).
+Lemonade serves from a GPU (Vulkan, ROCm, or CUDA), an NPU, or the CPU, and the chart requests whatever a device plugin offers. Tested, with AMD's device plugin: a Strix Halo's GPU, a Radeon Pro W7900 on ROCm, and Radeon 860M and 890M GPUs on Vulkan ([findings](findings.md#9-what-does-serving-from-several-hosts-take)); and the CPU, in CI. A Strix Halo's GPU has a 512 MiB carve-out and maps system memory, GTT, up to 62.5 GiB by default. Kubernetes counts neither GTT nor VRAM ([below](#engines-sized-under-the-gpus-memory)).
 
 ## Serving
 
@@ -87,7 +85,7 @@ Lemonade sits in front of every engine, and the gateway carries no engine code, 
 
 ### An engine per label
 
-The chart registers each model once per label that uses it, under a name of its own, so each label's conversations run in their own process: a `{finance, legal}` key reaches only the `{finance, legal}` engine. The reason is the prompt cache: on a Strix Halo, a shared engine read a correct guess at another person's 2K-token prompt in 28.0–41.1 ms, against 931–1,152 ms for a wrong one ([findings](findings.md#a-shared-engine-tells-one-person-whether-another-person-sent-a-given-prompt)). The cost is a weight copy per engine, 3,645 MiB of GTT for Qwen3-4B ([findings](findings.md#each-labels-engine-holds-its-own-copy-of-the-models-weights)), and a shared GPU, 43.3 tok/s each for two engines against 75.1 for one ([findings](findings.md#engines-of-different-labels-split-the-gpus-decode-throughput-with-no-priority-between-them)). Engines share one pod and uid, so the pod starts only when the host's `kernel.yama.ptrace_scope` is 1 or more, and turns core dumps off.
+The chart registers each model once per label that uses it, under a name of its own, so each label's conversations run in their own process: a `{finance, legal}` key reaches only the `{finance, legal}` engine. The reason is the prompt cache: a shared engine tells one person whether another sent a given prompt ([findings](findings.md#a-shared-engine-tells-one-person-whether-another-person-sent-a-given-prompt)). The cost is a weight copy per engine, 3,645 MiB of GTT for Qwen3-4B ([findings](findings.md#each-labels-engine-holds-its-own-copy-of-the-models-weights)), and a shared GPU, 43.3 tok/s each for two engines against 75.1 for one ([findings](findings.md#engines-of-different-labels-split-the-gpus-decode-throughput-with-no-priority-between-them)). Engines share one pod and uid, so the pod starts only when the host's `kernel.yama.ptrace_scope` is 1 or more, and turns core dumps off.
 
 Checked instead: a per-request cache key, which llama.cpp, FastFlowLM, and Lemonade lack; routing by subset, which puts two labels in one engine; one shared weight copy, which llama.cpp can't load; and a mixture-of-experts model's experts on the CPU, which cost 1.49 GiB per extra engine instead of 16.65 GiB but ran slower and share pages between labels.
 
@@ -101,11 +99,11 @@ Engines on `llamacpp` and `llamacpp-hrx` run with `--cache-ram 0 --no-cache-idle
 
 ### The back end, and GPU local memory cleared
 
-`backend: auto` lets Lemonade choose; on a Strix Halo it chooses Vulkan. Under Mesa's defaults, one process can read GPU local memory (LDS) that another left (CVE-2023-4969). `radv_clear_lds=true` clears it in the process that sets it, so the chart sets it in Lemonade's pod: on a Strix Halo, a listener read a writer's canary in 225 of 446 tries without it and 0 of 430 with it, at no detected decode cost ([findings](findings.md#on-a-strix-halo-the-gpu-leaks-its-on-chip-scratch-memory-between-processes-unless-every-writing-process-clears-it-and-no-decode-cost-of-clearing-it-was-detected)). ROCm has no such setting, and AMD's device plugin gives every GPU pod `/dev/kfd`; both are risks [security.md](security.md) states. ROCm's udmabuf path isn't used: it decoded 3.9% slower and once panicked a host on kernel 7.0 ([findings](findings.md#rocms-udmabuf-path-lets-kubernetes-see-gpu-memory-on-a-strix-halo-but-slowed-prefill-55-and-decode-39-and-once-crashed-the-host-on-kernel-70)).
+`backend: auto` lets Lemonade choose; on a Strix Halo it chooses Vulkan. Under Mesa's defaults, one process can read GPU local memory (LDS) that another left (CVE-2023-4969). `radv_clear_lds=true` clears it in the process that sets it, so the chart sets it in Lemonade's pod, at no detected decode cost ([findings](findings.md#on-a-strix-halo-the-gpu-leaks-its-on-chip-scratch-memory-between-processes-unless-every-writing-process-clears-it-and-no-decode-cost-of-clearing-it-was-detected)). ROCm has no such setting, and AMD's device plugin gives every GPU pod `/dev/kfd`; both are risks [security.md](security.md) states. ROCm's udmabuf path isn't used: it decoded 3.9% slower and once panicked a host on kernel 7.0 ([findings](findings.md#rocms-udmabuf-path-lets-kubernetes-see-gpu-memory-on-a-strix-halo-but-slowed-prefill-55-and-decode-39-and-once-crashed-the-host-on-kernel-70)).
 
 ### Every recipe Lemonade serves on Linux
 
-The models schema accepts every recipe Lemonade serves on Linux from inside a pod: `llamacpp`, `llamacpp-hrx`, `vllm`, and `flm` (FastFlowLM, on the NPU) for chat, `whispercpp` for speech to text, `kokoro` for text to speech, and `sd-cpp` for images; embedding and reranking models run on `llamacpp`. From Lemonade's source, read on 2026-12-01 and 2026-12-02:
+The models schema accepts every recipe Lemonade serves on Linux from inside a pod ([the list](playbooks/models.md#declare-models)); `flm` is FastFlowLM, on the NPU. From Lemonade's source, read on 2026-12-01 and 2026-12-02:
 
 - **Checked:** `llamacpp`, in CI on the CPU and on a Strix Halo with Vulkan and ROCm; `vllm` on ROCm on a Strix Halo, which needs a uid in the image's `/etc/passwd`, as the chart's 10001 is ([findings](findings.md#on-a-strix-halo-llamacpp-and-vllm-on-rocm-ran-in-a-restricted-pod-and-a-rocm-process-left-all-of-its-gpu-local-memory-for-the-next-process-to-read)); and `whispercpp`, `kokoro`, `sd-cpp`, embeddings, and reranking, in CI on the CPU.
 - **Accepted, untested until each passes the checks below:** `llamacpp-hrx`, and `flm`, which also needs the NPU in the pod.
@@ -119,7 +117,7 @@ Each engine gets `--parallel N` and a fixed `ctx_size` of N times one request's 
 
 ### Models pinned file by file
 
-Operators declare models with the SHA-256 of every file; a `kokoro` model pins its `index.json` and the `model` and `voices` files it names, hidden ones included. The download Job checks each file, and Lemonade's pod checks them again at every start, before Lemonade runs. Lemonade alone checks only against Hugging Face's listing, with no fixed revision ([its source](https://github.com/lemonade-sdk/lemonade/blob/v2026.48.3/src/cpp/server/model_registry.cpp#L379-L441)). Lemonade's unsigned image and unpinned engine builds are a risk [security.md](security.md) states.
+Operators declare models with the SHA-256 of every file ([how](playbooks/models.md#declare-models)), hidden ones included. The download Job checks each file, and Lemonade's pod checks them again at every start, before Lemonade runs. Lemonade alone checks only against Hugging Face's listing, with no fixed revision ([its source](https://github.com/lemonade-sdk/lemonade/blob/v2026.48.3/src/cpp/server/model_registry.cpp#L379-L441)). Lemonade's unsigned image and unpinned engine builds are a risk [security.md](security.md) states.
 
 ### Lemonade's keys, and no internet
 
@@ -144,7 +142,7 @@ No existing proxy reads Lemonnetes's Users and Sessions without a plugin of Lemo
 The gateway serves HTTPS on port 13308, behind a `LoadBalancer` Service by default. What a client that trusts its certificate also trusts depends on the source:
 
 - **cert-manager installed:** an install's own CA, whose `nameConstraints` come from the same list as the certificate's names and addresses, so it vouches only for those, subdomains included. Helm's `genCA` can't add constraints.
-- **No cert-manager:** a self-signed certificate for 825 days, the longest Apple's platforms accept, so trusting it trusts only it. Upgrades keep it, and replace it when its names change or from its day 795.
+- **No cert-manager:** a self-signed certificate for 825 days, the longest Apple's platforms accept, so trusting it trusts only it ([renewing it](playbooks/lemonade-on-kubernetes.md#give-each-person-a-key)).
 - **`tls.existingSecret`:** the operator's certificate and CA, unconstrained.
 
 Clients must still check that the certificate names the address they connect to.
@@ -155,7 +153,7 @@ A key is `l8s-` and 32 random bytes in hex. `l8s key create` runs with the opera
 
 ### Open WebUI in the cluster
 
-Open WebUI runs from its own chart, with values Lemonnetes ships and tests, in its own namespace under restricted Pod Security, reaching only cluster DNS and the gateway, in offline mode. Its server sends one key for all its users, so a team runs one per person or per group that may share a key ([Connect apps](playbooks/connect-apps.md)). Its stored chats are a risk [security.md](security.md) states.
+Open WebUI runs from its own chart, with values Lemonnetes ships and tests, in its own namespace under restricted Pod Security, reaching only cluster DNS and the gateway, in offline mode, one install per key ([why](playbooks/connect-apps.md#open-webui)). Its stored chats are a risk [security.md](security.md) states.
 
 ### Routing by the key's exact label
 
@@ -165,7 +163,7 @@ Control lists the ready engines whose label equals the key's and that serve the 
 
 The gateway serves chat completions, the model list, the Responses API, Anthropic's Messages API, `/v1/embeddings`, `/v1/rerank`, `/v1/audio/transcriptions`, `/v1/audio/speech`, `/v1/images/generations`, and its own `/mcp`, and nothing else of Lemonade's. A request body is at most 16 MiB, and a non-streamed answer past 8 MiB is cut off with `engine_answer_truncated`. For speech to text, the gateway rebuilds the multipart form from the fields it allows, with the file name cut to its extension.
 
-`/v1/messages` serves Claude Code, which takes no OpenAI format from a gateway. The gateway refuses the usual fields, sets the model, and adds the label header; Lemonade's converter maps it to chat completions, with tools, images, and streamed tool calls, for every chat recipe, and drops `thinking`, `metadata`, `context_management`, and images inside tool results. `/v1/messages/count_tokens` isn't served. Refusals come in Anthropic's error shape. Lemonade is silent during prefill, so the gateway sends a `ping` each silent second and cuts a stream only after 10 minutes of silence. A mid-conversation `system` message, which the converter would drop, is refused in words Claude Code's fallback recognizes, so it retries with the text in user turns. What uploaded audio and pasted images reach in Lemonade's pod is a risk [security.md](security.md) states.
+`/v1/messages` serves Claude Code, which takes no OpenAI format from a gateway; Lemonade's converter maps it to chat completions for every chat recipe, and drops what it doesn't convert, such as `cache_control`, `metadata`, a `document`, or an image inside a tool result, listing most of it in the answer's `warnings`. What uploaded audio and pasted images reach in Lemonade's pod is a risk [security.md](security.md) states.
 
 ### Field rules per route
 
@@ -183,13 +181,13 @@ Once the gateway knows a request's Session, the answer, refusals included, carri
 
 ### Bounds before and after the key
 
-Each engine admits `engineParallel` running requests (4 by default) and 32 waiting; a request that finds no place, or waits 30 s for a slot, gets 429 `engine_busy` with `Retry-After`. Before the key check, a client has 10 seconds to send its headers, one address holds at most 64 of 512 connections (`gateway.connectionsPerSource`), and bodies held at once total at most 128 MiB. A stream silent for 60 s (`gateway.idleTimeoutSeconds`; 10 minutes on `/v1/messages`) ends as cut off. The gateway's pod is Guaranteed, with a PriorityClass. There's no queue by priority: an agent burst can fill an engine's 4 places while a person waits ([queue by band](proposals/queue-by-band.md)).
+Each engine admits `engineParallel` running requests (4 by default) and 32 waiting; a request that finds no place, or waits 30 s for a slot, gets 429 `engine_busy` with `Retry-After`. Before the key check, a client has 10 seconds to send its headers, one address holds at most 64 of 512 connections (`gateway.connectionsPerSource`), and bodies held at once total at most 128 MiB. A stream silent for 60 s (`gateway.idleTimeoutSeconds`) ends as cut off. On `/v1/messages`, where Lemonade is silent during prefill, the gateway sends Anthropic's `ping` each second and waits 10 minutes, or `gateway.idleTimeoutSeconds` if longer; other routes get Lemonade's own comment each second. The gateway closes the connection after every answer. The gateway's pod is Guaranteed, with a PriorityClass. There's no queue by priority: an agent burst can fill an engine's 4 places while a person waits ([queue by band](proposals/queue-by-band.md)).
 
 Output isn't capped: `max_tokens` passes through, and Claude Code asks for up to 32,000. At Qwen3-4B's 70.19 tok/s after a 2K-token prompt and 41.11 tok/s after 16K on a Strix Halo ([findings](findings.md#on-a-strix-halos-gpu-with-the-engine-alone-qwen3-4b-decodes-at-7019-toks-and-qwen3-30b-a3b-at-8000-toks-after-a-2k-token-prompt-after-a-16k-token-prompt-the-first-token-takes-16157-s-and-19974-s)), that holds a slot for 456 s or 778 s (derived).
 
 ### Revocation
 
-Closing a key, its expiry, deleting the User, or narrowing their clearance refuses the key's new requests at once. If a watch of the API server stalls or fails, control refuses everything within 80 seconds, long enough that a brief stall isn't an outage. Shuttle tests run control and the gateway's routing under thousands of schedules: every request ends exactly once, and nothing is granted after a revocation. An answer already streaming runs to its end, bounded by `max_tokens` ([above](#bounds-before-and-after-the-key)); [live cuts](proposals/live-cuts.md) would end it.
+The gateway refuses a key's new requests, and withholds answers not yet streamed, at once when the key closes or expires; its User is deleted or loses clearance for its label; its engine's label changes; or its engine's ModelDeployment, Model, or Node is deleted or recreated. Once a watch of the API server has failed for 60 seconds, control refuses everything, within 80 seconds of the API server going silent, long enough that a brief stall isn't an outage. Shuttle tests run control and the gateway's routing under thousands of schedules: every request ends exactly once, and nothing is granted after a revocation. An answer already streaming runs to its end, bounded by `max_tokens` ([above](#bounds-before-and-after-the-key)); [live cuts](proposals/live-cuts.md) would end it.
 
 ### Audit
 
@@ -229,21 +227,13 @@ Sandboxes run in `<namespace>-sandboxes` under restricted Pod Security, denying 
 
 ### The docs fetcher
 
-The docs fetcher fetches pages from the hosts in `tools.docsFetch.hosts`, for public sessions only; with no hosts, there's none. It's the MCP project's mcp-server-fetch 2026.11.27, unchanged, which checks every request against the list, redirects and robots.txt included, refuses private addresses, and reads at most 5 MiB of a body; the chart replaces its tool's description with one naming the listed hosts. The network enforces the list too. The fetcher reaches only DNS and an egress proxy, Envoy 1.40.2, which tunnels with CONNECT only to port 443 of a listed host, answers 403 to anything else, and ends a tunnel after 60 seconds. The proxy reaches only DNS and port 443 outside `tools.docsFetch.proxy.excludedCIDRs`, by default the private, shared, loopback, link-local, IETF protocol, benchmarking, reserved, and NAT64 ranges, so a listed name resolving into the cluster or the LAN is refused. Only agentgateway reaches the fetcher, and only the fetcher reaches the proxy. CI checks each path.
+The docs fetcher fetches pages from the hosts in `tools.docsFetch.hosts`, for public sessions only; with no hosts, there's none. It's the MCP project's mcp-server-fetch 2026.11.27, unchanged, which checks every request against the list, redirects and robots.txt included, refuses private addresses, and reads at most 5 MiB of a body; the chart replaces its tool's description with one naming the listed hosts. The network enforces the list too. The fetcher reaches only DNS and an egress proxy, Envoy 1.40.2, which tunnels with CONNECT only to port 443 of a listed host, answers 403 to anything else, and ends a tunnel after 60 seconds. The proxy reaches only DNS and port 443 outside `tools.docsFetch.proxy.excludedCIDRs`, by default the private, shared, loopback, link-local, IETF protocol, benchmarking, reserved, and NAT64 ranges, so a listed name resolving into the cluster or the LAN is refused. Only agentgateway reaches the fetcher, and only the fetcher reaches the proxy.
 
 ## Metrics and the dashboard
 
-The gateway serves Prometheus metrics in plain HTTP on port 13310, without a key, to Prometheus's pods in `metrics.namespace` only. They count requests by route, tags, and outcome; tokens per engine; time to first output and to the end, with agents (requests that offer tools) apart from chat; each engine's running and waiting requests and their waits; request bodies held; whether control is current; the certificate's expiry; and the Users and Sessions control knows. No label names a person, key, Session, or request, or holds a prompt or an answer, which an end-to-end test checks. The gateway relays Lemonade's metrics at `/metrics/lemonade`, keeping only labels that name a model or an engine's kind.
+The gateway serves Prometheus metrics in plain HTTP on port 13310, without a key, only to the pods in `metrics.namespace` with the labels in `metrics.prometheusLabels`. They count requests by route, tags, and outcome; tokens per engine; time to first output and to the end, with agents (requests that offer tools) apart from chat; each engine's running and waiting requests and their waits; request bodies held; whether control is current; the certificate's expiry; and the Users and Sessions control knows. No label names a person, key, Session, or request, or holds a prompt or an answer. The gateway relays Lemonade's metrics at `/metrics/lemonade`, read with Lemonade's `api-key`, keeping only labels that name a model or an engine's kind.
 
-With the gateway's PodMonitor, the chart adds these alerts:
-
-- `L8sUsersDropped`: more than half of a namespace's Users deleted within an hour, since deleting a User revokes it;
-- `L8sCertificateExpiring`: the served certificate within 30 days of its end for an hour;
-- `L8sControlStale`: control refusing everything for 2 minutes;
-- `L8sInvalidKeys`: more than 1 request a second with an unknown key for 5 minutes, a pace no person reaches, since the OpenAI and Anthropic SDKs don't retry a 401;
-- `L8sLemonadeUnreachable`: an engine Service's Lemonade unreachable for 5 minutes.
-
-The [dashboards playbook](playbooks/dashboards.md) installs kube-prometheus-stack and Perses, and says what each reads. Perses, not Grafana, because its dashboard is a file the chart ships and it needs no database; it runs read-only, without accounts, behind a port-forward.
+With the gateway's PodMonitor, the chart adds alerts on mass User deletion, the certificate's expiry, stale control, unknown keys, and an unreachable Lemonade. The [dashboards playbook](playbooks/dashboards.md#what-each-graph-shows) gives each alert's threshold and meaning, installs kube-prometheus-stack and Perses, and says what each reads. Perses, not Grafana, because its dashboard is a file the chart ships and it needs no database; it runs read-only, without accounts, behind a port-forward.
 
 ## Hosted agents
 
@@ -263,7 +253,7 @@ flowchart LR
 
 ### Coder hosts the agents
 
-Coder 2.40.0, from its own chart, hosts any agent through templates with no Lemonnetes code: a template of 160 lines and 100 lines of namespace, RBAC, and NetworkPolicy YAML ([findings](findings.md#coder-hosted-claude-code-in-a-restricted-container-with-no-lemonnetes-code-and-the-shared-prompt-cache-cut-a-repeated-calls-first-token-from-10150-s-to-0041-s)). CI runs `deploy/coder/demo.sh` on every distribution and on Windows: a check workspace sends a streamed `/v1/messages` request with one tool through the gateway with the person's key, and reaches neither the internet nor Lemonade's pod. Of the alternatives, JupyterHub's pods don't meet restricted Pod Security as shipped, code-server serves one person per install, agent-sandbox leaves the way in to the platform, and PrimusClaw puts the caller's model key in every sandbox.
+Coder 2.40.0, from its own chart, hosts any agent through templates with no Lemonnetes code: a template of 160 lines and 100 lines of namespace, RBAC, and NetworkPolicy YAML ([findings](findings.md#coder-hosted-claude-code-in-a-restricted-container-with-no-lemonnetes-code-and-the-shared-prompt-cache-cut-a-repeated-calls-first-token-from-10150-s-to-0041-s)). Of the alternatives, JupyterHub's pods don't meet restricted Pod Security as shipped, code-server serves one person per install, agent-sandbox leaves the way in to the platform, and PrimusClaw puts the caller's model key in every sandbox.
 
 Coder's core is AGPL-3.0, and it needs PostgreSQL 11 or newer, which it doesn't ship, so Lemonnetes's chart doesn't bundle Coder's. Coder's free tier caps "Active Coder Agents" at 5, which by Coder's docs counts its own agent product, not agents in workspace templates; Coder hasn't confirmed that in writing.
 
@@ -309,7 +299,7 @@ Workspaces are Burstable: 250m of CPU and 512 MiB requested, 2 CPUs and 2 GiB as
 
 ### Engines sized under the GPU's memory
 
-The operator sizes each engine as its weights plus KV cache at its fixed `ctx_size` ([Size engines](playbooks/models.md#size-engines)), under the GPU's VRAM or a Strix Halo's 62.5 GiB GTT cap. On a Strix Halo, loading Qwen3-4B at 262,144 tokens took 40,155 MiB of GTT while the pod's `memory.current` rose 158 MiB ([findings](findings.md#on-a-strix-halo-kubernetes-doesnt-see-the-gpus-memory)), and past the cap an engine spilled silently into ordinary memory, decoding at 36.9 tok/s against 67.0 ([findings](findings.md#past-the-gtt-cap-a-new-engine-still-loads-with-no-warning-and-runs-slower-from-ordinary-memory)). A GPU-memory resource Kubernetes counts is the [GPU memory ledger](proposals/gpu-memory-ledger.md).
+The operator sizes each engine as its weights plus KV cache at its fixed `ctx_size` ([Size engines](playbooks/models.md#size-engines)), under the GPU's VRAM or a Strix Halo's 62.5 GiB GTT cap. On a Strix Halo, loading Qwen3-4B at 262,144 tokens took 40,155 MiB of GTT while the pod's `memory.current` rose 158 MiB ([findings](findings.md#on-a-strix-halo-kubernetes-doesnt-see-the-gpus-memory)), and past the cap an engine spilled silently into ordinary memory, decoding slower ([findings](findings.md#past-the-gtt-cap-a-new-engine-still-loads-with-no-warning-and-runs-slower-from-ordinary-memory)). A GPU-memory resource Kubernetes counts is the [GPU memory ledger](proposals/gpu-memory-ledger.md).
 
 ### Under memory pressure
 

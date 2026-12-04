@@ -4,7 +4,7 @@ Status: on the [roadmap](../../ROADMAP.md#the-gateway), discussed in [issue 31](
 
 ## The problem
 
-Revocation refuses a key's new requests at once, but an answer already streaming runs to its end, bounded by its `max_tokens`: minutes, for Claude Code's 32,000 output tokens ([design.md](../design.md#bounds-before-and-after-the-key)). And a stream's ending reaches only the audit log: a client whose stream the engine ends early, but cleanly, sees no error.
+Revocation refuses a key's new requests at once, but an answer already streaming runs to its end: minutes, for Claude Code ([design.md](../design.md#revocation)). And a stream's ending reaches only the audit log: a client whose stream the engine ends early, but cleanly, sees no error.
 
 ## The design
 
