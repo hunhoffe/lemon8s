@@ -35,7 +35,7 @@ gh attestation verify "lemonnetes-$version.tgz" --repo lemonade-sdk/lemonnetes \
   --signer-workflow lemonade-sdk/lemonnetes/.github/workflows/release.yml --source-ref "refs/tags/v$version"
 ```
 
-Then install it with the README's [Try it](../README.md#try-it) steps, with `"lemonnetes-$version.tgz"` in place of `oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version <version>`, so Helm installs the file you verified. Its values pin the gateway's and the docs fetcher's images by digest, so it runs only the images the release built.
+Then install it with the README's [Try it](../README.md#try-it) steps, adding `--chart "lemonnetes-$version.tgz"` to `l8s install`, so Helm installs the file you verified, not the release's chart on ghcr.io, which `l8s install` installs by default. Its values pin the gateway's and the docs fetcher's images by digest, so it runs only the images the release built.
 
 Verify the CLI the same way, with the file for your computer, such as `l8s-linux-amd64`, `l8s-macos-arm64`, or `l8s-windows-amd64.exe`, in place of the chart's archive:
 

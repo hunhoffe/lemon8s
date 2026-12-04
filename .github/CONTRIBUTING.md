@@ -67,7 +67,7 @@ The docs fetcher's image builds the same way, with `docker build -t l8s-docs-fet
 | kind | `kind load docker-image <image>` |
 | minikube | `minikube image load <image>` |
 
-To follow a playbook from the clone, use `deploy/chart/lemonnetes` in place of `oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version <version>`.
+A CLI built this way has no release, so `l8s install` needs `--chart`; a release's CLI installs its release's chart by default. To follow a playbook from the clone, use `deploy/chart/lemonnetes` in place of `oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version <version>`.
 
 ## Tests
 

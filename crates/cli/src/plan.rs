@@ -490,14 +490,14 @@ pub fn is_ready(node: &Node) -> bool {
         .is_some_and(|c| c.iter().any(|c| c.type_ == "Ready" && c.status == "True"))
 }
 
-/// Compares `plan` with `tests/golden/<name>.txt`, with `/` as the separator on every OS; with
+/// Compares `output` with `tests/golden/<name>.txt`, with `/` as the separator on every OS; with
 /// `L8S_BLESS` set, writes it instead.
 #[cfg(test)]
-pub fn golden(name: &str, plan: &Plan) {
+pub fn golden(name: &str, output: &impl fmt::Display) {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/golden")
         .join(format!("{name}.txt"));
-    let text = plan.to_string().replace('\\', "/");
+    let text = output.to_string().replace('\\', "/");
     if std::env::var_os("L8S_BLESS").is_some() {
         fs::write(&path, &text).unwrap();
     }

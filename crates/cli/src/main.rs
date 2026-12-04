@@ -74,7 +74,7 @@ struct Global {
 #[derive(Args)]
 struct ChartArgs {
     /// The chart: deploy/chart/lemonnetes in a clone of the repository, or a released one
-    /// [default: config.json's].
+    /// [default: config.json's, else for install, this l8s's release's, from ghcr.io].
     #[arg(long, env = "L8S_CHART")]
     chart: Option<String>,
     /// The chart's version, for a released one [default: config.json's].
@@ -310,7 +310,12 @@ async fn run(cli: Cli) -> Result<ExitCode, String> {
                 image_archive,
                 device_groups,
             };
-            let (plan, installed) = install::plan(&Host::this(&options)?, &options, &settings)?;
+            let (plan, installed) = install::plan(
+                &Host::this(&options)?,
+                &options,
+                &settings,
+                option_env!("L8S_VERSION"),
+            )?;
             if dry_run {
                 print!("{plan}");
             } else {

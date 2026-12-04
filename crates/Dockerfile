@@ -1,6 +1,7 @@
 # The gateway's image, which also holds the code runner: docker build -t l8s-gateway crates
 # The CLI alone: docker build --target cli --output <directory> crates
 # The CLI for Windows: docker build --target cli-windows --output <directory> crates, or cli-windows-arm64 for Arm
+# A release's CLI, which installs its release's chart by default: add --build-arg L8S_VERSION=<the chart's version>
 # The third-party notices alone: docker build --target notices --output <directory> crates
 # The image and the Linux CLI cross-compile, so --platform linux/amd64,linux/arm64 builds both on either.
 FROM --platform=$BUILDPLATFORM docker.io/library/rust:1.100.0-slim-trixie@sha256:6f14b2b4b278ec0d50aa1d69541c304ce0f95e0f6268487aa9924af1c2e9aebe AS rust
@@ -45,6 +46,7 @@ RUN case $TARGETARCH in amd64) target=x86_64-unknown-linux-musl ;; arm64) target
 # Linked statically with musl, so it runs on any distribution.
 FROM zigbuild AS build-cli
 ARG TARGETARCH
+ARG L8S_VERSION
 RUN case $TARGETARCH in amd64) target=x86_64-unknown-linux-musl ;; arm64) target=aarch64-unknown-linux-musl ;; esac; \
     rustup target add "$target"; \
     cargo auditable zigbuild --release --locked --target "$target" -p cli; \
@@ -65,6 +67,7 @@ ENV CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-C link-arg=-Wl,--no-insert-ti
     CARGO_PROFILE_RELEASE_STRIP=symbols
 WORKDIR /src
 COPY . .
+ARG L8S_VERSION
 RUN cargo auditable build --release --locked -p cli --target x86_64-pc-windows-gnu
 
 FROM scratch AS cli-windows
@@ -74,6 +77,7 @@ COPY --from=build-windows /src/target/x86_64-pc-windows-gnu/release/l8s.exe /l8s
 # LLD's --no-insert-timestamp.
 FROM zigbuild AS build-windows-arm64
 ENV CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_RUSTFLAGS="-C link-arg=-lunwind -C link-arg=-Wl,-Brepro"
+ARG L8S_VERSION
 RUN rustup target add aarch64-pc-windows-gnullvm; \
     cargo auditable zigbuild --release --locked --target aarch64-pc-windows-gnullvm -p cli
 

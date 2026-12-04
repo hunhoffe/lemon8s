@@ -228,7 +228,9 @@ jobs:
           PLATFORM: ${{ matrix.build.platform }}
           TARGET: ${{ matrix.build.target }}
         run: |
-          docker buildx build --platform "$PLATFORM" --target "$TARGET" --output "type=local,dest=$RUNNER_TEMP/build" crates
+          version=$(sed -n 's/^version: //p' deploy/chart/lemonnetes/Chart.yaml)
+          docker buildx build --platform "$PLATFORM" --target "$TARGET" --build-arg "L8S_VERSION=$version" \
+            --output "type=local,dest=$RUNNER_TEMP/build" crates
           mkdir "$RUNNER_TEMP/cli"
           mv "$RUNNER_TEMP"/build/l8s* "$RUNNER_TEMP/cli/$FILE"
           file "$RUNNER_TEMP/cli/$FILE" | tee "$RUNNER_TEMP/file"
@@ -269,6 +271,8 @@ jobs:
           auditable=$(sed -n 's/.*cargo-auditable@\([0-9.]*\).*/\1/p' Dockerfile)
           [ -n "$auditable" ]
           cargo install --locked "cargo-auditable@$auditable"
+          L8S_VERSION=$(sed -n 's/^version: //p' ../deploy/chart/lemonnetes/Chart.yaml)
+          export L8S_VERSION
           for target in aarch64-apple-darwin x86_64-apple-darwin; do
             cargo auditable build --release --locked -p cli --target "$target"
           done
@@ -317,6 +321,14 @@ jobs:
           chmod +x "$RUNNER_TEMP/cli/$FILE"
           # Windows checks the chart out with CRLF.
           diff <("$RUNNER_TEMP/cli/$FILE" crds) <(tr -d '\r' < deploy/chart/lemonnetes/crds/l8s.yaml)
+
+      - name: Its install defaults to this release's chart
+        env:
+          FILE: ${{ matrix.file }}
+        run: |
+          version=$(tr -d '\r' < deploy/chart/lemonnetes/Chart.yaml | sed -n 's/^version: //p')
+          "$RUNNER_TEMP/cli/$FILE" install --dry-run --no-k3s --cpu | tee "$RUNNER_TEMP/plan"
+          grep -qF "oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version $version " "$RUNNER_TEMP/plan"
 
   package:
     name: Package the chart, and check the release's files
@@ -478,7 +490,7 @@ jobs:
             --signer-workflow lemonade-sdk/lemonnetes/.github/workflows/release.yml --source-ref refs/tags/v$VERSION
           \`\`\`
 
-          Then install the file you verified with the README's [Try it](https://github.com/lemonade-sdk/lemonnetes/blob/v$VERSION/README.md#try-it) steps, with \`lemonnetes-$VERSION.tgz\` in place of \`oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version $VERSION\`.
+          Then install the file you verified with the README's [Try it](https://github.com/lemonade-sdk/lemonnetes/blob/v$VERSION/README.md#try-it) steps, adding \`--chart lemonnetes-$VERSION.tgz\` to \`l8s install\`.
 
           With \`gateway.enabled\`, the chart runs the gateway's image by its digest, \`$IMAGE:$VERSION@$DIGEST\`, for amd64 and arm64, and with \`tools.docsFetch.hosts\`, the docs fetcher's, \`$FETCH_IMAGE:$VERSION@$FETCH_DIGEST\`. The \`l8s\` CLI, which issues people's keys, is attached for Linux, macOS, and Windows, each on amd64 and arm64, with every file's SHA-256 in \`SHA256SUMS\`; verify the one you download as you verify the chart.
 

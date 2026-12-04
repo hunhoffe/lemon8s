@@ -22,6 +22,8 @@ pub const RANCHER_DESKTOP_KUBERNETES: &str = "1.37.1";
 pub const RANCHER_DESKTOP_CONTEXT: &str = "rancher-desktop";
 /// How long Rancher Desktop may take to start, as CI allows it; its start can hang on Windows.
 pub const RANCHER_DESKTOP_START: Duration = Duration::from_mins(6);
+/// The chart a released l8s installs by default, at the release's own version.
+pub const RELEASED_CHART: &str = "oci://ghcr.io/lemonade-sdk/charts/lemonnetes";
 const DEVICE_PLUGIN_VERSION: &str = "0.22.0";
 /// The device plugin's chart archive at `DEVICE_PLUGIN_VERSION`, as its Helm repository's index
 /// lists it.
@@ -116,14 +118,23 @@ fn render_gid() -> Result<u32, String> {
 
 /// The install's steps, and the settings they install for, which reach the cluster through
 /// the kubeconfig the steps leave; `settings` gives the namespace, release, chart, and cluster.
+/// Without a chart, a released l8s, built with `version`, installs its release's chart.
 pub fn plan(
     host: &Host,
     options: &Options,
     settings: &Settings,
+    version: Option<&str>,
 ) -> Result<(Plan, Settings), String> {
-    let mut chart = settings.chart.clone().ok_or(
-        "name the chart with --chart: deploy/chart/lemonnetes in a clone of the repository, or a released one",
-    )?;
+    let (mut chart, chart_version) = match (&settings.chart, version) {
+        (Some(chart), _) => (chart.clone(), settings.chart_version.clone()),
+        (None, Some(version)) => (
+            RELEASED_CHART.to_owned(),
+            Some(settings.chart_version.clone().unwrap_or_else(|| version.to_owned())),
+        ),
+        (None, None) => return Err(
+            "this l8s is a development build, with no release's chart to install by default: name the chart with --chart, such as deploy/chart/lemonnetes in a clone of the repository".to_owned(),
+        ),
+    };
     if is_local(&chart) {
         chart = std::path::absolute(&chart)
             .map_err(|e| format!("{chart}: {e}"))?
@@ -152,7 +163,7 @@ pub fn plan(
         namespace: Some(settings.namespace.clone()),
         release: Some(settings.release.clone()),
         chart: Some(chart.clone()),
-        chart_version: settings.chart_version.clone(),
+        chart_version: chart_version.clone(),
         as_user: Some(host.login.clone()),
         as_groups: vec![OPERATORS.to_owned()],
         ..settings.file.clone()
@@ -201,6 +212,7 @@ pub fn plan(
         kubeconfig: file.kubeconfig.clone(),
         context: file.context.clone(),
         chart: Some(chart.clone()),
+        chart_version,
         file: file.clone(),
         ..settings.clone()
     };
@@ -420,7 +432,7 @@ mod tests {
         };
         golden(
             "install-linux",
-            &plan(&linux(), &options, &linux_settings(local_chart()))
+            &plan(&linux(), &options, &linux_settings(local_chart()), None)
                 .unwrap()
                 .0,
         );
@@ -445,7 +457,7 @@ mod tests {
         };
         golden(
             "install-linux-cpu",
-            &plan(&host, &options, &linux_settings(released)).unwrap().0,
+            &plan(&host, &options, &linux_settings(released), None).unwrap().0,
         );
     }
 
@@ -463,7 +475,7 @@ mod tests {
         };
         golden(
             "install-no-k3s",
-            &plan(&linux(), &options, &linux_settings(flags)).unwrap().0,
+            &plan(&linux(), &options, &linux_settings(flags), None).unwrap().0,
         );
     }
 
@@ -486,7 +498,7 @@ mod tests {
         );
         golden(
             "install-windows",
-            &plan(&host, &options, &settings).unwrap().0,
+            &plan(&host, &options, &settings, None).unwrap().0,
         );
     }
 
@@ -498,7 +510,7 @@ mod tests {
             ..local_chart()
         };
         let (_, installed) =
-            plan(&linux(), &Options::default(), &linux_settings(elsewhere)).unwrap();
+            plan(&linux(), &Options::default(), &linux_settings(elsewhere), None).unwrap();
         assert_eq!(
             installed.kubeconfig,
             Some(Path::new("/home/ana/.config/l8s").join("kubeconfig"))
@@ -517,7 +529,7 @@ mod tests {
             kubeconfig: Some(PathBuf::from("kind.yaml")),
             ..local_chart()
         };
-        let (plan, installed) = plan(&linux(), &options, &linux_settings(relative)).unwrap();
+        let (plan, installed) = plan(&linux(), &options, &linux_settings(relative), None).unwrap();
         assert!(plan.to_string().contains("--set-json 'deviceGroups=[44]'"));
         assert!(!plan.to_string().contains("992"));
         let recorded = installed.file.kubeconfig.unwrap();
@@ -531,19 +543,67 @@ mod tests {
             no_k3s: true,
             ..Options::default()
         };
-        assert!(plan(&linux(), &archive, &linux_settings(local_chart())).is_err());
+        assert!(plan(&linux(), &archive, &linux_settings(local_chart()), None).is_err());
         let mac = Host {
             os: Os::Other,
             ..linux()
         };
-        assert!(plan(&mac, &Options::default(), &linux_settings(local_chart())).is_err());
-        assert!(
-            plan(
+        assert!(plan(&mac, &Options::default(), &linux_settings(local_chart()), None).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_released_l8s_installs_its_release_s_chart_on_linux() {
+        let options = Options {
+            models: vec!["Qwen3-4B-Instruct-2507".to_owned()],
+            ..Options::default()
+        };
+        golden(
+            "install-linux-released",
+            &plan(
                 &linux(),
-                &Options::default(),
-                &linux_settings(Flags::default())
+                &options,
+                &linux_settings(Flags::default()),
+                Some("0.1.0-alpha"),
             )
-            .is_err()
+            .unwrap()
+            .0,
         );
+    }
+
+    #[test]
+    fn a_released_l8s_installs_its_release_s_chart_on_windows() {
+        let host = Host {
+            os: Os::Windows,
+            login: "ana".to_owned(),
+            render_gid: None,
+        };
+        let options = Options {
+            models: vec!["Qwen3-4B-Instruct-2507".to_owned()],
+            ..Options::default()
+        };
+        let settings = settings(
+            Flags::default(),
+            "C:/Users/ana/AppData/Roaming/l8s",
+            "C:/Users/ana/AppData/Local/l8s",
+        );
+        golden(
+            "install-windows-released",
+            &plan(&host, &options, &settings, Some("0.1.0-alpha"))
+                .unwrap()
+                .0,
+        );
+    }
+
+    #[test]
+    fn a_development_build_names_its_chart() {
+        let refused = plan(
+            &linux(),
+            &Options::default(),
+            &linux_settings(Flags::default()),
+            None,
+        )
+        .unwrap_err();
+        golden("install-development-build", &format!("{refused}\n"));
     }
 }
