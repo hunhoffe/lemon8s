@@ -4,16 +4,13 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
 use control::{KeyHash, Name, TAGS_HEADER};
 use http::header::{ACCEPT, CACHE_CONTROL, CONTENT_TYPE, RETRY_AFTER};
 use http::{HeaderName, HeaderValue, Method, Request, Response, StatusCode};
-use http_body::Frame;
 use http_body_util::{BodyExt, Full};
 use parking_lot::Mutex;
 use policy::{CallerKind, Label, TOOL_ANSWER_TIMEOUT};
@@ -21,9 +18,10 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
-use tokio::time::{Instant, Sleep};
+use tokio::time::Instant;
 
-use super::{BoxError, Gateway, full};
+use super::{BoxError, Gateway, Passed, full};
+use crate::fields;
 use crate::refusal::Refusal;
 
 /// The largest message: a tool call's arguments, such as code to run, are well below it.
@@ -94,6 +92,7 @@ fn invalid(message: &str) -> Refusal {
 /// top-level fields and a call's tool name are read, so a body takes no more memory than itself.
 /// A refusal comes with the message's id, if it had one.
 fn check(body: &[u8]) -> Result<Message, (Refusal, Value)> {
+    fields::within_depth(body).map_err(|refusal| (refusal, Value::Null))?;
     if body.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'[') {
         let refusal = Refusal::new(
             StatusCode::BAD_REQUEST,
@@ -389,7 +388,7 @@ impl Gateway {
             }
             _ => {}
         }
-        let mut out = Response::new(Passed::new(incoming, TOOL_ANSWER_TIMEOUT, held).boxed());
+        let mut out = Response::new(Passed::new(incoming, TOOL_ANSWER_TIMEOUT, held, None).boxed());
         *out.status_mut() = parts.status;
         for name in [CONTENT_TYPE, CACHE_CONTROL, SESSION] {
             if let Some(value) = parts.headers.get(&name) {
@@ -412,7 +411,7 @@ impl Gateway {
         B::Error: Into<BoxError>,
     {
         let received = self
-            .read(request, MAX_MESSAGE)
+            .read(key, request, MAX_MESSAGE)
             .await
             .map_err(|refusal| Box::new(refused(refusal.status, &refusal, &Value::Null)))?;
         let message = check(&received.body)
@@ -460,60 +459,15 @@ impl Gateway {
     }
 }
 
-/// An answer passed on as it comes, ended with an error after `timeout` of silence.
-struct Passed<B> {
-    inner: B,
-    timeout: Duration,
-    silence: Pin<Box<Sleep>>,
-    /// A tool call's admission, given back when its answer ends.
-    _held: Option<OwnedSemaphorePermit>,
-}
-
-impl<B> Passed<B> {
-    fn new(inner: B, timeout: Duration, held: Option<OwnedSemaphorePermit>) -> Self {
-        Self {
-            inner,
-            timeout,
-            silence: Box::pin(tokio::time::sleep(timeout)),
-            _held: held,
-        }
-    }
-}
-
-impl<B> http_body::Body for Passed<B>
-where
-    B: http_body::Body<Data = Bytes> + Unpin,
-    B::Error: Into<BoxError>,
-{
-    type Data = Bytes;
-    type Error = BoxError;
-
-    fn poll_frame(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
-        match Pin::new(&mut self.inner).poll_frame(cx) {
-            Poll::Ready(frame) => {
-                let deadline = Instant::now() + self.timeout;
-                self.silence.as_mut().reset(deadline);
-                Poll::Ready(frame.map(|f| f.map_err(Into::into)))
-            }
-            Poll::Pending if self.silence.as_mut().poll(cx).is_ready() => {
-                Poll::Ready(Some(Err("the tools went silent".into())))
-            }
-            Poll::Pending => Poll::Pending,
-        }
-    }
-
-    fn is_end_stream(&self) -> bool {
-        self.inner.is_end_stream()
-    }
-}
-
 #[cfg(all(test, not(feature = "shuttle")))]
 mod tests {
     use std::convert::Infallible;
+    use std::pin::Pin;
     use std::sync::{Arc, Mutex};
+    use std::task::{Context, Poll};
+
+    use http_body::Frame;
+    use tokio::time::Sleep;
 
     use control::crd::{Model, ModelDeployment, Session, SessionSpec, Tool, User, UserSpec};
     use control::{Control, DEFAULT_MAX_SESSION_LIFETIME, Stores};
@@ -785,6 +739,15 @@ mod tests {
         for (body, code) in refused {
             assert_eq!(check(body.as_bytes()).unwrap_err().0.code, code, "{body}");
         }
+        let deep = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"runner_run","arguments":{{"code":{}{}}}}}}}"#,
+            "[".repeat(100_000),
+            "]".repeat(100_000)
+        );
+        assert_eq!(
+            check(deep.as_bytes()).unwrap_err().0.code,
+            "nesting_too_deep"
+        );
         let unserved = br#"{"jsonrpc":"2.0","id":"r1","method":"prompts/list"}"#;
         assert_eq!(check(unserved).unwrap_err().1, json!("r1"));
         let zeros = format!("[{}0]", "0,".repeat(100_000));

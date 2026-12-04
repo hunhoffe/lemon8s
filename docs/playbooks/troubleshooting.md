@@ -9,19 +9,20 @@ An error's `error.code` says why; on `/v1/messages`, the error has Anthropic's s
 | 401 | `invalid_api_key` | Send the key as `Authorization: Bearer <key>` or `x-api-key: <key>`. Missing, closed, and expired keys, and deleted Users' keys, all get this; the gateway's log says which. Issue a new key |
 | 403 | `no_deployment_for_label`, `label_exceeds_clearance` | No engine serves that model for the key's exact tags, or the tags exceed the User's clearance: add an engine, or issue a key with the right tags |
 | 403 | `unknown_deployment`, `deployment_serves_other_label`, `deployment_serves_other_model`, `request_cut` | The engine was deleted, replaced, or retagged during the request, as by an upgrade that changes `engines`; an answer not yet streamed is withheld. Retry |
-| 400 | `operator_field`, `stored_state`, `unsupported_input`, `missing_model`, `invalid_model`, `invalid_json`, `invalid_body`, `duplicate_field`, `too_many_fields` | Fix the field the message names; a body has each field once, and at most 128 |
+| 400 | `operator_field`, `stored_state`, `unsupported_input`, `missing_model`, `invalid_model`, `invalid_json`, `invalid_body`, `duplicate_field`, `too_many_fields`, `nesting_too_deep` | Fix the field the message names; a body has each field once, at most 128, and arrays and objects nested at most 64 deep |
 | 400 | `field_not_served`, `invalid_form` | On `/v1/embeddings`, `/v1/rerank`, `/v1/audio/transcriptions`, `/v1/audio/speech`, and `/v1/images/generations`, send only the fields the message lists. Send speech to text as `multipart/form-data`, with the audio as `file` |
-| 400 | `field_out_of_range` | One image a request, of a size the message lists, in 1 to 50 steps; at most 4,096 characters to speak, at a speed from 0.25 to 4; each field as the number or text it is |
+| 400 | `field_out_of_range` | One answer a chat request, with at most 20 alternatives per token; one image a request, of a size the message lists, in 1 to 50 steps; at most 4,096 characters to speak, at a speed from 0.25 to 4; each field as the number or text it is |
 | 400 | `prompt_control` | Take `sd_cpp_extra_args` out of the image's prompt: it would set stable-diffusion.cpp's settings past the gateway's bounds |
 | 400 | `system_role` | On `/v1/messages`, put system text in the top-level `system` field, not `messages`; Claude Code's retry does this itself |
 | 404 | `route_not_served` | The gateway doesn't serve that path; the message lists those it does |
 | 405 | `method_not_allowed` | Send `/v1/models` as GET, `/mcp` as POST or DELETE, and other paths as POST |
 | 408, 413 | `body_timeout`, `body_too_large` | Send the body within 30 seconds, and under 16 MiB |
-| 429 | `engine_busy` | The engine has `engineParallel` requests running and 32 waiting, or one waited 30 seconds; retry after `Retry-After` seconds |
-| 503 | `gateway_busy` | The gateway holds 128 MiB of request bodies, each counted twice, as read and as sent on; retry shortly |
-| 502 | `engine_unreachable`, `engine_timeout`, `engine_answer_truncated` | Lemonade stopped or hung; `l8s logs` shows why. `engine_answer_truncated` also means an unstreamed answer passed 8 MiB, such as long speech as `wav`: ask for `mp3`, or less at once |
+| 429 | `engine_busy` | The engine has `engineParallel` requests running and 32 waiting, or one waited `gateway.slotWaitSeconds`, 300 by default; retry after `Retry-After` seconds |
+| 429 | `key_bodies_busy` | The key is sending 32 MiB of request bodies, a quarter of the gateway's budget, or 16 at once; retry once one is read |
+| 503 | `gateway_busy` | The gateway holds 128 MiB of request bodies, each counted twice, as read and as sent on; retry after `Retry-After` seconds |
+| 502 | `engine_unreachable`, `engine_timeout`, `engine_answer_truncated` | Lemonade stopped or hung; `l8s logs` shows why. `engine_answer_truncated` also means a JSON answer that isn't streamed passed 8 MiB: ask for less at once |
 | 502 | `engine_misconfigured` | Lemonade refused the gateway's key or didn't know the engine: after replacing Lemonade's keys, restart the gateway; see `l8s logs gateway` |
-| 503 | `deployment_not_ready`, `node_not_ready`, `not_ready`, `unavailable` | The engine or the gateway is starting or stopped; `l8s status` shows each engine's readiness, and why |
+| 503 | `deployment_not_ready`, `node_not_ready`, `not_ready`, `unavailable` | The engine or the gateway is starting or stopped; retry after `Retry-After` seconds, and `l8s status` shows each engine's readiness, and why |
 | 200 on `/mcp` | `unknown_tool`, `tool_serves_other_label`, `internet_tool_public_only` | A JSON-RPC error starting with the code: the Tool doesn't exist or is refused, isn't approved for one of the key's tags, or reaches the internet and the key has tags. `kubectl -n lemonade get tools` shows Tools' tags |
 | 400 on `/mcp` | `batch_not_served`, `method_not_served`, `invalid_message` | Send one JSON-RPC message per request, of the methods the message lists |
 | 404, 503 on `/mcp` | `tools_not_enabled`, `no_tools` | [Turn tools on](shared-tools.md#turn-tools-on), or no Tool is served yet, as `kubectl -n lemonade get tools` shows |

@@ -65,8 +65,16 @@ struct Inner {
     updates: watch::Sender<u64>,
     /// The kinds whose watch has listed everything once.
     listed: watch::Sender<BTreeSet<String>>,
-    /// Since when each failing watch has failed, by kind.
-    failing: Mutex<BTreeMap<String, Instant>>,
+    /// Since when each kind has failed, by what showed it.
+    failing: Mutex<BTreeMap<(String, Shown), Instant>>,
+}
+
+/// What showed a kind failing: its watch, or a round-trip of control's own, each cleared only by
+/// its own success.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Shown {
+    Watch,
+    RoundTrip,
 }
 
 #[derive(Default)]
@@ -191,7 +199,7 @@ impl Control {
         let kind = K::kind(&());
         match event {
             Err(_) => {
-                self.failed(&kind);
+                self.failed(&kind, Shown::Watch);
                 return;
             }
             // kube's watcher starts each list with `Init` before it reaches the API server, so
@@ -204,20 +212,37 @@ impl Control {
             }
             Ok(watcher::Event::Delete(_) | watcher::Event::Apply(_)) => {}
         }
-        self.inner.failing.lock().remove(kind.as_ref());
+        self.inner
+            .failing
+            .lock()
+            .remove(&(kind.to_string(), Shown::Watch));
         self.inner.updates.send_modify(|count| *count += 1);
     }
 
-    /// Records that `kind`'s watch, or a round-trip for it, failed. The first failure's time
-    /// stands until the watch shows it works again.
-    pub(crate) fn failed(&self, kind: &str) {
+    /// Records that `kind`'s watch, or a round-trip for it, as `by` says, failed. The first
+    /// failure's time stands until that same source shows it works again.
+    pub(crate) fn failed(&self, kind: &str, by: Shown) {
         let new = {
             let mut failing = self.inner.failing.lock();
-            let new = !failing.contains_key(kind);
-            failing.entry(kind.to_owned()).or_insert_with(Instant::now);
+            let key = (kind.to_owned(), by);
+            let new = !failing.contains_key(&key);
+            failing.entry(key).or_insert_with(Instant::now);
             new
         };
         if new {
+            self.inner.updates.send_modify(|count| *count += 1);
+        }
+    }
+
+    /// Records that a round-trip for `kind` was answered, so the API server works for it again.
+    pub(crate) fn answered(&self, kind: &str) {
+        let removed = self
+            .inner
+            .failing
+            .lock()
+            .remove(&(kind.to_owned(), Shown::RoundTrip))
+            .is_some();
+        if removed {
             self.inner.updates.send_modify(|count| *count += 1);
         }
     }
@@ -512,6 +537,14 @@ impl Control {
         self.holder(key).map(|holder| holder.label)
     }
 
+    /// Records that a request under `key` was refused with `code` before it opened, as for its
+    /// body, its fields, or the gateway's budget, so the audit log names whose request it was.
+    pub fn refused_before_open(&self, key: &KeyHash, code: &'static str) {
+        if let Ok(holder) = self.holder(key) {
+            Audit::of("request_refused", &holder).write_reason(Some(code));
+        }
+    }
+
     /// Arrival-time authorization, before any prompt leaves the gateway: the request starts
     /// unbound, with the deployments it may run on. An explicit model with none is refused (no
     /// substitution); automatic routing (`model: None`) with none returns empty candidates.
@@ -788,6 +821,19 @@ impl Control {
         )
     }
 
+    /// The ready engines, by name, each with the address and port of its endpoint, for the
+    /// gateway to load each ahead of its first request, or `None` while the caches can't be
+    /// decided from.
+    pub fn ready_engines(&self) -> Option<Vec<(String, String)>> {
+        self.current().ok()?;
+        Some(
+            self.engines(|_| true)
+                .into_iter()
+                .filter_map(|(engine, ready)| Some((engine.name, ready.ok()?)))
+                .collect(),
+        )
+    }
+
     /// The engine Services of the engines the caches accept, ready or not, each with the address
     /// and port of its ready endpoint if an engine of it is ready, for the gateway to relay
     /// Lemonade's own metrics from, or `None` while the caches can't be decided from.
@@ -949,14 +995,19 @@ impl<'a> Audit<'a> {
     }
 
     fn write(self, outcome: Result<(), &Denial>) {
+        self.write_reason(outcome.err().map(Denial::reason));
+    }
+
+    /// Writes the line, forbidden for `reason` if there is one.
+    fn write_reason(self, reason: Option<&str>) {
         tracing::event!(
             target: "audit",
             tracing::Level::INFO,
             {
                 event.name = "l8s.decision",
                 l8s.action = self.action,
-                l8s.decision = if outcome.is_ok() { "allow" } else { "forbid" },
-                l8s.reason = outcome.err().map(Denial::reason),
+                l8s.decision = if reason.is_none() { "allow" } else { "forbid" },
+                l8s.reason = reason,
                 user.id = self.user,
                 gen_ai.conversation.id = self.session,
                 l8s.label = self.label,
@@ -1044,9 +1095,11 @@ mod tests {
         );
 
         control.observe::<User>(&Err(watcher::Error::NoResourceVersion));
+        control.answered("User");
         assert_eq!(
             control.next_deadline((Timestamp::now(), Instant::now())),
-            Some(STALE_AFTER)
+            Some(STALE_AFTER),
+            "an answered round-trip doesn't clear a failed watch"
         );
         tokio::time::advance(STALE_AFTER).await;
         assert!(

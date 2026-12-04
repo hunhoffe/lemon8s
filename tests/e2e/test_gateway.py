@@ -924,7 +924,7 @@ def test_people_sharing_an_engine_at_once_each_hear_only_their_own_secret(
     ("path", "field", "value", "code"),
     [
         ("/v1/chat/completions", "id_slot", 0, "operator_field"),
-        ("/v1/chat/completions", "cache_prompt", True, "operator_field"),
+        ("/v1/chat/completions", "cache_prompt", False, "operator_field"),
         ("/v1/chat/completions", "n_cache_reuse", 256, "operator_field"),
         ("/v1/responses", "cache_prompt", False, "operator_field"),
         ("/v1/chat/completions", "llamacpp_args", "--threads 1", "operator_field"),
@@ -949,8 +949,37 @@ def test_fields_the_operator_owns_are_refused(
     assert label(headers)["confidentiality"] == ["finance"]
 
 
+def test_a_body_nested_past_64_levels_is_refused_before_lemonade_reads_it(
+    gateway, model, keys
+):
+    deep = "[" * 100_000 + "]" * 100_000
+    body = f'{{"model": "{model}", "messages": [], "x": {deep}}}'.encode()
+    request = gateway.request("/v1/chat/completions", data=body, key=keys["finance"])
+    status, _, answer = gateway.send(request)
+    assert status == 400, answer
+    assert json.loads(answer)["error"]["code"] == "nesting_too_deep", answer
+
+
 @pytest.mark.parametrize(
-    ("field", "value"), [("ctx_size", 4096), ("cache_prompt", True)]
+    ("field", "value"),
+    [("n", 4), ("n_cmpl", 2), ("top_logprobs", 200000), ("n_probs", 21)],
+)
+def test_a_chat_request_for_several_answers_or_many_alternatives_per_token_is_refused(
+    gateway, model, keys, field, value
+):
+    body = {
+        "model": model,
+        "messages": ANSWER["messages"],
+        "logprobs": True,
+        field: value,
+    }
+    status, refused, _ = gateway.call("/v1/chat/completions", body, key=keys["finance"])
+    assert status == 400, refused
+    assert refused["error"]["code"] == "field_out_of_range", refused
+
+
+@pytest.mark.parametrize(
+    ("field", "value"), [("ctx_size", 4096), ("cache_prompt", False)]
 )
 def test_the_messages_api_refuses_the_operators_fields(
     gateway, model, keys, field, value

@@ -149,6 +149,10 @@ gateway:
       memory: 1Gi
   # Seconds a streamed answer may be silent before it ends as cut off; on /v1/messages, at least 10 minutes.
   idleTimeoutSeconds: 60
+  # Seconds a request waits for one of its engine's slots before 429 engine_busy: a model's load and a long answer ahead.
+  slotWaitSeconds: 300
+  # Seconds an answer that isn't streamed gets to load, prefill, and generate; also how long /v1/messages may be silent.
+  headersTimeoutSeconds: 600
   # Connections one client address may hold at once, of the gateway's 512.
   connectionsPerSource: 64
   # The API server's addresses and ports, for the gateway's and Lemonade's Jobs' NetworkPolicies. Empty: read at install.
