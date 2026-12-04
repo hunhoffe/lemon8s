@@ -116,16 +116,10 @@ fn render_gid() -> Result<u32, String> {
         })
 }
 
-/// The install's steps, and the settings they install for, which reach the cluster through
-/// the kubeconfig the steps leave; `settings` gives the namespace, release, chart, and cluster.
-/// Without a chart, a released l8s, built with `version`, installs its release's chart.
-pub fn plan(
-    host: &Host,
-    options: &Options,
-    settings: &Settings,
-    version: Option<&str>,
-) -> Result<(Plan, Settings), String> {
-    let (mut chart, chart_version) = match (&settings.chart, version) {
+/// The chart `settings` names, with its version, a local one by its full path; without one, a
+/// released l8s, built with `version`, installs its release's chart.
+fn chart(settings: &Settings, version: Option<&str>) -> Result<(String, Option<String>), String> {
+    let (chart, chart_version) = match (&settings.chart, version) {
         (Some(chart), _) => (chart.clone(), settings.chart_version.clone()),
         (None, Some(version)) => (
             RELEASED_CHART.to_owned(),
@@ -135,12 +129,23 @@ pub fn plan(
             "this l8s is a development build, with no release's chart to install by default: name the chart with --chart, such as deploy/chart/lemonnetes in a clone of the repository".to_owned(),
         ),
     };
-    if is_local(&chart) {
-        chart = std::path::absolute(&chart)
-            .map_err(|e| format!("{chart}: {e}"))?
-            .display()
-            .to_string();
+    if !is_local(&chart) {
+        return Ok((chart, chart_version));
     }
+    let full = std::path::absolute(&chart).map_err(|e| format!("{chart}: {e}"))?;
+    Ok((full.display().to_string(), chart_version))
+}
+
+/// The install's steps, and the settings they install for, which reach the cluster through
+/// the kubeconfig the steps leave; `settings` gives the namespace, release, chart, and cluster,
+/// and `version` the release this l8s was built for, if any.
+pub fn plan(
+    host: &Host,
+    options: &Options,
+    settings: &Settings,
+    version: Option<&str>,
+) -> Result<(Plan, Settings), String> {
+    let (chart, chart_version) = chart(settings, version)?;
     let k3s = !options.no_k3s && host.os == Os::Linux;
     let rancher_desktop = !options.no_k3s && host.os == Os::Windows;
     if host.os == Os::Other && !options.no_k3s {
@@ -457,7 +462,9 @@ mod tests {
         };
         golden(
             "install-linux-cpu",
-            &plan(&host, &options, &linux_settings(released), None).unwrap().0,
+            &plan(&host, &options, &linux_settings(released), None)
+                .unwrap()
+                .0,
         );
     }
 
@@ -475,7 +482,9 @@ mod tests {
         };
         golden(
             "install-no-k3s",
-            &plan(&linux(), &options, &linux_settings(flags), None).unwrap().0,
+            &plan(&linux(), &options, &linux_settings(flags), None)
+                .unwrap()
+                .0,
         );
     }
 
@@ -509,8 +518,13 @@ mod tests {
             context: Some("kind-other".to_owned()),
             ..local_chart()
         };
-        let (_, installed) =
-            plan(&linux(), &Options::default(), &linux_settings(elsewhere), None).unwrap();
+        let (_, installed) = plan(
+            &linux(),
+            &Options::default(),
+            &linux_settings(elsewhere),
+            None,
+        )
+        .unwrap();
         assert_eq!(
             installed.kubeconfig,
             Some(Path::new("/home/ana/.config/l8s").join("kubeconfig"))
@@ -548,7 +562,15 @@ mod tests {
             os: Os::Other,
             ..linux()
         };
-        assert!(plan(&mac, &Options::default(), &linux_settings(local_chart()), None).is_err());
+        assert!(
+            plan(
+                &mac,
+                &Options::default(),
+                &linux_settings(local_chart()),
+                None
+            )
+            .is_err()
+        );
     }
 
     #[cfg(unix)]
