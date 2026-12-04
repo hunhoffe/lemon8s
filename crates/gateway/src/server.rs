@@ -424,10 +424,10 @@ impl Gateway {
     }
 
     /// The session's last engine while it has a free slot, since it holds the session's prompt
-    /// cache, or while no engine has one and it admits more; otherwise one with a free slot,
-    /// loaded before one still to load, then the most free slots, then the most free waiting
-    /// places, then the fewest sessions whose last engine it is, so sessions that start one at a
-    /// time spread across idle engines, then the first by name.
+    /// cache, or while no engine has one and it admits more; otherwise the one with the most free
+    /// slots, then the most free waiting places, then the fewest sessions whose last engine it is,
+    /// so sessions that start one at a time spread across idle engines, then one already loaded,
+    /// then the first by name.
     fn choose(&self, session: &str, candidates: &[Candidate]) -> Option<Candidate> {
         let (stuck, sessions): (_, HashMap<&str, usize>) = {
             let sticky = self.sticky.lock();
@@ -464,21 +464,16 @@ impl Gateway {
                 Some(&c.deployment) == stuck.as_ref() && places > 0 && (free > 0 || none_free)
             })
             .or_else(|| {
-                let rank = |c: &Candidate| {
-                    let (free, places) = room(&c.deployment);
-                    (
-                        free > 0,
-                        loaded.contains(c.deployment.as_str()),
-                        free,
-                        places,
-                    )
-                };
                 candidates.iter().max_by(|a, b| {
-                    rank(a)
-                        .cmp(&rank(b))
+                    room(&a.deployment)
+                        .cmp(&room(&b.deployment))
                         .then_with(|| {
                             let held = sessions.get(a.deployment.as_str()).unwrap_or(&0);
                             sessions.get(b.deployment.as_str()).unwrap_or(&0).cmp(held)
+                        })
+                        .then_with(|| {
+                            let warm = |c: &Candidate| loaded.contains(c.deployment.as_str());
+                            warm(a).cmp(&warm(b))
                         })
                         .then_with(|| b.deployment.cmp(&a.deployment))
                 })
@@ -2014,7 +2009,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_new_session_takes_a_loaded_engine_with_a_free_slot_over_one_still_to_load() {
+    async fn a_new_session_takes_the_idler_engine_and_a_loaded_one_only_among_equals() {
         let (control, _sessions, _engines) = hosts(2);
         let gateway = Gateway::new(control, "lemonade-key".to_owned(), ROOMY, IDLE, PARALLEL);
         let candidates = gateway
@@ -2036,23 +2031,19 @@ mod tests {
             .lock()
             .engines
             .insert("engine-finance-1".to_owned());
-        gateway
-            .engines
-            .lock()
-            .insert("engine-finance-1".to_owned(), room(1, ENGINE_WAITING));
         assert_eq!(
             chosen(&gateway, "uid-new"),
             "engine-finance-1",
-            "loaded with one free slot, over idle and still to load"
+            "both idle: the loaded one, over the first by name"
         );
-        gateway
-            .engines
-            .lock()
-            .insert("engine-finance-1".to_owned(), room(0, ENGINE_WAITING));
+        gateway.engines.lock().insert(
+            "engine-finance-1".to_owned(),
+            room(PARALLEL - 1, ENGINE_WAITING),
+        );
         assert_eq!(
             chosen(&gateway, "uid-new"),
             "engine-finance",
-            "a free slot still to load, over waiting"
+            "the idler engine, though it must load, over sharing a loaded one's host"
         );
         gateway.remember("uid-stuck".to_owned(), "engine-finance".to_owned());
         gateway.engines.lock().insert(
