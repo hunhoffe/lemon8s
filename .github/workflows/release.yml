@@ -73,6 +73,17 @@ jobs:
           pushed=sha256:$(skopeo inspect --raw --tls-verify=false docker://localhost:5000/l8s-gateway:dry-run | sha256sum | cut -d' ' -f1)
           [ "$pushed" = "$(cat "$RUNNER_TEMP/image/digest")" ]
 
+      - name: No HIGH or CRITICAL vulnerability with a fix, by Trivy, in either architecture
+        if: ${{ !matrix.again }}
+        run: |
+          mkdir "$RUNNER_TEMP/oci"
+          tar -xf "$RUNNER_TEMP/image/gateway.tar" -C "$RUNNER_TEMP/oci"
+          for arch in amd64 arm64; do
+            docker run --rm -v "$RUNNER_TEMP/oci:/image:ro" \
+              docker.io/aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb \
+              image --quiet --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --platform "linux/$arch" --input /image
+          done
+
       - name: An SBOM for each architecture, from the crates cargo-auditable recorded
         if: ${{ !matrix.again }}
         run: |
@@ -255,7 +266,12 @@ jobs:
         run: |
           rustup toolchain install
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
-          cargo build --release --locked -p cli --target aarch64-apple-darwin --target x86_64-apple-darwin
+          auditable=$(sed -n 's/.*cargo-auditable@\([0-9.]*\).*/\1/p' Dockerfile)
+          [ -n "$auditable" ]
+          cargo install --locked "cargo-auditable@$auditable"
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo auditable build --release --locked -p cli --target "$target"
+          done
           mkdir "$RUNNER_TEMP/cli"
           cp target/aarch64-apple-darwin/release/l8s "$RUNNER_TEMP/cli/l8s-macos-arm64"
           cp target/x86_64-apple-darwin/release/l8s "$RUNNER_TEMP/cli/l8s-macos-amd64"
@@ -359,6 +375,25 @@ jobs:
           for file in "$RUNNER_TEMP"/again/l8s-*; do
             cmp "$file" "$RUNNER_TEMP/release/$(basename "$file")"
           done
+
+      - name: An SBOM for each CLI, from the crates cargo-auditable recorded
+        run: |
+          mkdir "$RUNNER_TEMP/sbom"
+          for file in "$RUNNER_TEMP"/release/l8s-*; do
+            name=$(basename "$file")
+            docker run --rm --user "$(id -u):$(id -g)" --tmpfs /tmp:mode=1777 -e HOME=/tmp \
+              -v "$RUNNER_TEMP/release:/release:ro" -v "$RUNNER_TEMP/sbom:/sbom" "$SYFT" \
+              scan "file:/release/$name" -o "spdx-json=/sbom/$name.spdx.json" -q
+            jq -e '[.packages[].externalRefs[]?.referenceLocator | select(startswith("pkg:cargo/kube-client@"))] | length == 1' \
+              "$RUNNER_TEMP/sbom/$name.spdx.json" >/dev/null
+          done
+          [ "$(find "$RUNNER_TEMP/sbom" -name '*.spdx.json' | wc -l)" = 6 ]
+
+      - name: No HIGH or CRITICAL vulnerability with a fix, by Trivy, in any CLI
+        run: |
+          docker run --rm -v "$RUNNER_TEMP/release:/release:ro" \
+            docker.io/aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb \
+            rootfs --quiet --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 /release
 
       - name: Package the chart, with the gateway's and the docs fetcher's images pinned by digest, add the notices, and write the checksums
         id: package
@@ -481,6 +516,7 @@ jobs:
           path: |
             ${{ runner.temp }}/release/
             ${{ runner.temp }}/notes/
+            ${{ runner.temp }}/sbom/
 
   draft:
     name: Draft the release
@@ -606,6 +642,42 @@ jobs:
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-checksums: ${{ runner.temp }}/release/SHA256SUMS
+
+      - name: Attest the CLI's SBOM for Linux on amd64
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/release/l8s-linux-amd64
+          sbom-path: ${{ runner.temp }}/sbom/l8s-linux-amd64.spdx.json
+
+      - name: Attest the CLI's SBOM for Linux on arm64
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/release/l8s-linux-arm64
+          sbom-path: ${{ runner.temp }}/sbom/l8s-linux-arm64.spdx.json
+
+      - name: Attest the CLI's SBOM for macOS on amd64
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/release/l8s-macos-amd64
+          sbom-path: ${{ runner.temp }}/sbom/l8s-macos-amd64.spdx.json
+
+      - name: Attest the CLI's SBOM for macOS on arm64
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/release/l8s-macos-arm64
+          sbom-path: ${{ runner.temp }}/sbom/l8s-macos-arm64.spdx.json
+
+      - name: Attest the CLI's SBOM for Windows on amd64
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/release/l8s-windows-amd64.exe
+          sbom-path: ${{ runner.temp }}/sbom/l8s-windows-amd64.exe.spdx.json
+
+      - name: Attest the CLI's SBOM for Windows on arm64
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/release/l8s-windows-arm64.exe
+          sbom-path: ${{ runner.temp }}/sbom/l8s-windows-arm64.exe.spdx.json
 
       - name: Attest the chart on ghcr.io
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2

@@ -47,13 +47,14 @@ FROM zigbuild AS build-cli
 ARG TARGETARCH
 RUN case $TARGETARCH in amd64) target=x86_64-unknown-linux-musl ;; arm64) target=aarch64-unknown-linux-musl ;; esac; \
     rustup target add "$target"; \
-    cargo zigbuild --release --locked --target "$target" -p cli; \
+    cargo auditable zigbuild --release --locked --target "$target" -p cli; \
     cp "target/$target/release/l8s" /
 
 FROM scratch AS cli
 COPY --from=build-cli /l8s /l8s
 
 FROM rust AS build-windows
+COPY --from=zigbuild /usr/local/bin/cargo-auditable /usr/local/bin/
 RUN apt-get update; \
     apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64; \
     rm -rf /var/lib/apt/lists/*; \
@@ -64,7 +65,7 @@ ENV CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-C link-arg=-Wl,--no-insert-ti
     CARGO_PROFILE_RELEASE_STRIP=symbols
 WORKDIR /src
 COPY . .
-RUN cargo build --release --locked -p cli --target x86_64-pc-windows-gnu
+RUN cargo auditable build --release --locked -p cli --target x86_64-pc-windows-gnu
 
 FROM scratch AS cli-windows
 COPY --from=build-windows /src/target/x86_64-pc-windows-gnu/release/l8s.exe /l8s.exe
@@ -74,7 +75,7 @@ COPY --from=build-windows /src/target/x86_64-pc-windows-gnu/release/l8s.exe /l8s
 FROM zigbuild AS build-windows-arm64
 ENV CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_RUSTFLAGS="-C link-arg=-lunwind -C link-arg=-Wl,-Brepro"
 RUN rustup target add aarch64-pc-windows-gnullvm; \
-    cargo zigbuild --release --locked --target aarch64-pc-windows-gnullvm -p cli
+    cargo auditable zigbuild --release --locked --target aarch64-pc-windows-gnullvm -p cli
 
 FROM scratch AS cli-windows-arm64
 COPY --from=build-windows-arm64 /src/target/aarch64-pc-windows-gnullvm/release/l8s.exe /l8s.exe
