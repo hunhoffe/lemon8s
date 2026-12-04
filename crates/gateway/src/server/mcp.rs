@@ -242,6 +242,18 @@ impl Tools {
         }
     }
 
+    /// The MCP session `headers` name, if any, once it's shown to be `key`'s.
+    fn session(&self, headers: &http::HeaderMap, key: &KeyHash) -> Result<Option<String>, Refusal> {
+        let Some(id) = headers.get(SESSION) else {
+            return Ok(None);
+        };
+        let id = id
+            .to_str()
+            .map_err(|_| invalid("an MCP session's ID is visible ASCII"))?;
+        self.owned(id, key)?;
+        Ok(Some(id.to_owned()))
+    }
+
     fn began(&self, id: &str, key: &KeyHash) {
         let mut sessions = self.sessions.lock();
         sessions.retain(|_, (_, used)| used.elapsed() < SESSION_IDLE);
@@ -293,21 +305,22 @@ impl Gateway {
             );
             return refused(refusal.status, &refusal, &Value::Null);
         };
-        let method = request.method().clone();
-        let session = request
-            .headers()
-            .get(SESSION)
-            .map(|id| id.to_str().map(str::to_owned));
-        let session = match session {
-            None => None,
-            Some(Ok(id)) => match tools.owned(&id, &key) {
-                Ok(()) => Some(id),
-                Err(refusal) => return refused(refusal.status, &refusal, &Value::Null),
-            },
-            Some(Err(_)) => {
-                let refusal = invalid("an MCP session's ID is visible ASCII");
-                return refused(refusal.status, &refusal, &Value::Null);
+        // A session's clearance can narrow after it began: listing tools is refused then too.
+        if let Err(reply) = self.control.check_tools(&key) {
+            let mut refusal = Refusal::from(reply);
+            if refusal.status == StatusCode::FORBIDDEN {
+                refusal = Refusal::new(
+                    refusal.status,
+                    refusal.code,
+                    "this key may not use the tools",
+                );
             }
+            return refused(refusal.status, &refusal, &Value::Null);
+        }
+        let method = request.method().clone();
+        let session = match tools.session(request.headers(), &key) {
+            Ok(session) => session,
+            Err(refusal) => return refused(refusal.status, &refusal, &Value::Null),
         };
         let mut upstream = Request::builder().method(method.clone()).uri(&tools.url);
         for name in [ACCEPT, SESSION, VERSION] {
@@ -515,9 +528,11 @@ mod tests {
 
     const KEY: &str = "l8s-finance";
     const OTHER_KEY: &str = "l8s-finance-other";
+    /// A key at `{finance, legal}`, above ana's clearance since it narrowed to finance.
+    const NARROWED_KEY: &str = "l8s-finance-legal";
 
     /// Control with every cache listed; ana, cleared for finance, holding `KEY` and `OTHER_KEY` at
-    /// `{finance}`;
+    /// `{finance}`, and `NARROWED_KEY` at `{finance, legal}`;
     /// tool `runner`, approved for finance, and `search`, which reaches the internet.
     fn control() -> Control {
         let meta = |name: &str| ObjectMeta {
@@ -552,7 +567,11 @@ mod tests {
                 clearance: vec!["finance".to_owned()],
             },
         };
-        for key in [KEY, OTHER_KEY] {
+        for (key, label) in [
+            (KEY, &["finance"][..]),
+            (OTHER_KEY, &["finance"][..]),
+            (NARROWED_KEY, &["finance", "legal"][..]),
+        ] {
             sessions_writer.apply_watcher_event(&watcher::Event::Apply(Session {
                 metadata: ObjectMeta {
                     creation_timestamp: Some(Time(Timestamp::now())),
@@ -560,7 +579,7 @@ mod tests {
                     ..meta(&String::from(KeyHash::of(key)))
                 },
                 spec: SessionSpec {
-                    label: vec!["finance".to_owned()],
+                    label: label.iter().map(|&t| t.to_owned()).collect(),
                     expires_at: Time(Timestamp::now() + SignedDuration::from_hours(1)),
                 },
             }));
@@ -898,6 +917,36 @@ mod tests {
             .map(|r| r.0.clone())
             .collect();
         assert_eq!(methods, [Method::POST, Method::POST, Method::DELETE]);
+    }
+
+    #[tokio::test]
+    async fn a_session_above_its_persons_clearance_now_lists_no_tools() {
+        let (gateway, received) = gateway(StatusCode::OK).await;
+        for body in [
+            INITIALIZE,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+        ] {
+            let (status, error) = answer(
+                gateway
+                    .clone()
+                    .handle(post(NARROWED_KEY, None, body))
+                    .await
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{error}");
+            assert!(
+                error["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("label_exceeds_clearance: this key may not use the tools"),
+                "{error}"
+            );
+        }
+        assert!(
+            received.lock().unwrap().is_empty(),
+            "nothing reached the tools"
+        );
     }
 
     #[tokio::test]
