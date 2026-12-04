@@ -15,7 +15,8 @@ engines: []
 # Requests each engine works on at once, and a llama.cpp engine's slots, each of the engine's ctxSize.
 engineParallel: 4
 
-# Host memory each engine's process takes beyond the GPU's, in MiB, which Lemonade's pod requests.
+# Host memory each engine's process takes beyond the GPU's, in MiB, which Lemonade's pod requests; on
+# the CPU, also its weights and KV cache: docs/playbooks/models.md, Size engines.
 engineMemoryMiB: 1024
 
 # With the gateway, the PriorityClass value of its pod and Lemonade's, which never preempts. 0: none.
