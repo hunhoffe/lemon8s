@@ -278,6 +278,7 @@ def ask_for_secret(
     return headers, "".join(block.get("text", "") for block in message["content"])
 
 
+@pytest.mark.smoke
 def test_a_key_gets_an_answer_on_its_label(gateway, model, keys):
     status, chat, headers = gateway.call(
         "/v1/chat/completions", {"model": model, **ANSWER}, key=keys["finance"]
@@ -305,6 +306,7 @@ def test_an_answer_streams_to_its_end_with_its_label(gateway, model, keys):
     assert "42" in text, events
 
 
+@pytest.mark.smoke
 def test_the_responses_api_answers_too(gateway, model, keys):
     status, response, headers = gateway.call(
         "/v1/responses",
@@ -364,6 +366,7 @@ def test_a_streamed_answer_names_only_the_model_asked_for(
     assert b".gguf" not in streamed, streamed
 
 
+@pytest.mark.smoke
 def test_the_messages_api_answers_with_what_claude_code_sends(gateway, model, keys):
     status, message, headers = gateway.call(
         "/v1/messages",
@@ -1077,6 +1080,7 @@ def spoken(gateway: Lemonade, keys: dict[str, str]) -> bytes:
     return wav.getvalue()
 
 
+@pytest.mark.smoke
 @pytest.mark.engines("embeddings")
 def test_similar_sentences_embed_closer_than_unrelated_ones(gateway, keys):
     status, body, headers = gateway.call(
@@ -1099,6 +1103,7 @@ def test_similar_sentences_embed_closer_than_unrelated_ones(gateway, keys):
     assert math.dist(cat, kitten) < math.dist(cat, revenue)
 
 
+@pytest.mark.smoke
 @pytest.mark.engines("rerank")
 def test_the_reranker_puts_the_relevant_document_first(gateway, keys):
     status, body, _ = gateway.call(
@@ -1120,6 +1125,7 @@ def test_the_reranker_puts_the_relevant_document_first(gateway, keys):
     assert best["index"] == 1, body
 
 
+@pytest.mark.smoke
 @pytest.mark.engines("speech")
 def test_text_to_speech_reads_the_sentence_aloud(spoken):
     with wave.open(io.BytesIO(spoken)) as reader:
@@ -1127,6 +1133,7 @@ def test_text_to_speech_reads_the_sentence_aloud(spoken):
     assert 1.5 < seconds < 10, seconds
 
 
+@pytest.mark.smoke
 @pytest.mark.engines("transcriptions")
 @pytest.mark.parametrize(
     "source", ["recording", pytest.param("kokoro", marks=pytest.mark.engines("speech"))]
@@ -1197,6 +1204,7 @@ def test_a_transcription_takes_only_an_uploaded_file(gateway, keys):
     assert json.loads(answer)["error"]["code"] == "field_not_served", answer
 
 
+@pytest.mark.smoke
 @pytest.mark.parametrize(
     ("field", "value"), [("n", 2), ("size", "4096x4096"), ("steps", 1000)]
 )
@@ -1233,12 +1241,9 @@ def test_no_engine_of_another_engines_model_for_the_label_is_forbidden(gateway, 
 
 
 @pytest.mark.slow
+@pytest.mark.upgrades
 @pytest.mark.timeout(2400, method="thread")
-def test_stable_diffusion_draws_an_image_of_the_requested_size(
-    pytestconfig, tmp_path, gateway, keys
-):
-    if not pytestconfig.getoption("--upgrades"):
-        pytest.skip("run with --upgrades, which upgrades the install and rolls it back")
+def test_stable_diffusion_draws_an_image_of_the_requested_size(tmp_path, gateway, keys):
     helm = ["helm", "-n", "lemonade"]
     values = json.loads(
         subprocess.run(
@@ -1334,11 +1339,10 @@ def test_other_routes_are_not_served(gateway, keys, method, path):
     assert status == 404, body
 
 
+@pytest.mark.upgrades
 def test_an_upgrade_that_changes_an_engines_tags_replaces_it_and_routing_follows(
-    pytestconfig, tmp_path, gateway, model, keys
+    tmp_path, gateway, model, keys
 ):
-    if not pytestconfig.getoption("--upgrades"):
-        pytest.skip("run with --upgrades, which upgrades the install and rolls it back")
     helm = ["helm", "-n", "lemonade"]
     values = subprocess.run(
         [*helm, "get", "values", "lemonade", "-o", "json"],

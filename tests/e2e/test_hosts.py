@@ -144,6 +144,7 @@ def zot_gets(digest: str, client: str) -> int:
     return count
 
 
+@pytest.mark.smoke
 def test_a_label_on_two_hosts_takes_the_idler_host_and_each_session_keeps_its_own(
     gateway, keys
 ):
@@ -216,6 +217,7 @@ def test_a_label_answers_while_one_of_its_hosts_is_stopped(gateway, keys):
         scale(second_on, 1)
 
 
+@pytest.mark.smoke
 def test_a_host_whose_model_differs_from_its_pins_stops_and_a_copy_comes_from_the_other_host(
     gateway,
 ):

@@ -11,6 +11,8 @@ import time
 import pytest
 from conftest import kubectl
 
+pytestmark = pytest.mark.upgrades
+
 CHART = pathlib.Path(__file__).parents[2] / "deploy/chart/lemonnetes"
 LEMONADE = "app.kubernetes.io/component=lemonade"
 # Flips the lowest bit of a file's last byte, so a second run restores it.
@@ -22,12 +24,6 @@ SAVE_OFFLINE = (
     ' $c->{offline} = $ARGV[0] eq "true" ? JSON::PP::true : JSON::PP::false;'
     ' open my $f, ">", $p or die $!; print $f encode_json($c)'
 )
-
-
-@pytest.fixture(scope="module", autouse=True)
-def upgrades(pytestconfig: pytest.Config) -> None:
-    if not pytestconfig.getoption("--upgrades"):
-        pytest.skip("run with --upgrades, which upgrades the install and rolls it back")
 
 
 def helm(*args: str) -> subprocess.CompletedProcess:

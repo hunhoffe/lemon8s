@@ -26,6 +26,12 @@ inputs:
   slow:
     description: Also run the tests marked slow, which download more than 1 GB.
     default: "false"
+  suites:
+    description: >-
+      What to run once Lemonnetes is installed: all; smoke, the tests marked smoke and the NetworkPolicy check; read, the suites
+      that leave the install as it is; upgrade, the NetworkPolicy check and the gateway's tests that upgrade; download, the
+      download Job's tests; or none, for a job whose own steps come next.
+    default: all
   engines:
     description: The engines in tests/e2e/engines.json to install, by name, separated by spaces, or empty for all; with hosts, only those whose recipe is llamacpp. A test marked with engines the install doesn't declare is deselected.
     default: ""
@@ -220,6 +226,7 @@ runs:
         kubectl -n lemonade rollout status deploy/lemonade --timeout=15m
 
     - name: No other pod reaches Lemonade, unless its NetworkPolicy is removed or the playbook's metrics NetworkPolicy admits it
+      if: contains(fromJSON('["all", "smoke", "upgrade"]'), inputs.suites)
       shell: bash
       run: |
         source .github/scripts/annotate-failures.sh 'network policy'
@@ -281,6 +288,7 @@ runs:
         kubectl -n monitoring delete pod prometheus other --wait=false
 
     - name: End-to-end tests of Lemonade, through a port-forward with its own key as an operator would
+      if: contains(fromJSON('["all", "read"]'), inputs.suites)
       shell: bash
       env:
         GATEWAY: ${{ inputs.gateway }}
@@ -311,12 +319,13 @@ runs:
         done
 
     - name: End-to-end tests through the gateway, with people and keys from l8s
-      if: inputs.gateway == 'true'
+      if: inputs.gateway == 'true' && contains(fromJSON('["all", "smoke", "read", "upgrade"]'), inputs.suites)
       shell: bash
       env:
         LOAD_BALANCER: ${{ inputs.load-balancer }}
         SLOW: ${{ inputs.slow }}
         HOSTS: ${{ inputs.hosts }}
+        SUITES: ${{ inputs.suites }}
       run: |
         source .github/scripts/annotate-failures.sh 'gateway tests'
         export PATH="$RUNNER_TEMP/bin:$PATH"
@@ -388,15 +397,26 @@ runs:
         kubectl -n lemonade wait --for=delete "session/$expired" --timeout=2m
         kubectl -n lemonade get modeldeployments
         if [ "$SLOW" = true ]; then markers=""; else markers="not slow"; fi
+        files=(tests/e2e/test_gateway.py tests/e2e/test_tools.py)
+        options=(--backend cpu --model Qwen3-0.6B --gateway "$url")
         if [ "$HOSTS" = true ]; then
           export REGISTRY_CA=$RUNNER_TEMP/registry/ca.crt
-          python -m pytest tests/e2e/test_gateway.py tests/e2e/test_hosts.py tests/e2e/test_tools.py --backend cpu --model Qwen3-0.6B --gateway "$url" --hosts -m "$markers"
-        else
-          python -m pytest tests/e2e/test_gateway.py tests/e2e/test_tools.py --backend cpu --model Qwen3-0.6B --gateway "$url" --upgrades -m "$markers"
+          files+=(tests/e2e/test_hosts.py)
+          options+=(--hosts)
         fi
+        case $SUITES in
+          all) [ "$HOSTS" = true ] || options+=(--upgrades) ;;
+          smoke) markers="smoke${markers:+ and $markers}" ;;
+          upgrade)
+            files=(tests/e2e/test_gateway.py)
+            options+=(--upgrades)
+            markers="upgrades${markers:+ and $markers}"
+            ;;
+        esac
+        python -m pytest "${files[@]}" "${options[@]}" -m "$markers"
 
     - name: The download Job, which takes turns with Lemonade; a wrong pin fails the upgrade, and an added model downloads before Lemonade serves it
-      if: inputs.hosts != 'true'
+      if: inputs.hosts != 'true' && contains(fromJSON('["all", "download"]'), inputs.suites)
       shell: bash
       run: |
         source .github/scripts/annotate-failures.sh 'download tests'

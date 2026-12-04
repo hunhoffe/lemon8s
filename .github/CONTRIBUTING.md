@@ -84,10 +84,12 @@ Each job, on Linux in K3s, kind, k0s, minikube, RKE2, kubeadm, and k3d across ho
 - [the gateway's tests](../tests/e2e/test_gateway.py) and, with agent-sandbox, [the tools' tests](../tests/e2e/test_tools.py), over TLS;
 - the [agents playbook](../docs/playbooks/agents-with-coder.md)'s [demo.sh](../deploy/coder/demo.sh), with [a small workspace](../tests/e2e/workspace) in place of Claude Code's, which CI doesn't build: from it, with a person's key, a streamed Messages request with a tool gets its answer, and the internet and Lemonade's pod stay out of reach.
 
+On each pull request, K3s and Windows run all of it, split across four jobs each, so each install's job ends sooner: `read`, the suites that leave the install as it is; `upgrade`, the NetworkPolicy check and the tests marked `upgrades`; `download`, the download Job's tests; and `apps`, the demo, Open WebUI, and the dashboards. Each other cluster runs one job: the NetworkPolicy check, whose restore is an upgrade, the tests marked `smoke`, one of each route, of the code runner, and of the hosts' placement and copies, and the demo. Every night, on `main`, [a run](workflows/nightly.yml) runs all of it on every cluster; when it fails, it opens an issue labelled `nightly`, or comments on the open one, with each failed job and its annotations.
+
 | Cluster | The gateway's certificate | Also |
 | --- | --- | --- |
-| K3s | The chart's own, self-signed | The gateway through K3s's load balancer at the host's address; the tests after an upgrade, as [Run the checks yourself](#run-the-checks-yourself) describes; the tests marked `slow`, which download more than 1 GB, such as image generation's model |
-| kind | cert-manager's | Open WebUI and the dashboards, below |
+| K3s | The chart's own, self-signed | The gateway through K3s's load balancer at the host's address; the tests after an upgrade, as [Run the checks yourself](#run-the-checks-yourself) describes; the tests marked `slow`, which download more than 1 GB, such as image generation's model; Open WebUI and the dashboards, below |
+| kind | cert-manager's | — |
 | k0s | The chart's own | A namespace admin installs the chart after a cluster admin applies its cluster-scoped objects, as [Install as a namespace admin](../docs/playbooks/other-distributions.md#install-as-a-namespace-admin) says, then again with `--skip-crds` and `gateway.enabled=false` alone |
 | minikube, RKE2, and kubeadm | The chart's own | — |
 | Several hosts, in k3d | The chart's own | Only the `llamacpp` engines' tests, chat, embeddings, and rerank, where its hosts.yaml places them |
@@ -95,8 +97,8 @@ Each job, on Linux in K3s, kind, k0s, minikube, RKE2, kubeadm, and k3d across ho
 
 The other Linux jobs on one host run every engine's tests.
 
-- **Open WebUI, on kind:** installed as [Connect apps](../docs/playbooks/connect-apps.md#open-webui) says, it streams an answer, its model connections and MCP client trust only the gateway's CA, and its pod reaches the gateway but not the internet or Lemonade's pod.
-- **The dashboards, on kind and on Windows:** [dashboards.sh](scripts/dashboards.sh) runs the [dashboards playbook](../docs/playbooks/dashboards.md)'s install as written. Every query of the dashboard must answer through Perses as its panel needs, every pod cAdvisor reports must have a scope, and no series from the workspaces', sandboxes', or Open WebUI's namespaces may carry a pod, owner, or Job name.
+- **Open WebUI, on K3s:** installed as [Connect apps](../docs/playbooks/connect-apps.md#open-webui) says, it streams an answer, its model connections and MCP client trust only the gateway's CA, and its pod reaches the gateway but not the internet or Lemonade's pod.
+- **The dashboards, on K3s and on Windows:** [dashboards.sh](scripts/dashboards.sh) runs the [dashboards playbook](../docs/playbooks/dashboards.md)'s install as written. Every query of the dashboard must answer through Perses as its panel needs, every pod cAdvisor reports must have a scope, and no series from the workspaces', sandboxes', or Open WebUI's namespaces may carry a pod, owner, or Job name.
 
 ### The install steps as written
 

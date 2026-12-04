@@ -199,6 +199,14 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers",
         "engines(*names): needs these engines; deselected where the install lacks any of them",
     )
+    config.addinivalue_line(
+        "markers",
+        "upgrades: upgrades the install and rolls it back, so it runs only with --upgrades",
+    )
+    config.addinivalue_line(
+        "markers",
+        "smoke: one check of a route, tool, or host behaviour, which every distribution's job runs",
+    )
 
 
 def declared_engines() -> set[str] | None:
@@ -225,6 +233,12 @@ def pytest_collection_modifyitems(
     for item in items:
         if item.get_closest_marker("timeout") is None:
             item.add_marker(pytest.mark.timeout(600, method="thread"))
+        if item.get_closest_marker("upgrades") and not config.getoption("--upgrades"):
+            item.add_marker(
+                pytest.mark.skip(
+                    reason="run with --upgrades, which upgrades the install and rolls it back"
+                )
+            )
     needing = [item for item in items if item.get_closest_marker("engines")]
     declared = declared_engines() if needing else None
     if declared is None:

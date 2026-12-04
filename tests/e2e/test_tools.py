@@ -135,6 +135,7 @@ def ran(response: dict) -> dict:
     return response["result"]["structuredContent"]
 
 
+@pytest.mark.smoke
 def test_a_key_runs_python_and_shell_through_mcp_with_its_label(gateway, keys):
     mcp = Mcp(gateway, keys["finance"]).start()
     assert RUN in mcp.tools()
