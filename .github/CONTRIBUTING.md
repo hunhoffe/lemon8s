@@ -111,7 +111,7 @@ A pull request has no release to download, so the README's jobs put its own CLI 
 
 ### The build, and its cache
 
-One job builds the gateway's and the docs fetcher's images and the CLI for Linux and Windows, from the [Dockerfile](../crates/Dockerfile), whose stages compile the crates' dependencies in a layer of their own. It reads the layers that main's last build saved, so a pull request that changes no dependency compiles only the crates themselves; only builds of main save them, so a pull request can't change what another reads. The release's builds use no cache. The jobs that install start once the build, lint, the chart on Helm 3, and the comment check have passed, so a pull request that fails those doesn't start any cluster.
+One job builds the gateway's and the docs fetcher's images and the CLI for Linux and Windows, from the [Dockerfile](../crates/Dockerfile), whose stages compile the crates' dependencies in a layer of their own. It reads the layers that main's last build saved, so a pull request that changes no dependency compiles only the crates themselves; pull requests only read them, so none can change what another reads; a run started by hand on a branch saves layers that only that branch's later runs read. The release's builds use no cache. The jobs that install start once the build, lint, the chart on Helm 3, and the comment check have passed, so a pull request that fails those doesn't start any cluster.
 
 ### The release's dry run
 
