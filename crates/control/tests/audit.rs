@@ -34,19 +34,19 @@ async fn each_decision_is_audited_before_its_reply_by_uid_alone() {
         .control
         .open_request(&key_hash("key-b"), Some(&name("unknown-model")));
     let after_refusal = captured.audit();
-    let lees = world
+    let bobs = world
         .control
         .open_request(&key_hash("key-b"), None)
         .unwrap()
         .request;
     world
         .control
-        .dispatch(&key_hash("key-b"), lees, &name(DEPLOYMENT))
+        .dispatch(&key_hash("key-b"), bobs, &name(DEPLOYMENT))
         .unwrap();
-    let lee = user("lee", &["finance"]);
-    remove(&mut world.sessions, session("key-b", &lee, &["finance"]));
+    let bob = user("bob", &["finance"]);
+    remove(&mut world.sessions, session("key-b", &bob, &["finance"]));
     assert_eq!(
-        denial(world.control.complete_request(&key_hash("key-b"), lees)),
+        denial(world.control.complete_request(&key_hash("key-b"), bobs)),
         Denial::SessionClosed
     );
     let after_end = captured.audit();
@@ -65,12 +65,12 @@ async fn each_decision_is_audited_before_its_reply_by_uid_alone() {
         "each line is written before its reply"
     );
     let granted = &after_complete[1];
-    let ana = user("ana", &[]).uid().unwrap();
+    let alice = user("alice", &[]).uid().unwrap();
     for (field, value) in [
         ("event.name", "l8s.decision"),
         ("l8s.action", "granted"),
         ("l8s.decision", "allow"),
-        ("user.id", ana.as_str()),
+        ("user.id", alice.as_str()),
         ("gen_ai.conversation.id", "session-key-a"),
         ("l8s.label", "finance"),
         ("gen_ai.request.model", MODEL),
@@ -92,14 +92,14 @@ async fn each_decision_is_audited_before_its_reply_by_uid_alone() {
         ("l8s.action", "request_completed"),
         ("l8s.decision", "forbid"),
         ("l8s.reason", "session_closed"),
-        ("user.id", lee.uid().unwrap().as_str()),
+        ("user.id", bob.uid().unwrap().as_str()),
         ("gen_ai.conversation.id", "session-key-b"),
     ] {
         assert_eq!(ended[field], value, "{field} in {ended}");
     }
-    assert_eq!(ended["l8s.request"], lees);
+    assert_eq!(ended["l8s.request"], bobs);
 
-    for who in ["ana", "lee"] {
+    for who in ["alice", "bob"] {
         assert!(!captured.text().contains(who), "{}", captured.text());
     }
 }

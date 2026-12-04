@@ -88,7 +88,7 @@ fn a_caller_kind_is_one_of_four_and_anything_else_is_unknown() {
     ] {
         assert_eq!(CallerKind::parse(kind.as_str()), kind);
     }
-    for other in ["", "Person", "agent", "ana"] {
+    for other in ["", "Person", "agent", "alice"] {
         assert_eq!(CallerKind::parse(other), CallerKind::Unknown);
     }
 }

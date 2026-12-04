@@ -345,6 +345,17 @@ jobs:
           tar -xzf "$RUNNER_TEMP/helm.tar.gz" -C "$RUNNER_TEMP/bin" --strip-components=1 linux-amd64/helm
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
+      - name: Licenses, advisories, and sources of the crates, by cargo-deny, as Checks runs it
+        working-directory: crates
+        run: |
+          rustup toolchain install
+          curl -fsSL -o "$RUNNER_TEMP/cargo-deny.tar.gz" \
+            https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.1/cargo-deny-0.22.1-x86_64-unknown-linux-musl.tar.gz
+          echo "13f7e825e9cb811c2f8de63f29b0f45851dfb53004029f0f2501af524728364d  $RUNNER_TEMP/cargo-deny.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/cargo-deny.tar.gz" -C "$RUNNER_TEMP/bin" --strip-components=1 \
+            cargo-deny-0.22.1-x86_64-unknown-linux-musl/cargo-deny
+          cargo deny --log-level error check --show-stats
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: cli-*
@@ -527,7 +538,7 @@ jobs:
     concurrency:
       group: release-draft
     permissions:
-      contents: write
+      contents: write # to create the draft release and attach its files
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -558,9 +569,9 @@ jobs:
     timeout-minutes: 15
     environment: release
     permissions:
-      attestations: write
-      id-token: write
-      packages: write
+      attestations: write # to store the attestations in GitHub
+      id-token: write # for the Sigstore certificate that signs the attestations
+      packages: write # to push the chart, the images, and their attestations to ghcr.io
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -639,6 +650,11 @@ jobs:
           fi
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
+      - name: Sign in to ghcr.io for docker, where actions/attest reads its credentials
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GH_TOKEN"
+
       - name: Attest the chart's archive, the CLI, the notices, and the sources
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
@@ -685,24 +701,32 @@ jobs:
         with:
           subject-name: ghcr.io/lemonade-sdk/charts/lemonnetes
           subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
 
       - name: Attest the gateway's image
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ needs.package.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
 
       - name: Attest the image for amd64
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.image.outputs.amd64 }}
+          push-to-registry: true
+          create-storage-record: false
 
       - name: Attest the image for arm64
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.image.outputs.arm64 }}
+          push-to-registry: true
+          create-storage-record: false
 
       - name: Attest the image's SBOM for amd64
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
@@ -710,6 +734,8 @@ jobs:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.image.outputs.amd64 }}
           sbom-path: ${{ runner.temp }}/image/gateway-amd64.spdx.json
+          push-to-registry: true
+          create-storage-record: false
 
       - name: Attest the image's SBOM for arm64
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
@@ -717,24 +743,32 @@ jobs:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.image.outputs.arm64 }}
           sbom-path: ${{ runner.temp }}/image/gateway-arm64.spdx.json
+          push-to-registry: true
+          create-storage-record: false
 
       - name: Attest the docs fetcher's image
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-name: ${{ env.FETCH_IMAGE }}
           subject-digest: ${{ needs.package.outputs.fetch-digest }}
+          push-to-registry: true
+          create-storage-record: false
 
       - name: Attest the docs fetcher's image for amd64
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-name: ${{ env.FETCH_IMAGE }}
           subject-digest: ${{ steps.fetch.outputs.amd64 }}
+          push-to-registry: true
+          create-storage-record: false
 
       - name: Attest the docs fetcher's image for arm64
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-name: ${{ env.FETCH_IMAGE }}
           subject-digest: ${{ steps.fetch.outputs.arm64 }}
+          push-to-registry: true
+          create-storage-record: false
 
       - name: Attest the docs fetcher's image's SBOM for amd64
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
@@ -742,6 +776,8 @@ jobs:
           subject-name: ${{ env.FETCH_IMAGE }}
           subject-digest: ${{ steps.fetch.outputs.amd64 }}
           sbom-path: ${{ runner.temp }}/docs-fetch-image/docs-fetch-amd64.spdx.json
+          push-to-registry: true
+          create-storage-record: false
 
       - name: Attest the docs fetcher's image's SBOM for arm64
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
@@ -749,3 +785,5 @@ jobs:
           subject-name: ${{ env.FETCH_IMAGE }}
           subject-digest: ${{ steps.fetch.outputs.arm64 }}
           sbom-path: ${{ runner.temp }}/docs-fetch-image/docs-fetch-arm64.spdx.json
+          push-to-registry: true
+          create-storage-record: false

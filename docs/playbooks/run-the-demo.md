@@ -53,7 +53,7 @@ Run these on the server, from a clone of the repository at the release's tag, as
 1. **The hosts, ready:** `./l8s status` on the server lists each host, its Lemonade, the gateway, and the two engines, each on its host and ready.
 2. **A chat that reads the documentation:** in Open WebUI, ask Qwen3.6-35B-A3B a question that needs a page, such as "Read <https://kubernetes.io/docs/concepts/overview/working-with-objects/annotations/> with the docs fetcher, and tell me when to use an annotation rather than a label." The chat shows its call to `docs-fetch_fetch`, then an answer from the page, streamed.
 3. **Claude Code at work, with the dashboard beside it:** open Claude Code in the repository, with `cd lemonnetes && claude` in the workspace's **Terminal** in the browser, or with `coder ssh -t demo -- 'cd lemonnetes && claude'`, as [Open Claude Code](agents-with-coder.md#open-claude-code) says. The workspace's **Claude Code** button opens it in the home folder instead. Trust the folder, and paste [the task](#the-coding-task). Claude Code writes the tests and shows them failing, makes the change, checks the schema with a program it runs through `code-runner_run`, runs the chart's checks, commits, and writes the pull request's description.
-4. **The hosts' load, as it works:** on the dashboard, **GPU busy** and **GPU memory used** rise on the host whose engine serves Claude Code, with **Tokens per second**, **Requests in each engine**, and **Time to first token** for agents, and **Serving's request mix** between agents and chat. The View at the top switches the CPU and memory graphs between **People's work**, Open WebUI, and **Agents' work**, the workspace. [What each graph shows](dashboards.md#what-each-graph-shows) explains each.
+4. **The hosts' load, as it works:** on the dashboard, **GPU busy** and **GPU memory used** rise on the host whose engine serves Claude Code, with **Tokens per second**, **Requests in each engine**, and **Time to first token** for agents, and **Serving's request mix** between agents and chat; the gateway counts a request that offers tools as an agent's, so Open WebUI's chats count as agents' whenever it sends its tools with them. The View at the top switches the CPU and memory graphs between **People's work**, Open WebUI, and **Agents' work**, the workspace. [What each graph shows](dashboards.md#what-each-graph-shows) explains each.
 5. **The change, reviewed:** take the branch and the description out of the workspace and review them, as [Work on a repository](agents-with-coder.md#work-on-a-repository) step 4 does, with `chart-pod-annotations` in place of `my-change`.
 
 ### The coding task
@@ -111,6 +111,13 @@ Without a GPU, take [On one host](#on-one-host), with two changes: install with 
 ## On Windows
 
 On Windows, Lemonnetes runs on the CPU in Rancher Desktop, as the README's [Try it](../../README.md#try-it) says, so take [On the CPU](#on-the-cpu). The install and step 5 work there with their PowerShell commands, and `demo.sh` and steps 3, 4, 6, and 7 in Git Bash, with `--distribution rancher-desktop` for `demo.sh`. Every pull request runs the README's Windows steps, `demo.sh`, and the code runner's tests in Rancher Desktop, but not this playbook's steps as written. The dashboard's GPU graphs stay empty, and the coding task needs the GPU's model. A Windows host can't join several hosts with a GPU, since WSL2 gives pods none.
+
+## The demo's settings
+
+- **Model:** Qwen3.6-35B-A3B, unsloth's UD-Q4_K_XL GGUF with its F16 `mmproj` file, pinned by the chart's [catalog](../../deploy/chart/lemonnetes/catalog.yaml).
+- **Engines:** two, `qwen-1` and `qwen-2`, one on each of two hosts, for keys with no tags, each with a `ctxSize` of 32,768 and `engineParallel` 1, as step 1 sets them.
+- **Claude Code:** the release the workspace's [Dockerfile](../../deploy/coder/claude-code/Dockerfile) pins, with each answer capped at 4,096 tokens, the template's `max_output_tokens`, and its context, `context_tokens`, at the engine's `ctxSize`.
+- **Docs fetcher:** its hosts `kubernetes.io`, `helm.sh`, and `docs.github.com`.
 
 ## Troubleshooting
 

@@ -367,7 +367,7 @@ On main, each label gets its own engines, and the prompt cache is shared only wi
   - A leak shows only in an answer that completes within the test's timeouts and repeats a secret.
   - No request was cut or dropped mid-answer, which [Live cuts](proposals/live-cuts.md) plans to test.
   - Only llama.cpp, and only the Strix Halo.
-  - CI runs the test, `test_people_sharing_an_engine_at_once_each_hear_only_their_own_secret` in [test_gateway.py](../tests/e2e/test_gateway.py), on the CPU only and with 4 people at `{finance}`, so 20 requests a run. These runs gave it 8 people's keys in `KEYS_TELLERS`, for 36.
+  - CI runs the test, `test_people_sharing_an_engine_at_once_each_hear_only_their_own_secret` in [test_gateway.py](../tests/e2e/test_gateway.py), on the CPU only and with 4 people at `{finance}`, so 20 requests a run. These runs gave it 8 people's keys in `KEYS_PEOPLE`, for 36.
 - **Grade:** one session.
 
 ### Within a label, conversations that outnumber an engine's slots evict each other's cache unless the host-memory cache can hold them
@@ -902,6 +902,8 @@ These come from one several-hosts install, on 2026-12-02: a K3s v1.37.2+k3s1 ser
 - **Models larger than Qwen3-30B-A3B,** except Qwen3.6-35B-A3B and gpt-oss-120b in the Claude Code tasks, and a GTT cap raised above 62.5 GiB.
 - **The cost of an engine per label** against one engine serving several labels' conversations together.
 - **The cache-off cost at 32K, 64K, and 128K tokens.**
+- **Agent Router (formerly Envoy AI Gateway) v1.3.0 against the gateway** on the same host.
+- **A host lost under load,** with several hosts: how long new requests still go to its engine, and how its streams end.
 - **A workstation owner's real applications,** such as a browser, a video call, and a build, and their use of the GPU beside the engines; and the host's wall power, noise, and heat.
 - **The settings Kubernetes would produce from pod requests,** instead of CPU weights written by hand.
 - **Variation between days.**

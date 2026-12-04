@@ -153,6 +153,7 @@ zot:
       drop:
         - ALL
   nodeSelector: {}
+  # Off: helm test's pods would run alpine by tag, not by digest.
   test:
     enabled: false
 

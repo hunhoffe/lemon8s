@@ -61,6 +61,7 @@ jobs:
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: ${{ env.HELM_VERSION }}
+          checksum-policy: required
 
       - name: Chart
         run: |
@@ -375,6 +376,7 @@ jobs:
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: ${{ env.HELM_VERSION }}
+          checksum-policy: required
 
       - name: Try it's steps as written, with this pull request's CLI and packaged chart in place of the release's, and the CPU in place of the GPU
         timeout-minutes: 40
@@ -604,6 +606,7 @@ jobs:
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: ${{ env.HELM_VERSION }}
+          checksum-policy: required
 
       - name: Cluster
         timeout-minutes: 15
@@ -771,6 +774,7 @@ jobs:
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: ${{ env.HELM_VERSION }}
+          checksum-policy: required
 
       - name: Cluster
         timeout-minutes: 15

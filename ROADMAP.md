@@ -13,12 +13,12 @@ Lemonnetes aims to run on any host Lemonade serves from, with a GPU, an NPU, or 
 - **What it is:** GPU memory as a resource on each node (`l8s.io/gtt-mib`, or VRAM on a discrete GPU) that engine pods request; a check when the chart renders that its engines fit; and the kernel's GTT limit and the kubelet's reservation set at the same budget. Later, GPU-memory metrics per engine, and Kubernetes' Dynamic Resource Allocation (DRA) or the GPU driver's own accounting, once it exists, in place of the extended resource.
 - **Why:** Kubernetes can't see GPU memory, the VRAM of a discrete GPU or the GTT of a Strix Halo, so it can't refuse an engine that doesn't fit, and on a Strix Halo an engine past the cap spills into host memory with no warning.
 - **Evidence:** on a Strix Halo, loading Qwen3-4B at a 262,144-token context took 40,155 MiB of GTT, while the pod's `memory.current` rose 158 MiB ([more in the proposal](docs/proposals/gpu-memory-ledger.md#the-evidence)).
-- **Brought in by:** a second GPU host joining, an engine that Kubernetes places, or a spill seen on one host.
+- **Brought in by:** an engine that Kubernetes places, rather than one an operator names a host for, or a spill seen on a host.
 - **Design:** [GPU memory as a resource, and the eviction ladder](docs/proposals/gpu-memory-ledger.md).
 
 ### More levers against contention
 
-- **What it is:** levers past CPU requests and limits: Kubernetes' static CPU manager with L3 alignment, memory-bandwidth allocation (MBA) on the agents' cores, a frequency cap on those cores, a cap on vCPU overcommit per host, a CPU throttle on the agents during decodes, by in-place resize, and the kubelet's memory QoS, with its tiered reservation off on workstations, where it would shield pods from reclaim ahead of the owner.
+- **What it is:** a CPU request for Lemonade's pod sized for prefill, and a ResourceQuota on the workspace namespace; then levers past CPU requests and limits: Kubernetes' static CPU manager with L3 alignment, memory-bandwidth allocation (MBA) on the agents' cores, a frequency cap on those cores, a cap on vCPU overcommit per host, a CPU throttle on the agents during decodes, by in-place resize, and the kubelet's memory QoS, with its tiered reservation off on workstations, where it would shield pods from reclaim ahead of the owner.
 - **Why:** busy agents slow the engine through three shared resources, CPU time, memory bandwidth, and the chip's power budget, and requests and limits reach only the first.
 - **Evidence:** on a Strix Halo, with 48 busy synthetic agents beside Qwen3-4B, the engine's CPU weight plus a 16-CPU cap on the agents gave 1.229 [1.204, 1.254] times the unmitigated decode rate; adding a memory-bandwidth cap on the agents, 9.125 GB/s on each of the CPU's two L3 domains, gave 1.276 [1.252, 1.301], 85.1% of the engine alone. With the agents on their own chiplet, behind an 18.25 GB/s cap on its L3 domain, capping their cores at 3,000 MHz gave 92.6% of the engine alone, with the agents' work unchanged ([findings](docs/findings.md#cpu-priority-for-the-engine-and-a-cpu-cap-on-the-agents-recover-part-of-the-loss-at-a-cost-to-the-agents), [and on power](docs/findings.md#on-a-strix-halo-power-is-a-third-shared-resource-busy-cpu-cores-lower-the-gpus-clock-and-capping-their-frequency-raised-decode-under-load-to-926-of-the-engine-alone)). The static levers cost idle cores and a drain of the node, and pods under the static CPU manager can't resize in place.
 - **Brought in by:** people's first tokens missing the chat target under real agent load, with requests and limits in place.
@@ -28,7 +28,7 @@ Lemonnetes aims to run on any host Lemonade serves from, with a GPU, an NPU, or 
 - **What it is:** each engine, a label and a model, as its own pod that Kubernetes places, with pods sharing the GPU; idle engines scaled to zero by KEDA, Kubernetes' event-driven autoscaler, from the gateway's count of each engine's demand.
 - **Why:** in the first release, labels sharing the Lemonade pod trust each other against a compromised engine, no engine can be placed or stopped on its own, and an OOM kill in the pod ends every engine.
 - **Evidence:** on a Strix Halo, Lemonade loaded Qwen3-4B in 2.8–3.4 s at an 8,192-token context, and unloaded it in 2.1–2.2 s; scaling from zero isn't measured ([more in the proposal](docs/proposals/engine-pods.md#the-evidence)).
-- **Brought in by:** a host whose engines don't all fit in its GPU's memory at once, a second host joining, or a team whose labels mustn't trust each other against a compromised engine.
+- **Brought in by:** a host whose engines don't all fit in its GPU's memory at once, an engine that Kubernetes places, or a team whose labels mustn't trust each other against a compromised engine.
 - **Design:** [Engines as their own pods](docs/proposals/engine-pods.md), discussed in [issue 32](https://github.com/lemonade-sdk/lemonnetes/issues/32).
 
 ### Agents in Firecracker microVMs
@@ -49,33 +49,40 @@ Lemonnetes aims to run on any host Lemonade serves from, with a GPU, an NPU, or 
 
 ### The owner's activity and sleep guard
 
-- **What it is:** on workstations, more than the CPU weight: memory protected for the owner (`MemoryLow`), Wake-on-LAN with the owner's consent, and a guard that lends the host only while its owner is idle, on AC power, and within hours they set. Within about 1 s of the owner's return, the guard taints the node `NoSchedule` and the gateway sends it fewer requests; then it slows engines or moves models to the NPU; then it unloads models and taints the node `NoExecute`. Before sleep, it does all of that within logind's 5 s delay.
+- **What it is:** on workstations, the owner's desktop first: a systemd drop-in, `CPUWeight=10000` on `user.slice`, written at join; then memory protected for the owner (`MemoryLow`), Wake-on-LAN with the owner's consent, and a guard that lends the host only while its owner is idle, on AC power, and within hours they set. Within about 1 s of the owner's return, the guard taints the node `NoSchedule` and the gateway sends it fewer requests; then it slows engines or moves models to the NPU; then it unloads models and taints the node `NoExecute`. Before sleep, it does all of that within logind's 5 s delay.
 - **Why:** a workstation that serves others must stay responsive for its owner, and sleep when they want it to. On the GPU, the guard can only slow or move work, since ROCm disables stream priority.
 - **Evidence:** on a Strix Halo, the owner's CPU weight cut the share of the owner's frames running more than 1 ms late from 66.4% to 3.8% ([findings](docs/findings.md#under-busy-agents-and-an-engine-664-of-the-owners-frames-ran-more-than-1-ms-late-until-the-owners-session-got-a-higher-cpu-weight)). A mix of desktop apps beside engines and agents isn't measured.
 - **Brought in by:** more than 5% of the owner's frames running more than 1 ms late with the CPU weight alone, measured with a real desktop mix.
 
 ### Several kinds of hosts in one cluster
 
-- **What it is:** a cluster that mixes kinds of hosts: discrete GPUs with VRAM budgets and a conformance check of their own; a host's GPUs told apart, by a resource name per product (AMD's device plugin's `product` naming, from v1.31.0.12) or by DRA device attributes such as the GPU's family, so a ROCm host with GPUs of two families gets the one its build is for; routing weighted by each kind's measured speed, since Lemonade reports no engine's prefill or decode rate, queue depth, or KV-cache use; smaller APUs; CPU-only nodes; NPU nodes, once a Kubernetes DRA driver supports them ([ROCm/k8s-gpu-dra-driver issue 141](https://github.com/ROCm/k8s-gpu-dra-driver/issues/141)); and Windows hosts, once WSL2 gives pods a GPU.
+- **What it is:** a cluster that mixes kinds of hosts: discrete GPUs with VRAM budgets and a conformance check of their own; a host's GPUs told apart, by a resource name per product (AMD's device plugin's `product` naming, from v1.31.0.12) or by DRA device attributes such as the GPU's family, so a ROCm host with GPUs of two families gets the one its build is for; routing weighted by each kind's measured speed, since Lemonade reports no engine's prefill or decode rate, queue depth, or KV-cache use; smaller APUs; CPU-only nodes; NPU nodes, once a Kubernetes DRA driver supports them ([ROCm/k8s-gpu-dra-driver issue 141](https://github.com/ROCm/k8s-gpu-dra-driver/issues/141)); and Windows hosts, once WSL2 gives pods a GPU. Built: hosts on Vulkan, ROCm, or the CPU in one cluster, with a ROCm build per GPU family.
 - **Why:** a team brings the hosts it has. The first release runs on one host of any kind Lemonade serves from, but only the Strix Halo is measured.
 - **Evidence:** on a Strix Halo, an NPU engine ran in a restricted pod once three host problems were fixed, through a generic device plugin ([findings](docs/findings.md#on-a-strix-halo-an-npu-engine-ran-in-a-restricted-pod-once-three-host-problems-were-fixed-but-only-through-a-generic-device-plugin)). On a host with a W7900 and a 780M, the device plugin gave a pod the 780M once in five times ([findings](docs/findings.md#on-a-host-with-a-w7900-and-a-780m-the-device-plugin-gave-a-pod-the-780m-once-in-five-times)).
-- **Brought in by:** a second host of another kind joining.
+- **Brought in by:** a host whose GPUs are of two families, a discrete GPU's VRAM budget, or routing that must weigh hosts by speed.
+
+### Engine flags
+
+- **What it is:** `-fa on` on every engine, and `-b 2048 -ub 2048` on mixture-of-experts models.
+- **Why:** without them, engines leave measured speed unused.
+- **Evidence:** on a Strix Halo with llama-server b12233 on Vulkan, turning flash attention off cost 19–30% of idle decode and 40–46% of idle prefill, and the larger batches added 25% to Qwen3-30B-A3B's prefill (one engine start per setting; [findings](docs/findings.md#two-engine-flags-changed-speed-the-others-measured-didnt-help)).
+- **Brought in by:** the first release after this one; it needs only values.
 
 ### GPU regression tests and alerts
 
 - **What it is:** a nightly GPU regression job on a dedicated Strix Halo, compared with main's last good build, with leak and spill checks, alarming at the larger of 3% and twice the noise floor's coefficient of variation; a GPU check on each pull request from the repository's own branches, never from forks, since GitHub advises against self-hosted runners on public repositories; and alerts for GPU memory, from node_exporter's `drm` collector, and version skew.
 - **Why:** CI runs on the CPU, so it can't catch a regression on the GPU.
 - **Evidence:** on a Strix Halo, the engine alone varied between fresh starts by a coefficient of variation of 0.05–0.54% in decode ([findings](docs/findings.md#on-a-strix-halos-gpu-with-the-engine-alone-qwen3-4b-decodes-at-7019-toks-and-qwen3-30b-a3b-at-8000-toks-after-a-2k-token-prompt-after-a-16k-token-prompt-the-first-token-takes-16157-s-and-19974-s)).
-- **Brought in by:** a GPU regression that CI missed, or a team adopting a monitoring stack.
+- **Brought in by:** a GPU regression that CI missed, or GTT filling up unseen on a host whose dashboard is installed.
 
 ## Measured on a prototype or published by others
 
 ### Several hosts
 
-- **What it is:** the rest of several hosts, beyond the chart's `hosts`, which already serves from several hosts behind one gateway with models shared over the LAN. Hosts join and leave with one command; admins set each host's trust and owner labels, checked against the owner's clearance; a workstation's owner consents at join; a conformance check keeps engines off a host until it passes; and every recipe the chart serves on one host served across hosts too, where `hosts` takes `llamacpp` models only.
+- **What it is:** the rest of several hosts, beyond the chart's `hosts`, which already serves `llamacpp` models from several hosts behind one gateway, with models shared over the LAN. Hosts join and leave with one command ([issue 81](https://github.com/lemonade-sdk/lemonnetes/issues/81)); admins set each host's trust and owner labels, checked against the owner's clearance; a workstation's owner consents at join; a conformance check keeps engines off a host until it passes; a Lemonade key per trust group, rotated when a host leaves it; agents' workspaces kept off workstations; the gateway noticing a lost host sooner than its Node going NotReady, and saying why a label has no engine; the server's datastore encrypted, with off-host snapshots; every recipe the chart serves on one host served across hosts too ([issues 75](https://github.com/lemonade-sdk/lemonnetes/issues/75), [76](https://github.com/lemonade-sdk/lemonnetes/issues/76), and [77](https://github.com/lemonade-sdk/lemonnetes/issues/77)); hosts of several CPU architectures ([issue 78](https://github.com/lemonade-sdk/lemonnetes/issues/78)); model sources beyond Hugging Face ([issue 79](https://github.com/lemonade-sdk/lemonnetes/issues/79)); an upgrade from one host to several ([issue 80](https://github.com/lemonade-sdk/lemonnetes/issues/80)); and the registry's egress capped.
 - **Why:** one host is a single point of failure, and one host's GPU memory caps a team's engines: a Strix Halo's 62.5 GiB of GTT fits three Qwen3-30B-A3B engines, each taking 4 requests of 8,192 tokens. On the prototype, one such engine took 19.4 GiB of GTT (in Docker, one run), so three take 58.2 GiB (derived).
 - **Evidence:** on the prototype, with two Strix Halos over 1 GbE, a new host answered its first request 180 s after its join, 158.5 s of it pulling a 17.4 GB model from a peer ([more in the proposal](docs/proposals/several-hosts.md#the-evidence)).
-- **Brought in by:** a second host joining.
+- **Brought in by:** a host joining without an operator at the server, or a workstation's owner joining.
 - **Design:** [Several hosts](docs/proposals/several-hosts.md), discussed in [issue 34](https://github.com/lemonade-sdk/lemonnetes/issues/34).
 
 ### The queue by band
@@ -131,6 +138,27 @@ Lemonnetes aims to run on any host Lemonade serves from, with a GPU, an NPU, or 
 
 ## Design analysis only
 
+### User namespaces for workspaces
+
+- **What it is:** `hostUsers: false` on workspace pods, written with `kubernetes_manifest`, since the typed Terraform provider lacks `host_users`, on the distributions that support it, starting with K3s.
+- **Why:** root inside a workspace maps to an unprivileged user on the host, so an escape that relies on root's identity gains nothing there.
+- **Evidence:** on kind, every user-namespaced pod failed to mount sysfs ([kind issue 3436](https://github.com/kubernetes-sigs/kind/issues/3436)); other distributions aren't checked.
+- **Brought in by:** the first release after this one, distribution by distribution.
+
+### A restore runbook
+
+- **What it is:** a runbook and drill that keep the gateway stopped until a restored cluster's Sessions and Users are deleted and the Users reapplied from Git, so revoked keys stay revoked.
+- **Why:** a restored cluster holds the backup's Sessions, revoked ones included.
+- **Evidence:** design analysis.
+- **Brought in by:** the first team to back up a cluster.
+
+### Coder on the LAN over TLS
+
+- **What it is:** Coder's Service facing the LAN over TLS, in place of the port-forward on 127.0.0.1.
+- **Why:** the demo reaches Coder only from the computer that runs the port-forward.
+- **Evidence:** design analysis.
+- **Brought in by:** a team reaching Coder from more than one computer.
+
 ### A key-holding sidecar
 
 - **What it is:** a second container in the workspace pod holds the person's key and passes the agent's calls to the gateway on localhost, adding the key, so the agent's own container holds none. nginx and Envoy's credential injector are the candidates, to be measured by memory per pod.
@@ -183,7 +211,7 @@ Lemonnetes aims to run on any host Lemonade serves from, with a GPU, an NPU, or 
 
 ### Tools beyond the code runner
 
-- **What it is:** a tool server per label in use, with team documents search, each label's documents mounted read-only into its own instance; web search, through a self-hosted SearXNG or a search API, for public sessions only, with untrusted results; the gateway holding a call until the person approves it, through `l8s approvals` or MCP elicitation; agents' keys, which name the agent and the tools it may call; tools holding a credential of their own, with a short-lived token from the gateway for each call that names the person and the Session; pinned tool definitions, with a changed tool hidden until it's approved again, and idempotency keys with the first tool that has side effects; labels carried on tool results; and links kept in the docs fetcher's pages, through Readability.js under Node.js, which kept 35 of a kubernetes.io page's links where the image's Python extractor kept none ([findings](docs/findings.md#without-nodejs-the-docs-fetcher-kept-none-of-a-pages-links-on-kubernetesio-or-helmsh-with-nodejs-it-kept-them-for-165-mib-more-in-its-image)).
+- **What it is:** a tool server per label in use, with team documents search, each label's documents mounted read-only into its own instance; web search, through a self-hosted SearXNG or a search API, for public sessions only, with untrusted results; the gateway holding a call until the person approves it, through `l8s approvals` or MCP elicitation; agents' keys, which name the agent and the tools it may call; tools that hold a credential in a Secret only their own server mounts, with a short-lived token from the gateway for each call that names the person and the Session, built with agents' keys; pinned tool definitions, with a changed tool hidden until it's approved again, and idempotency keys with the first tool that has side effects; labels on each tool result in MCP's `_meta`, beyond the answer's `L8s-Label` header; and links kept in the docs fetcher's pages, through Readability.js under Node.js, which kept 35 of a kubernetes.io page's links where the image's Python extractor kept none ([findings](docs/findings.md#without-nodejs-the-docs-fetcher-kept-none-of-a-pages-links-on-kubernetesio-or-helmsh-with-nodejs-it-kept-them-for-165-mib-more-in-its-image)).
 - **Why:** the code runner keeps nothing between calls, and the docs fetcher reaches only listed sites for public sessions, but a tool with data, a credential, or side effects needs per-label instances and a person's approval.
 - **Evidence:** design analysis, agentgateway v1.8.1 and agent-sandbox v1.0.12, measured with the code runner, and Envoy 1.40.2, with the docs fetcher.
 - **Brought in by:** the code runner, plus a team asking for document search, web search, approvals, or a tool with a credential; for links, a model getting stuck navigating a listed site without them.
@@ -283,7 +311,7 @@ Lemonnetes aims to run on any host Lemonade serves from, with a GPU, an NPU, or 
 - **What it is:** ROCm's `HSA_USE_UDMABUF=1`, which charges GTT to the pod's own memory, so Kubernetes sees it.
 - **Why:** Kubernetes could then count GPU memory without an extended resource.
 - **Evidence:** on a Strix Halo, it charged GTT to the pod but prefilled 5.5% and decoded 3.9% slower than ROCm's default path, and on kernel 7.0 it panicked the host once, likely when large folios reached it ([findings](docs/findings.md#rocms-udmabuf-path-lets-kubernetes-see-gpu-memory-on-a-strix-halo-but-slowed-prefill-55-and-decode-39-and-once-crashed-the-host-on-kernel-70)).
-- **Brought in by:** a kernel with the fix (Linux 7.2 or later), a `/dev/udmabuf` that pods can use without privilege, and TheRock 10.2.0 or later, which Lemonade ships from 2026.49.0.
+- **Brought in by:** a kernel with the fix (Linux 7.2 or later), and a `/dev/udmabuf` that pods can use without privilege; the pinned Lemonade already ships TheRock 10.2.0.
 
 ### Private models and a revision pin
 

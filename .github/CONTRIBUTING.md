@@ -134,7 +134,7 @@ Each pull request also runs the [Release](workflows/release.yml) workflow's dry 
 
 ### Every week
 
-Every week, and whenever `main`'s values.yaml or the chart's test values change, [a scan](workflows/scan.yml) checks every image the chart runs with every value set and with several hosts, with Trivy, and lists their HIGH and CRITICAL vulnerabilities that have a fix on the repository's **Security** tab. The gateway's and the docs fetcher's images, which `main`'s values.yaml leaves empty, are scanned when a release builds them. On a pull request that changes those values, the scan fails on any such vulnerability instead, since a fork's read-only token can't upload results.
+Every week, and whenever `main`'s values.yaml or the chart's test values change, [a scan](workflows/scan.yml) checks every image the chart runs with every value set and with several hosts, with Trivy, and lists their HIGH and CRITICAL vulnerabilities that have a fix on the repository's **Security** tab. The gateway's and the docs fetcher's images, which `main`'s values.yaml leaves empty, are scanned when a release builds them. On a pull request that changes those values, the scan fails on any such vulnerability instead, since a fork's read-only token can't upload results. That gate skips the ones [trivyignore.yaml](trivyignore.yaml) lists, which have no fixed image upstream yet, until each entry's `expired_at`, about 30 days after it's added; the weekly scan still lists them.
 
 ### Run the checks yourself
 
@@ -241,20 +241,20 @@ export OPENAI_API_KEY
 kill "$forward"
 ```
 
-Then issue keys as a member of `l8s:operators`, one closed, one expired, and one to each of four people who share the finance engine (`KEYS_TELLERS`), and run the gateway's tests, then the download Job's; both upgrade the install, so they run only with `--upgrades`. `-m "not slow"` skips the tests marked `slow`, which download more than 1 GB; run them with `-m slow`. Control deletes the expired Session after every one made before it, so once it's gone, the gateway knows every key:
+Then issue keys as a member of `l8s:operators`, one closed, one expired, and one to each of four people who share the finance engine (`KEYS_PEOPLE`), and run the gateway's tests, then the download Job's; both upgrade the install, so they run only with `--upgrades`. `-m "not slow"` skips the tests marked `slow`, which download more than 1 GB; run them with `-m slow`. Control deletes the expired Session after every one made before it, so once it's gone, the gateway knows every key:
 
 ```bash
 export PATH=/tmp/l8s-bin:$PATH
 l8s user add ana --clearance finance,legal
 l8s user add lee --clearance legal
-for n in $(seq 4); do l8s user add "teller-$n" --clearance finance; done
+for n in $(seq 4); do l8s user add "person-$n" --clearance finance; done
 export L8S_AS=ci-operator L8S_AS_GROUPS=l8s:operators
 KEY_FINANCE=$(l8s key create --user ana --label finance --expires 1h)
 KEY_FINANCE_LEGAL=$(l8s key create --user ana --label finance,legal --expires 1h)
 KEY_LEGAL=$(l8s key create --user lee --label legal --expires 1h)
 KEY_CLOSED=$(l8s key create --user lee --label legal --expires 1h)
 printf '%s' "$KEY_CLOSED" | l8s key close
-KEYS_TELLERS=$(for n in $(seq 4); do l8s key create --user "teller-$n" --label finance --expires 1h; done)
+KEYS_PEOPLE=$(for n in $(seq 4); do l8s key create --user "person-$n" --label finance --expires 1h; done)
 KEY_EXPIRED=l8s-$(openssl rand -hex 32)
 expired=$(printf '%s' "$KEY_EXPIRED" | sha256sum | cut -d' ' -f1)
 uid=$(kubectl -n lemonade get user lee -o jsonpath='{.metadata.uid}')
@@ -262,7 +262,7 @@ kubectl -n lemonade create --as ci-operator --as-group l8s:operators -f - <<EOF
 {apiVersion: l8s.io/v1alpha1, kind: Session, spec: {label: [legal], expiresAt: "2026-01-01T00:00:00Z"},
  metadata: {name: $expired, ownerReferences: [{apiVersion: l8s.io/v1alpha1, kind: User, name: lee, uid: $uid}]}}
 EOF
-export KEY_FINANCE KEY_FINANCE_LEGAL KEY_LEGAL KEY_CLOSED KEY_EXPIRED KEYS_TELLERS
+export KEY_FINANCE KEY_FINANCE_LEGAL KEY_LEGAL KEY_CLOSED KEY_EXPIRED KEYS_PEOPLE
 l8s forward >/tmp/l8s-e2e/port-forward-gateway.log 2>&1 &
 eval "$(l8s env --shell sh --gateway-url https://localhost:13308/v1)"
 export GATEWAY_CA=$L8S_CA
@@ -310,7 +310,7 @@ Install or upgrade with the backend you mean to test, such as `--set backend=vul
 | --- | --- |
 | Dependabot | The actions; the test requirements and the docs fetcher's; the Rust crates and the toolchain in rust-toolchain.toml; the base images of the Dockerfiles in crates, deploy/coder/claude-code, deploy/docs-fetch, and tests/e2e/workspace; Lemonade's image in [values.yaml](../deploy/chart/lemonnetes/values.yaml), its tag and digest together; and the agents template's Terraform providers |
 | Hand, in [check.yml](workflows/check.yml) and [scan.yml](workflows/scan.yml) | The zizmor, Trivy, and yq images, Helm, and the cargo-deny and cargo-about releases |
-| Hand, in [release.yml](workflows/release.yml) | Helm, BuildKit, syft, the registry image, and Xcode |
+| Hand, in [release.yml](workflows/release.yml) | Helm, BuildKit, syft, the registry image, Xcode, and cargo-deny, as check.yml pins it |
 | Hand, in the gateway's [Dockerfile](../crates/Dockerfile) | Rust's version, `RUSTUP_TOOLCHAIN`, with each Dependabot bump of rust-toolchain.toml; zig, cargo-zigbuild, cargo-auditable, which the macOS build also installs, and cargo-about |
 | Hand, in the agents workspace's [Dockerfile](../deploy/coder/claude-code/Dockerfile) | Helm, typos, and Claude Code |
 | Hand, in [sources.txt](../deploy/docs-fetch/sources.txt) | The sources of the docs fetcher's copyleft code, with each change of its lxml or base image; the Release workflow fails until they match |

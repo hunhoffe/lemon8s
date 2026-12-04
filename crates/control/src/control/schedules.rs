@@ -25,9 +25,9 @@ use crate::crd::{Model, ModelDeployment, Session, SessionSpec, User, UserSpec};
 use crate::wire::{KeyHash, Name};
 
 const SCHEDULES: usize = 10_000;
-const ANA: KeyHash = KeyHash([1; 32]);
-const LEE: KeyHash = KeyHash([2; 32]);
-const TELLER_1: KeyHash = KeyHash([3; 32]);
+const ALICE: KeyHash = KeyHash([1; 32]);
+const BOB: KeyHash = KeyHash([2; 32]);
+const CAROL: KeyHash = KeyHash([3; 32]);
 
 /// The JSON lines written through it.
 #[derive(Clone, Default)]
@@ -44,17 +44,17 @@ impl io::Write for Lines {
     }
 }
 
-/// Control with every cache listed: ana, lee, and teller-1, each holding a public session, and
+/// Control with every cache listed: alice, bob, and carol, each holding a public session, and
 /// one ready public engine.
 struct World {
     control: Control,
     users: Writer<User>,
     sessions: Writer<Session>,
-    ana: User,
-    teller_1: User,
-    anas: Session,
-    lees: Session,
-    teller_1s: Session,
+    alice: User,
+    carol: User,
+    alices: Session,
+    bobs: Session,
+    carols: Session,
 }
 
 /// A public session under `key`, owned by `owner`, created now and expiring in 30 minutes.
@@ -108,10 +108,10 @@ fn world(client: Client) -> World {
             clearance: Vec::new(),
         },
     };
-    let (ana, lee, teller_1) = (user("ana"), user("lee"), user("teller-1"));
-    let anas = session(ANA, "uid-anas", &ana);
-    let lees = session(LEE, "uid-lees", &lee);
-    let teller_1s = session(TELLER_1, "uid-teller-1s", &teller_1);
+    let (alice, bob, carol) = (user("alice"), user("bob"), user("carol"));
+    let alices = session(ALICE, "uid-alices", &alice);
+    let bobs = session(BOB, "uid-bobs", &bob);
+    let carols = session(CAROL, "uid-carols", &carol);
     let model: Model = serde_json::from_value(serde_json::json!({
         "metadata": meta("model"),
         "spec": {"name": "Model", "recipe": "llamacpp", "approvedFor": [], "checkpoints":
@@ -138,10 +138,10 @@ fn world(client: Client) -> World {
         "ports": [{"name": "http", "port": 13305}],
     }))
     .unwrap();
-    for user in [&ana, &lee, &teller_1] {
+    for user in [&alice, &bob, &carol] {
         users_writer.apply_watcher_event(&watcher::Event::Apply(user.clone()));
     }
-    for session in [&anas, &lees, &teller_1s] {
+    for session in [&alices, &bobs, &carols] {
         sessions_writer.apply_watcher_event(&watcher::Event::Apply(session.clone()));
     }
     models_writer.apply_watcher_event(&watcher::Event::Apply(model));
@@ -159,11 +159,11 @@ fn world(client: Client) -> World {
         control,
         users: users_writer,
         sessions: sessions_writer,
-        ana,
-        teller_1,
-        anas,
-        lees,
-        teller_1s,
+        alice,
+        carol,
+        alices,
+        bobs,
+        carols,
     }
 }
 
@@ -208,12 +208,7 @@ fn run(control: &Control, revokers: Vec<Revoke>, lines: &Lines) {
     let mut rng = shuttle::rand::thread_rng();
     let ends = [End::Complete, End::Fail, End::Stream, End::Hold];
     let mut threads = Vec::new();
-    for key in [
-        ANA,
-        LEE,
-        TELLER_1,
-        [ANA, LEE, TELLER_1][rng.gen_range(0..3)],
-    ] {
+    for key in [ALICE, BOB, CAROL, [ALICE, BOB, CAROL][rng.gen_range(0..3)]] {
         let (control, end) = (control.clone(), ends[rng.gen_range(0..ends.len())]);
         threads.push(thread::spawn(move || client(&control, &key, end)));
     }
@@ -270,7 +265,7 @@ fn run(control: &Control, revokers: Vec<Revoke>, lines: &Lines) {
     }
 }
 
-/// Ana's `User` is deleted; lee's session expires; teller-1's session is deleted, as a sweep
+/// Alice's `User` is deleted; bob's session expires; carol's session is deleted, as a sweep
 /// deletes it, and created again under the same key. Each runs in a thread of its own and logs
 /// the session it revokes as soon as the cache has the change.
 fn revocations(world: World) -> Vec<Revoke> {
@@ -278,43 +273,43 @@ fn revocations(world: World) -> Vec<Revoke> {
         control,
         mut users,
         sessions,
-        ana,
-        teller_1,
-        anas,
-        mut lees,
-        teller_1s,
+        alice,
+        carol,
+        alices,
+        mut bobs,
+        carols,
     } = world;
     let sessions = Arc::new(Mutex::new(sessions));
-    let deleting_ana: Revoke = Box::new({
+    let deleting_alice: Revoke = Box::new({
         let control = control.clone();
         move || {
-            users.apply_watcher_event(&watcher::Event::Delete(ana.clone()));
-            tracing::event!(target: "schedules", tracing::Level::INFO, revoked = anas.uid());
+            users.apply_watcher_event(&watcher::Event::Delete(alice.clone()));
+            tracing::event!(target: "schedules", tracing::Level::INFO, revoked = alices.uid());
             thread::yield_now();
-            control.observe(&Ok(watcher::Event::Delete(ana)));
+            control.observe(&Ok(watcher::Event::Delete(alice)));
         }
     });
-    let expiring_lee: Revoke = Box::new({
+    let expiring_bob: Revoke = Box::new({
         let sessions = sessions.clone();
         move || {
             // A session never changes, so this write stands in for the clock passing its expiry.
-            lees.spec.expires_at = Time(Timestamp::now() - SignedDuration::from_secs(1));
-            let expired = watcher::Event::Apply(lees.clone());
+            bobs.spec.expires_at = Time(Timestamp::now() - SignedDuration::from_secs(1));
+            let expired = watcher::Event::Apply(bobs.clone());
             sessions.lock().unwrap().apply_watcher_event(&expired);
-            tracing::event!(target: "schedules", tracing::Level::INFO, revoked = lees.uid());
+            tracing::event!(target: "schedules", tracing::Level::INFO, revoked = bobs.uid());
         }
     });
-    let replacing_teller_1: Revoke = Box::new(move || {
-        let deleted = watcher::Event::Delete(teller_1s.clone());
+    let replacing_carol: Revoke = Box::new(move || {
+        let deleted = watcher::Event::Delete(carols.clone());
         sessions.lock().unwrap().apply_watcher_event(&deleted);
-        tracing::event!(target: "schedules", tracing::Level::INFO, revoked = teller_1s.uid());
+        tracing::event!(target: "schedules", tracing::Level::INFO, revoked = carols.uid());
         thread::yield_now();
         control.observe(&Ok(deleted));
-        let again = watcher::Event::Apply(session(TELLER_1, "uid-teller-1s-again", &teller_1));
+        let again = watcher::Event::Apply(session(CAROL, "uid-carols-again", &carol));
         sessions.lock().unwrap().apply_watcher_event(&again);
         control.observe(&Ok(again));
     });
-    vec![deleting_ana, expiring_lee, replacing_teller_1]
+    vec![deleting_alice, expiring_bob, replacing_carol]
 }
 
 /// The `User` watch fails and stays failing past `STALE_AFTER`, by the paused clock.

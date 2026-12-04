@@ -3,6 +3,8 @@ templates:
   - charts/zot/templates/configmap.yaml
   - charts/zot/templates/statefulset.yaml
   - charts/zot/templates/serviceaccount.yaml
+  - charts/zot/templates/tests/test-connection.yaml
+  - charts/zot/templates/tests/test-connection-fails.yaml
 release:
   name: lemonade
   namespace: lemonade
@@ -31,3 +33,12 @@ tests:
       - hasDocuments:
           count: 0
         template: charts/zot/templates/serviceaccount.yaml
+
+  - it: renders none of zot's helm test pods, which run alpine by tag
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: charts/zot/templates/tests/test-connection.yaml
+      - hasDocuments:
+          count: 0
+        template: charts/zot/templates/tests/test-connection-fails.yaml

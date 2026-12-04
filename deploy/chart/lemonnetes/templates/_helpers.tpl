@@ -903,6 +903,10 @@ done < /etc/lemonade/{{ $list }}
 
 {{- /* The container that pushes each image a pack left in /pack, as the only holder of the push password, and deletes it. */}}
 {{- define "l8s.pushContainer" -}}
+{{- $images := include "l8s.images" . | fromJson }}
+{{- $expected := list }}
+{{- range $images.models }}{{ $expected = append $expected .path }}{{ end }}
+{{- range $images.builds }}{{ $expected = append $expected .path }}{{ end }}
 - name: push
   image: {{ .Values.registry.orasImage }}
   command:
@@ -913,7 +917,13 @@ done < /etc/lemonade/{{ $list }}
       for image in /pack/*/; do
         [ -e "$image/ref" ] || continue
         cd "$image"
-        ref=l8s-registry.{{ .Release.Namespace }}.svc:5000/$(cat ref)
+        {{- /* The pack's writer ran downloaded code, so only an image the chart expects is pushed. */}}
+        path=$(cat ref)
+        case " {{ $expected | sortAlpha | uniq | join " " }} " in
+          *" $path "*) ;;
+          *) echo "l8s: $path isn't an image this release expects, so it isn't pushed"; exit 1 ;;
+        esac
+        ref=l8s-registry.{{ .Release.Namespace }}.svc:5000/$path
         set --
         layer=0
         while [ -e "$layer.tar" ]; do

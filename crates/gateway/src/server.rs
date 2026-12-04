@@ -55,7 +55,7 @@ const MESSAGES_SILENCE: Duration = HEADERS_TIMEOUT;
 /// How often a Messages API stream gets a ping while its engine is silent between events.
 const PING_EVERY: Duration = Duration::from_secs(1);
 const PING: &[u8] = b"event: ping\ndata: {\"type\": \"ping\"}\n\n";
-/// Requests that may wait for an engine, beyond those it works on, until P5c's queue.
+/// Requests that may wait for an engine, beyond those it works on, until the queue by band.
 const ENGINE_WAITING: usize = 32;
 /// Sessions whose last engine the gateway keeps; past this, it forgets the least recently used.
 const STICKY_SESSIONS: usize = 1024;
@@ -185,6 +185,8 @@ struct Sticky {
     /// Uses, oldest first; a use that a later one of its session replaced is skipped.
     uses: VecDeque<(String, u64)>,
     next: u64,
+    /// By engine: how many sessions it's the last engine of.
+    sessions: HashMap<String, usize>,
 }
 
 impl Sticky {
@@ -197,7 +199,10 @@ impl Sticky {
     fn remember(&mut self, session: String, deployment: String, limit: usize) {
         let used = self.next;
         self.next += 1;
-        self.engines.insert(session.clone(), (deployment, used));
+        *self.sessions.entry(deployment.clone()).or_default() += 1;
+        if let Some((replaced, _)) = self.engines.insert(session.clone(), (deployment, used)) {
+            self.leave(&replaced);
+        }
         self.uses.push_back((session, used));
         while self.engines.len() > limit {
             let Some((oldest, at)) = self.uses.pop_front() else {
@@ -207,8 +212,9 @@ impl Sticky {
                 .engines
                 .get(&oldest)
                 .is_some_and(|(_, last)| *last == at)
+                && let Some((deployment, _)) = self.engines.remove(&oldest)
             {
-                self.engines.remove(&oldest);
+                self.leave(&deployment);
             }
         }
         // Replaced uses pile up while no session is forgotten; dropping them every `limit` uses
@@ -217,6 +223,16 @@ impl Sticky {
             let engines = &self.engines;
             self.uses
                 .retain(|(session, at)| engines.get(session).is_some_and(|(_, last)| last == at));
+        }
+    }
+
+    /// Counts one session fewer on `deployment`.
+    fn leave(&mut self, deployment: &str) {
+        if let Some(sessions) = self.sessions.get_mut(deployment) {
+            *sessions -= 1;
+            if *sessions == 0 {
+                self.sessions.remove(deployment);
+            }
         }
     }
 }
@@ -365,9 +381,22 @@ impl Gateway {
     }
 
     /// The session's last engine while it admits more, since it holds the session's prompt
-    /// cache; otherwise the one with the most free slots, then the most free waiting places.
+    /// cache; otherwise the one with the most free slots, then the most free waiting places,
+    /// then the fewest sessions whose last engine it is, so sessions that start one at a time
+    /// spread across idle engines, then the first by name.
     fn choose(&self, session: &str, candidates: &[Candidate]) -> Option<Candidate> {
-        let stuck = self.sticky.lock().engine(session).cloned();
+        let (stuck, sessions): (_, HashMap<&str, usize>) = {
+            let sticky = self.sticky.lock();
+            (
+                sticky.engine(session).cloned(),
+                candidates
+                    .iter()
+                    .filter_map(|c| {
+                        Some((c.deployment.as_str(), *sticky.sessions.get(&c.deployment)?))
+                    })
+                    .collect(),
+            )
+        };
         let engines = self.engines.lock();
         let room = |deployment: &str| {
             engines.get(deployment).map_or(
@@ -382,6 +411,10 @@ impl Gateway {
                 candidates.iter().max_by(|a, b| {
                     room(&a.deployment)
                         .cmp(&room(&b.deployment))
+                        .then_with(|| {
+                            let held = sessions.get(a.deployment.as_str()).unwrap_or(&0);
+                            sessions.get(b.deployment.as_str()).unwrap_or(&0).cmp(held)
+                        })
                         .then_with(|| b.deployment.cmp(&a.deployment))
                 })
             })
@@ -1621,6 +1654,36 @@ mod tests {
         }
         assert_eq!(sticky.engines.len(), 3);
         assert!(sticky.uses.len() <= 6, "{}", sticky.uses.len());
+        assert_eq!(
+            sticky.sessions,
+            HashMap::from(["engine-a", "engine-c", "engine-d"].map(|e| (e.to_owned(), 1))),
+            "each engine counts the sessions it's still the last engine of"
+        );
+    }
+
+    #[tokio::test]
+    async fn sessions_that_start_one_at_a_time_while_both_engines_are_idle_take_one_each() {
+        let (control, _sessions, engines) = hosts(2);
+        let gateway = Arc::new(Gateway::new(
+            control,
+            "lemonade-key".to_owned(),
+            ROOMY,
+            IDLE,
+            PARALLEL,
+        ));
+        let engines: Vec<tokio::net::TcpListener> = engines
+            .into_iter()
+            .map(|e| tokio::net::TcpListener::from_std(e).unwrap())
+            .collect();
+
+        let (call, first, socket) = chat_on(&gateway, &engines, KEY).await;
+        answer(call, socket).await;
+        let (call, second, socket) = chat_on(&gateway, &engines, OTHER_KEY).await;
+        answer(call, socket).await;
+        assert_ne!(first, second, "the engine no session uses yet");
+        let (call, on, socket) = chat_on(&gateway, &engines, KEY).await;
+        answer(call, socket).await;
+        assert_eq!(on, first, "each session keeps its own");
     }
 
     #[tokio::test]

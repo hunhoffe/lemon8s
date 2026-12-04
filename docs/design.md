@@ -16,10 +16,11 @@ Lemonnetes runs [Lemonade](https://github.com/lemonade-sdk/lemonade), AMD's loca
 
 With the first release, a team can:
 
-- install the chart on one host, on any Kubernetes distribution in Lemonnetes's CI, on Linux or Windows;
+- install the chart on one host, or on several hosts in one K3s cluster, on any Kubernetes distribution in Lemonnetes's CI, on Linux or Windows;
 - serve models through Lemonade, with the recipes Lemonade serves on Linux from inside a pod ([which ones](#every-recipe-lemonade-serves-on-linux-on-main)), and a separate engine for each label;
 - give each person a key of their own at one label, which an operator can revoke;
 - reach it over HTTPS from any client that speaks OpenAI's chat completions or Responses API, or Anthropic's Messages API, such as curl, the OpenAI SDKs, Open WebUI, Goose, Continue's chat, and Claude Code;
+- chat in Open WebUI, hosted in the cluster, whose only way out is the gateway;
 - host any agent that runs from a container image, in a browser workspace per person, with the gateway as the agent's only path to a model;
 - give keys shared tools over MCP: a code runner that runs each call in a sandbox of its own, and, for public work, a docs fetcher that reaches only the sites an operator lists;
 - watch each host's GPU, CPU, and memory, and the requests and tokens through the gateway, on a dashboard of their own.
@@ -33,25 +34,30 @@ Four rules shape the design:
 
 ```mermaid
 flowchart TB
-  clients["Clients on people's computers: curl, the OpenAI SDKs, Open WebUI, Goose, Continue, Claude Code"]
+  clients["Apps on people's computers: curl, the OpenAI SDKs, Goose, Continue, Claude Code"]
   browsers["People's browsers"]
-  subgraph host["One host, one Kubernetes cluster"]
+  subgraph host["A host, or several in one K3s cluster"]
     gateway["Gateway, with control in its process"]
     lemonade["Lemonade: an engine per label and model, each its own process"]
+    openwebui["Open WebUI: a chat app per person, reaching only the gateway"]
+    tools["Tools through /mcp: agentgateway, the code runner, and the docs fetcher"]
     coder["Coder's control plane and PostgreSQL"]
     workspaces["Workspaces: a restricted pod per person, reaching only the gateway, Coder, and DNS"]
   end
   clients -->|"HTTPS on 13308, a key per person"| gateway
+  openwebui -->|"HTTPS on 13308, a person's key"| gateway
   workspaces -->|"HTTPS on 13308, the person's key"| gateway
+  gateway -->|"/mcp"| tools
+  browsers --> openwebui
   gateway -->|"exact label"| lemonade
   workspaces -->|"Coder's workspace agent connects out"| coder
   browsers --> coder
   lemonade --- gpu["GPU"]
 ```
 
-### The demo: Claude Code, hosted and answered by Lemonade (on main)
+### The demo (on main)
 
-A person opens their Coder workspace in a browser and runs `claude`. Claude Code runs in the workspace's container, and every model call goes to the gateway's `/v1/messages`, then through Lemonade's converter to a llama.cpp engine on the host's GPU. No cloud model is called, and the workspace reaches only the gateway, Coder, and cluster DNS. Anthropic doesn't support Claude Code against other models through a gateway, so the demo's checks are Lemonnetes's own. The [Host agents with Coder](playbooks/agents-with-coder.md) playbook sets it up with `deploy/coder/demo.sh`, from the files in `deploy/coder/`.
+[Run the demo](playbooks/run-the-demo.md) takes bare hosts to one team's private AI: a person reads documentation through a chat in Open WebUI, Claude Code fixes an issue in this repository from a Coder workspace, running a check in the shared code runner, and a dashboard shows the hosts' GPUs and the gateway's traffic. Every request goes through the gateway with the person's key, to Lemonade on two hosts' GPUs, and no cloud model is called. CI runs its one-host steps on kind on the CPU on every pull request. Claude Code's part is the [Host agents with Coder](playbooks/agents-with-coder.md) playbook's, set up with `deploy/coder/demo.sh`: Claude Code runs in the workspace's container, and every model call goes to the gateway's `/v1/messages`, then through Lemonade's converter to a llama.cpp engine. Anthropic doesn't support Claude Code against other models through a gateway, so the demo's checks are Lemonnetes's own.
 
 A trial ran this path without the gateway, which didn't serve `/v1/messages` yet. On kind v0.33.0, on a second Strix Halo's CPU, shared with other users, it hosted Claude Code 2.1.334 in a Coder 2.40.0 workspace under restricted Pod Security, with egress only to cluster DNS, Coder, and Lemonade 2026.48.3 (llama-server b12233), serving Qwen3-0.6B Q4_0 at a `ctx_size` of 32,768. Each check ran once:
 
@@ -64,6 +70,14 @@ The trial didn't test the gateway, per-person keys, a model large enough for rea
 ## The host and the cluster
 
 By default, everything runs on one host: Lemonade, the gateway, Coder, and the workspaces. With the chart's `hosts`, several hosts form one K3s cluster behind one gateway, each with a Lemonade of its own, and get their models as images from a registry on the server and from each other; the playbook's [Run it on several hosts](playbooks/lemonade-on-kubernetes.md#run-it-on-several-hosts) sets it up. Joining and leaving with one command, trust and owner labels, and conformance checks are on the [roadmap](../ROADMAP.md#several-hosts). A ROCm host's GPUs must all be of one family, since its llama.cpp build carries ROCm's runtime for one family, and its pod stops before Lemonade starts if it gets a GPU of another; telling a host's GPUs apart is on the [roadmap](../ROADMAP.md#several-kinds-of-hosts-in-one-cluster).
+
+### Several hosts (on main)
+
+With the chart's `hosts`, each host runs a Lemonade of its own for the engines that name it, and mounts its models and its llama.cpp build read-only as image volumes, which need Kubernetes 1.36. The download Job, on the server, downloads each model once, checks it against its pins, packs each file as one uncompressed, reproducible layer, and pushes it to zot, a registry on the server. Hosts pull from each other first, through K3s's embedded registry, then from zot, and each host's Lemonade checks every file against its pin again before it starts. Layers are uncompressed because gzip cost more to decompress than it saved on a 1 GbE LAN ([the evidence](proposals/several-hosts.md#the-evidence)); ModelPack and KitOps artifacts don't fit, since containerd mounts a pure OCI artifact empty ([containerd issue 11381](https://github.com/containerd/containerd/issues/11381)). zot holds every image because the embedded registry didn't offer images a host had before it joined.
+
+Lemonade installs a ROCm build only where it sees the GPU, and the build holds ROCm's runtime for one GPU family, so a Job builds it on the first host of each family, stopping that host's Lemonade, and pushes it to zot. zot takes pushes only from those Jobs, with a password the chart makes, and serves pulls to the addresses in `registry.clients`, over TLS from a CA the operator keeps off the cluster.
+
+For now, `hosts` serves `llamacpp` models from Hugging Face on hosts of the server's CPU architecture, and the chart refuses the rest; the hosts join with K3s's own commands, and a one-host install moves to several hosts by a new install, which keeps its models' volume. One pair of Lemonade keys serves every host. The gateway, the code runner, its sandboxes, and the docs fetcher run on the server; Coder, its workspaces, and agentgateway aren't placed, so they may run on any host. A host that stops answering keeps its engine's endpoints ready until Kubernetes marks its Node NotReady, after 50 s by default; until then, requests sent to its engine fail at the gateway's 5-second connect timeout, and its streams end after 60 s of silence (10 minutes on the Messages API). This isn't measured yet. The roadmap's [several hosts](../ROADMAP.md#several-hosts) lists the rest.
 
 ### Any Kubernetes distribution in CI (on main)
 
@@ -79,7 +93,7 @@ On Windows, Rancher Desktop runs K3s in WSL2, which gives pods no GPU or NPU, so
 
 ### One CLI over K3s's installer, Helm, and the Kubernetes API (on main)
 
-People and admins use `l8s` for every step: `install`, `status`, `models`, `user`, `key`, `env`, `forward`, and `logs`. It reimplements nothing it wraps. On Linux, `l8s install` runs K3s's install script, pinned by its SHA-256, then AMD's device plugin and the chart through Helm; on Windows, it starts Rancher Desktop's Kubernetes with `rdctl`. With `--dry-run`, it prints every step, those that run through sudo first: only K3s's script, reading K3s's kubeconfig, and handing K3s an image need root. Everything else goes through the Kubernetes API with kube-rs, so `l8s` needs only Helm beside it. Its settings come from flags, then `L8S_` variables, then a `config.json` in the user's XDG config directory, or `%APPDATA%` on Windows.
+People and admins use `l8s` for the steps on one host: `install`, `status`, `models`, `user`, `key`, `env`, `forward`, and `logs`, and `crds`, which prints the custom resource definitions. Several hosts, tools, Open WebUI, the dashboard, and Coder install with Helm and kubectl, as their playbooks show. `l8s models load` and `unload` run `lemonade` in Lemonade's pod with its `admin-api-key`, for someone who may exec there; `load` refuses the options the chart refuses in a model's arguments, and its other options last until the model unloads or the pod restarts. It reimplements nothing it wraps. On Linux, `l8s install` runs K3s's install script, pinned by its SHA-256, then AMD's device plugin and the chart through Helm; on Windows, it starts Rancher Desktop's Kubernetes with `rdctl`. With `--dry-run`, it prints every step, those that run through sudo first: only K3s's script, reading K3s's kubeconfig, and handing K3s an image need root. Everything else goes through the Kubernetes API with kube-rs, so `l8s` needs only Helm beside it. Its settings come from flags, then `L8S_` variables, then a `config.json` in the user's XDG config directory, or `%APPDATA%` on Windows.
 
 ### The hardware
 
@@ -93,7 +107,7 @@ Lemonade sits in front of every engine. Lemonnetes supports every engine and rec
 
 ### An engine per label (on main)
 
-The chart registers each model in Lemonade once per label that uses it, under a name of its own, so each label's conversations run in their own process: for a llama.cpp model, a `llama-server` of their own. The gateway routes by exact label: a key labeled `{finance, legal}` reaches only the `{finance, legal}` engine, never the `{finance}` one.
+The chart registers each model in Lemonade once per label that uses it, under a name of its own, so each label's conversations run in their own process: for a llama.cpp model, a `llama-server` of their own. The gateway routes by exact label: a key labeled `{finance, legal}` reaches only the `{finance, legal}` engine, never the `{finance}` one. Engines share one pod and one uid, so Lemonade's pod starts only when the host's `kernel.yama.ptrace_scope` is 1 or more, which keeps one engine from reading another's memory, and turns core dumps off, so a crashed engine leaves no copy of its conversations on the disk.
 
 The reason is the prompt cache. llama.cpp keeps each conversation's processed prompt, its KV cache, and skips that work when a new request starts with the same text. So an engine serving two people answers one person's correct guess at the other's prompt much sooner than a wrong guess. On a Strix Halo, with a shared `llama-server`, a correct guess at another person's 2,130–2,142-token prompt was read in 28.0–41.1 ms, against 931–1,152 ms for a wrong guess, on four llama.cpp builds ([findings](findings.md#a-shared-engine-tells-one-person-whether-another-person-sent-a-given-prompt)). llama-server's `--cache-ram 0` and `--no-cache-idle-slots` didn't close it. A process per label closes it between labels by construction.
 
@@ -185,7 +199,7 @@ Each install has two Lemonade keys, in their own Secret: `api-key`, for calling 
 
 ### Lemonade never reaches the internet (on main)
 
-A download Job, which has egress, fetches the declared models, and the engine builds their recipes need, into Lemonade's volume, checks them against their pins, and exits. Lemonade then starts offline, with a NetworkPolicy denying it all egress. Only the Job reaches the internet, and every install, upgrade, and rollback runs it again.
+A download Job, which has egress, fetches the declared models, and the engine builds their recipes need, into Lemonade's volume, checks them against their pins, and exits. Lemonade then starts offline, with a NetworkPolicy denying it all egress. Only the Job reaches the internet, and every install, upgrade, and rollback runs it again. On one host, Lemonade and the Job take turns, since the Job holds the pod's devices to install a GPU build: every upgrade and rollback stops Lemonade, ending what it serves, until the Job exits. With several hosts, the Job needs no host's devices, and only a host that builds its family's ROCm build stops.
 
 Lemonade's pod holds every label's conversations in flight and runs engine builds it didn't build itself, so it should have no way out. Only downloads need the internet, and a Job that exits holds no conversation.
 
@@ -193,7 +207,7 @@ Lemonade's pod holds every label's conversations in flight and runs engine build
 
 The gateway is Lemonnetes's own Rust program, and the only way in. It terminates TLS, checks each request's key, picks the engine by the key's label, checks the request's fields, and streams the answer back. Control runs in the same process: a library that reads people, keys, models, and engines from the Kubernetes API and decides each request. It sees metadata, never prompts. The gateway runs as one Deployment, with one replica and a `Recreate` rollout, so a restart is a short outage of the front door. Two replicas would each admit an engine's full `engineParallel`, so Lemonade would get twice that and queue the excess where the gateway can't see it. Kubernetes restarts it when it stops answering its liveness probe, which it answers in plain HTTP on a port of its own that only its node reaches, so neither a stalled API server nor a TLS port whose every connection is taken restarts it.
 
-The gateway is on by default, and `gateway.enabled=false` keeps Lemonade's own Service instead. An install names its models from the chart's pinned catalog, or declares them in full. When values don't set them, the node is the cluster's only Node, the certificate names that node's InternalIP and ExternalIP, and each chat model gets one engine, for keys with no tags, at a `ctxSize` of 4,096. A model's first request loads it.
+The gateway is on by default, and `gateway.enabled=false` keeps Lemonade's own Service instead. An install names its models from the chart's pinned catalog, or declares them in full. When values don't set them, the node is the cluster's only Node, the certificate names that node's InternalIP and ExternalIP, and each chat model gets one engine, for keys with no tags, at a `ctxSize` of 4,096. A model's first request loads it. The chart's certificate also always names the gateway's Service names inside the cluster, and `localhost` and 127.0.0.1, where `l8s forward` serves it.
 
 Control defines five custom resources:
 
@@ -217,13 +231,13 @@ Lemonnetes's decisions read its own Users and Sessions, and no existing proxy ma
 
 Lemonnetes's gateway could give way to agentgateway and the llm-d router once llama.cpp takes a cache key per request, and agentgateway ends a revoked key's answers in flight with an error event.
 
-On a Strix Halo's GPU, the gateway added 0.7 ms at the median to a streamed request's first event, one request at a time ([findings](findings.md#on-a-strix-halos-gpu-the-gateway-added-07-ms-at-the-median-to-a-streamed-requests-first-event-tls-handshake-included)). A comparison with Agent Router (formerly Envoy AI Gateway) v1.3.0 on the same host comes after the release.
+On a Strix Halo's GPU, the gateway added 0.7 ms at the median to a streamed request's first event, one request at a time ([findings](findings.md#on-a-strix-halos-gpu-the-gateway-added-07-ms-at-the-median-to-a-streamed-requests-first-event-tls-handshake-included)).
 
 ### HTTPS, and what trusting its certificate means (on main)
 
 The gateway serves HTTPS on port 13308. What a client that trusts Lemonnetes's certificate also trusts depends on where the certificate comes from:
 
-- **With cert-manager installed,** a CA of the install's own signs the gateway's certificate. The CA carries `nameConstraints` built from the certificate's names and addresses, so it can vouch only for those addresses and those names, subdomains included. cert-manager doesn't check a certificate's names against its CA's constraints, so the chart builds both from one list. Helm's `genCA` can't add `nameConstraints`, so a constrained CA needs cert-manager.
+- **With cert-manager installed,** a CA of the install's own signs the gateway's certificate. The CA carries `nameConstraints` built from the certificate's names and addresses, so it can vouch only for those addresses and those names, `localhost` among them, subdomains included. cert-manager doesn't check a certificate's names against its CA's constraints, so the chart builds both from one list. Helm's `genCA` can't add `nameConstraints`, so a constrained CA needs cert-manager.
 - **Without cert-manager,** the chart makes a self-signed certificate, with no CA, valid for 825 days, the longest Apple's platforms accept, and keeps it across upgrades, so trusting it trusts that one certificate.
 - **With `tls.existingSecret`,** the operator brings the certificate and its CA, and Lemonnetes doesn't constrain what that CA may vouch for.
 
@@ -239,7 +253,9 @@ A key is `l8s-` followed by 32 random bytes in hex. An operator runs `l8s key cr
 
 The CLI is a Rust binary, so it runs on Windows too, where a kubectl plugin script would lack bash and `sha256sum`.
 
-Open WebUI's server-side connection sends one key for all of its users, so they share one person and label.
+### Open WebUI in the cluster (on main)
+
+Open WebUI runs from its own chart, with values Lemonnetes ships and tests, in a namespace of its own under restricted Pod Security. Its server sends one key to the gateway for all of its users, so they share one person and label: a key per person would need its direct connections from each browser, which need CORS ([roadmap](../ROADMAP.md#more-routes)). So a team runs one Open WebUI per person, or per group that may share a key. A NetworkPolicy lets it reach cluster DNS and the gateway only, it trusts the gateway's CA for its model and tool connections, and offline mode turns off its update checks and downloads. It keeps accounts and chats on a volume of its own, a risk [security.md](security.md) states.
 
 Checked instead:
 
@@ -251,7 +267,7 @@ Checked instead:
 
 ### Routing by the key's exact label (on main)
 
-For each request, control lists the ready engines whose label equals the key's label exactly and that serve the model asked for. The gateway sends the request to one of them and rewrites `model` to that engine's per-label name in Lemonade; the answer, and each event of a streamed one, gets back the name the client asked for. Nothing a client sends changes the label. An engine counts as ready only when every ready endpoint of its Service, in any of its EndpointSlices, is on the engine's node, and the gateway connects to that endpoint's address, never the Service's name, so a pod that becomes ready on another node before control's watch sees it takes no request. With engines of one label on several hosts, the gateway keeps each key's requests on the engine it last used while that engine has room, so the key's prompt cache holds, and otherwise takes the engine with the most free slots. It takes the request's place in that engine's admission as it chooses, and when another request took the last place first, chooses again among the rest; a shuttle test runs requests racing for the last places under thousands of schedules.
+For each request, control lists the ready engines whose label equals the key's label exactly and that serve the model asked for. The gateway sends the request to one of them and rewrites `model` to that engine's per-label name in Lemonade; the answer, and each event of a streamed one, gets back the name the client asked for. Nothing a client sends changes the label. An engine counts as ready only when every ready endpoint of its Service, in any of its EndpointSlices, is on the engine's node, and the gateway connects to that endpoint's address, never the Service's name, so a pod that becomes ready on another node before control's watch sees it takes no request. With engines of one label on several hosts, the gateway keeps each key's requests on the engine it last used while that engine admits them, running or waiting, so the key's prompt cache holds even while another engine is idle; it remembers the last engine of up to 1,024 keys. Otherwise it takes the engine with the most free slots, and among engines equally free, the one the fewest keys last used, so keys that start one at a time spread across idle engines. It takes the request's place in that engine's admission as it chooses, and when another request took the last place first, chooses again among the rest; a shuttle test runs requests racing for the last places under thousands of schedules.
 
 ### The routes (on main)
 
@@ -282,7 +298,7 @@ Once the gateway knows a request's Session, its answer carries an `L8s-Label` he
 
 ### Bounds before and after the key (on main)
 
-Each engine admits `engineParallel` running requests (4 by default) and 32 waiting, then answers 429 `engine_busy` with `Retry-After`. Before it checks a key, the gateway gives a client 10 seconds to send its headers, lets one address hold at most 64 of its 512 connections, and holds at most 128 MiB of request bodies at once. The gateway's pod is Guaranteed and has a PriorityClass. One person or host can't hold the front door or an engine's queue without bound. There's no queue by priority yet: an agent burst can fill an engine's 4 running requests while a person waits, a gap the roadmap's [queue by band](proposals/queue-by-band.md) closes.
+Each engine admits `engineParallel` running requests (4 by default) and 32 waiting; a request that finds no place, or waits 30 s for a slot, gets 429 `engine_busy` with `Retry-After`. Before it checks a key, the gateway gives a client 10 seconds to send its headers, lets one address hold at most 64 of its 512 connections, and holds at most 128 MiB of request bodies at once. The gateway's pod is Guaranteed and has a PriorityClass. One person or host can't hold the front door or an engine's queue without bound. There's no queue by priority yet: an agent burst can fill an engine's 4 running requests while a person waits, a gap the roadmap's [queue by band](proposals/queue-by-band.md) closes.
 
 There's no cap on output either: the gateway passes a request's `max_tokens` through, so one request can hold an engine's slot for minutes. Claude Code asks for up to 32,000 output tokens. On a Strix Halo's GPU, with the engine alone, Qwen3-4B decodes at 70.19 tok/s after a 2K-token prompt and 41.11 tok/s after a 16K-token prompt ([findings](findings.md#on-a-strix-halos-gpu-with-the-engine-alone-qwen3-4b-decodes-at-7019-toks-and-qwen3-30b-a3b-at-8000-toks-after-a-2k-token-prompt-after-a-16k-token-prompt-the-first-token-takes-16157-s-and-19974-s)), so 32,000 tokens take 456 s at a 2K-token context and 778 s at 16K (derived). [security.md](security.md) states the risk, and a [per-engine output cap](../ROADMAP.md#a-per-engine-output-cap-in-the-gateway) is on the roadmap.
 
@@ -380,14 +396,14 @@ Checked instead:
 
 ### Metrics and the dashboard (on main)
 
-The gateway serves Prometheus metrics in plain HTTP on a port of its own, 13310, apart from the front door, and they take no key. The chart's NetworkPolicy opens that port only to Prometheus's pods in `metrics.namespace`. They count requests by route, `/mcp` among them, the key's tags, and outcome; the prompt and completion tokens each engine's answers report; the time from a request's arrival to the first generated output of its streamed answer, for agents, whose requests offer tools, and for chat; the time to the end of each answer, by route; the requests each engine is running and holding, and how long each waited for a slot; the bytes of request bodies held against the gateway's budget; whether control is current; when the served certificate expires; and the Users and Sessions control knows. No metric's label names a person, key, Session, or request, or carries a prompt or an answer, and an end-to-end test sends a marker through every route and checks that neither the log nor the metrics hold it or any key. Lemonade's own `/metrics` needs its `api-key`, so the gateway reads it with the key it already holds and serves it at `/metrics/lemonade` on the same port, keeping only the labels that name a model or an engine's kind and adding the engine's Service: Prometheus never holds a Lemonade key.
+The gateway serves Prometheus metrics in plain HTTP on a port of its own, 13310, apart from the front door, and they take no key. The chart's NetworkPolicy opens that port only to Prometheus's pods in `metrics.namespace`. They count requests by route, `/mcp` among them, the key's tags, and outcome; the prompt and completion tokens each engine's answers report; the time from a request's arrival to the first generated output of its streamed answer, for agents, whose requests offer tools, and for chat, so a chat app that offers its tools with each request, as Open WebUI does with native function calling, counts as an agent; the time to the end of each answer, by route; the requests each engine is running and holding, and how long each waited for a slot; the bytes of request bodies held against the gateway's budget; whether control is current; when the served certificate expires; and the Users and Sessions control knows. No metric's label names a person, key, Session, or request, or carries a prompt or an answer, and an end-to-end test sends a marker through every route and checks that neither the log nor the metrics hold it or any key. Lemonade's own `/metrics` needs its `api-key`, so the gateway reads it with the key it already holds and serves it at `/metrics/lemonade` on the same port, keeping only the labels that name a model or an engine's kind and adding the engine's Service: Prometheus never holds a Lemonade key.
 
 Deleting a User revokes it, so a mistaken mass delete cuts a team off with no error anywhere. With the gateway's PodMonitor, the chart adds a PrometheusRule whose `L8sUsersDropped` fires when more than half of a namespace's Users are deleted within an hour. Its other alerts: `L8sCertificateExpiring`, once the served certificate has been within 30 days of its end for an hour, past cert-manager's renewal; `L8sControlStale`, once control has refused everything for 2 minutes; `L8sInvalidKeys`, at more than 1 request a second with an unknown key for 5 minutes, which no person reaches by hand, since the OpenAI and Anthropic SDKs don't retry a 401, and which no guess can turn into a hit, since keys are 256 random bits; and `L8sLemonadeUnreachable`, once the gateway hasn't reached an engine Service's Lemonade for 5 minutes.
 
 - **What it installs:** The [dashboards playbook](playbooks/dashboards.md) installs kube-prometheus-stack, for one Prometheus, its operator, node-exporter with its drm and hwmon collectors, which read AMD GPUs' busy time and memory and the hosts' temperatures and power, kube-state-metrics, which reads the nodes, and the pods, Jobs, Models, and ModelDeployments of Lemonnetes's namespace and its own, and the kubelets' cAdvisor, for each pod's CPU and memory, and Perses, which draws the chart's dashboard. Both come from their own charts, pinned by version and image digest. Perses, not Grafana, because its dashboard is a file the chart ships and it needs no database server.
 - **Who reaches it:** Perses runs read-only, with no accounts, and opens only through a port-forward. NetworkPolicies let only Perses reach Prometheus, only Prometheus reach node-exporter, kube-state-metrics, and the operator, and no pod reach Perses.
 - **No names of people:** kube-state-metrics reads no other namespace, since a pod's name there, such as a workspace's, can name a person, and no Users or Sessions, whose names do. cAdvisor's relabeling keeps pod names only in Lemonnetes's, the monitoring stack's, and Coder's server's namespaces; workspaces and Open WebUI keep only their pods' UIDs, sorted into a scope before Prometheus stores them.
-- **The View:** Recording rules in the monitoring stack's values sort every other pod, once for the cluster, by their component, or a sandbox by the kind of its caller, so the dashboard's View splits each host's CPU and memory between serving (Lemonade and its engines, which serve chat and agents at once), people's work, agents' work, supervised or unattended, and Lemonnetes's system, and a component no rule names counts as system.
+- **The View:** Recording rules in the monitoring stack's values sort every other pod, once for the cluster, by their component, or a sandbox by the kind of its caller, so the dashboard's View splits each host's CPU and memory between serving (Lemonade and its engines, which serve chat and agents at once), people's work, agents' work, supervised or unattended, unattributed work, which is a tool sandbox whose caller's kind is `unknown`, as every sandbox's is until agents' keys arrive, and Lemonnetes's system, and a component no rule names counts as system.
 - **Panels:** A graph shows a quantity over time, a stat how many are ready of how many, and a table only what's wrong, with one row reading None when all is well, so no panel of a healthy, idle cluster is blank. A percentile or a share of requests keeps a 24-hour line beside its 5-minute ones, rather than a zero no request measured.
 - **CI:** CI installs the stack with the playbook's commands on kind and on Windows, and requires each of the dashboard's queries to read only metrics Prometheus knows and to answer as its panel needs: data for a graph, one number for each of a stat's, and one row reading None for a table of what's wrong; no query may fail.
 
