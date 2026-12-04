@@ -22,13 +22,13 @@ Run these on the K3s server, from a clone of the repository at the release's tag
    ```yaml
    models: [Qwen3.6-35B-A3B]
    engines:
-     - {name: qwen-1, model: Qwen3.6-35B-A3B, tags: [], ctxSize: 32768, host: host-2}
-     - {name: qwen-2, model: Qwen3.6-35B-A3B, tags: [], ctxSize: 32768, host: host-3}
-   engineParallel: 1
+     - {name: qwen-1, model: Qwen3.6-35B-A3B, tags: [], ctxSize: 65536, host: host-2}
+     - {name: qwen-2, model: Qwen3.6-35B-A3B, tags: [], ctxSize: 65536, host: host-3}
+   engineParallel: 2
    ```
 
-   The gateway keeps each conversation on an engine while it has room. Each engine has one slot of 32,768 tokens, which Claude Code needs, as [Run the demo](agents-with-coder.md#run-the-demo) says. `./l8s status` shows each host's Lemonade and engine ready once the model is on both. Then set who issues keys, as `l8s install` would: `export L8S_AS=$USER L8S_AS_GROUPS=l8s:operators`.
-2. Put the same `models`, `engines`, and `engineParallel` in [demo.yaml](../../deploy/coder/demo.yaml), since the demo's script replaces the release's engines with its own. Then run the script with the first engine's host. It installs Coder, makes ana its first user, gives ana a Lemonnetes User and a key, and creates ana's workspace, `demo`, with each answer capped at 4,096 tokens, the template's `max_output_tokens`, and Claude Code's context, `context_tokens`, at the engine's `ctxSize`:
+   The gateway keeps each conversation on an engine while it has room. Each engine has two slots of 65,536 tokens, since one Claude Code session already sends side requests beside its own, as [Run the demo](agents-with-coder.md#run-the-demo) says; Claude Code passed 15 of 15 tasks at these settings, for about 2 GB more GTT than one slot of 32,768 ([findings](../findings.md#through-the-gateway-on-a-strix-halos-gpu-with-claude-codes-answers-capped-qwen36-35b-a3b-passed-15-of-15-tasks-at-each-of-four-settings-and-never-compacted-in-60-runs)). `./l8s status` shows each host's Lemonade and engine ready once the model is on both. Then set who issues keys, as `l8s install` would: `export L8S_AS=$USER L8S_AS_GROUPS=l8s:operators`.
+2. Put the same `models`, `engines`, and `engineParallel` in [demo.yaml](../../deploy/coder/demo.yaml), since the demo's script replaces the release's engines with its own. Then run the script with the first engine's host. It installs Coder, makes ana its first user, gives ana a Lemonnetes User and a key, and creates ana's workspace, `demo`, with each answer capped at 8,192 tokens, an eighth of the engine's `ctxSize`, as the template's `max_output_tokens`, and Claude Code's context, `context_tokens`, at the engine's `ctxSize`:
 
    ```bash
    deploy/coder/demo.sh --distribution k3s --release lemonade --host host-2
@@ -117,8 +117,8 @@ Follow [On the CPU](#on-the-cpu) in Rancher Desktop, as the README's [Try it](..
 ## The demo's settings
 
 - **Model:** Qwen3.6-35B-A3B, unsloth's UD-Q4_K_XL GGUF with its F16 `mmproj` file, pinned by the chart's [catalog](../../deploy/chart/lemonnetes/catalog.yaml).
-- **Engines:** `qwen-1` and `qwen-2`, one on each of two hosts, for keys with no tags, each with a `ctxSize` of 32,768 and `engineParallel` 1, as step 1 sets them.
-- **Claude Code:** the release the workspace's [Dockerfile](../../deploy/coder/claude-code/Dockerfile) pins, with answers capped at 4,096 tokens (`max_output_tokens`) and its context (`context_tokens`) at the engine's `ctxSize`.
+- **Engines:** `qwen-1` and `qwen-2`, one on each of two hosts, for keys with no tags, each with a `ctxSize` of 65,536 and `engineParallel` 2, as step 1 sets them.
+- **Claude Code:** the release the workspace's [Dockerfile](../../deploy/coder/claude-code/Dockerfile) pins, with answers capped at 8,192 tokens (`max_output_tokens`) and its context (`context_tokens`) at the engine's `ctxSize`, settings that passed 15 of 15 tasks ([findings](../findings.md#through-the-gateway-on-a-strix-halos-gpu-with-claude-codes-answers-capped-qwen36-35b-a3b-passed-15-of-15-tasks-at-each-of-four-settings-and-never-compacted-in-60-runs)).
 - **Docs fetcher:** `kubernetes.io`, `helm.sh`, and `docs.github.com`.
 
 ## Troubleshooting

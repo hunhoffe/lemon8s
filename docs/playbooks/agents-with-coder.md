@@ -43,7 +43,7 @@ The script keeps its files, the CLIs and Coder's password included, in `.demo`, 
 
 Then sign in to Coder at the address the script prints, as `ana@example.com`, with the password in `.demo/coder-password`, and open Claude Code in `demo`. Each run starts a background port-forward, which lasts until the host restarts or you end it, and adds its process ID to `.demo/port-forward.pid`. From another computer, forward the port over SSH, as [Run it without the gateway](lemonade-on-kubernetes.md#run-it-without-the-gateway) does. To serve Coder to a team, give it its own HTTPS address, as Coder's [Kubernetes guide](https://coder.com/docs/install/kubernetes) shows.
 
-Qwen3-0.6B is too small for real work. On a GPU, use Qwen3.6-35B-A3B, the demo's GPU model ([why](../design.md#claude-codes-settings)). Install Lemonnetes on the GPU as the README does, put these entries in place of `demo.yaml`'s `models` and `engines`, and run the script again with `--release lemonade`, which downloads the model's 23.3 GB within its 30-minute timeout:
+Qwen3-0.6B is too small for real work. On a GPU, use Qwen3.6-35B-A3B, the demo's GPU model ([why](../design.md#claude-codes-settings)). Install Lemonnetes on the GPU as the README does, put these entries in place of `demo.yaml`'s `models`, `engines`, and `engineParallel`, and run the script again with `--release lemonade`, which downloads the model's 23.3 GB within its 30-minute timeout:
 
 ```yaml
 models: [Qwen3.6-35B-A3B]
@@ -51,12 +51,13 @@ engines:
   - name: agents
     model: Qwen3.6-35B-A3B
     tags: []
-    ctxSize: 32768
+    ctxSize: 65536
+engineParallel: 2
 ```
 
-- **Slots:** `demo.yaml` keeps `engineParallel: 1`, one conversation at a time. The gateway holds other requests, and refuses one that waits 30 seconds with 429 `engine_busy`. For several people, raise it; each slot takes another `ctxSize` of KV cache in the GPU's memory.
+- **Slots:** one interactive Claude Code session needs two, since its side requests, such as titles and checks, share the engine with its turns; at `engineParallel: 2` and a `ctxSize` of 65,536, Claude Code passed 15 of 15 tasks, never compacting, for about 2 GB more GTT than one slot of 32,768 ([findings](../findings.md#through-the-gateway-on-a-strix-halos-gpu-with-claude-codes-answers-capped-qwen36-35b-a3b-passed-15-of-15-tasks-at-each-of-four-settings-and-never-compacted-in-60-runs)). The gateway holds requests beyond the slots, and refuses one that waits 30 seconds with 429 `engine_busy`. Each slot takes another `ctxSize` of KV cache in the GPU's memory. `demo.yaml`'s small CPU model keeps one slot of 32,768, within a CPU runner's memory.
 - **Another model:** take its pins as [Declare models](models.md#declare-models) says. Claude Code's first request holds about 9,500 tokens of its own instructions and tools, so give the engine a `ctxSize` of 32,768 or more.
-- **The answer cap:** Claude Code keeps room for its answer inside its context, so the template caps each answer at 4,096 tokens, its `max_output_tokens`; without the cap, Claude Code compacts until it stops with "Autocompact is thrashing" ([why](../design.md#claude-codes-settings)).
+- **The answer cap:** Claude Code keeps room for its answer inside its context, so the demo caps each answer at an eighth of the engine's `ctxSize`, 8,192 tokens at 65,536, the template's `max_output_tokens`; without the cap, Claude Code compacts until it stops with "Autocompact is thrashing" ([why](../design.md#claude-codes-settings)).
 - **The prompt cache:** a turn reuses the engine's cache while the conversation holds a slot ([findings](../findings.md#coder-hosted-claude-code-in-a-restricted-container-with-no-lemonnetes-code-and-the-shared-prompt-cache-cut-a-repeated-calls-first-token-from-10150-s-to-0041-s)). With more people taking turns than slots, a turn processes its whole conversation again. People with the same tags share the cache, with what that lets them infer ([security.md](../security.md#threats)).
 
 ## Give a person an agent

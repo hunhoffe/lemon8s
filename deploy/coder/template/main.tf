@@ -29,8 +29,8 @@ variable "context_tokens" {
 
 variable "max_output_tokens" {
   type        = number
-  description = "The most tokens Claude Code asks for in one answer, which it keeps room for inside context_tokens."
-  default     = 4096
+  description = "The most tokens Claude Code asks for in one answer, which it keeps room for inside context_tokens: an eighth of it."
+  default     = 8192
 }
 
 variable "gateway" {

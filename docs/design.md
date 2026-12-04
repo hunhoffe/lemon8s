@@ -278,12 +278,12 @@ The template sets:
 - `ANTHROPIC_BASE_URL` to the gateway, and `ANTHROPIC_AUTH_TOKEN` to the person's key, sent as `Authorization: Bearer`;
 - `L8S_KEY` to the same key, for Claude Code's `/mcp` headers, where it leaves `ANTHROPIC_AUTH_TOKEN` empty;
 - `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`, and `CLAUDE_CODE_SUBAGENT_MODEL` to the label's one model, so background calls need no second engine;
-- `CLAUDE_CODE_MAX_CONTEXT_TOKENS` to the engine's context for one request, since Claude Code assumes 1,000,000 for a model it doesn't know, and `CLAUDE_CODE_MAX_OUTPUT_TOKENS` to 4,096, the answer room it reserves inside that context;
+- `CLAUDE_CODE_MAX_CONTEXT_TOKENS` to the engine's context for one request, since Claude Code assumes 1,000,000 for a model it doesn't know, and `CLAUDE_CODE_MAX_OUTPUT_TOKENS` to an eighth of it, 8,192 at the demo's 65,536, the answer room it reserves inside that context;
 - `CLAUDE_CODE_ATTRIBUTION_HEADER=0`, without which the prompt changes every call and the cache misses;
 - `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` and `DISABLE_AUTOUPDATER=1`;
 - `NODE_EXTRA_CA_CERTS` to the gateway's CA.
 
-Without the output cap, at the demo's 32,768 tokens, Claude Code compacted in all 15 task runs on a Strix Halo's GPU; with it, Qwen3.6-35B-A3B passed 15 of 15 and never compacted ([findings](findings.md#through-the-gateway-on-a-strix-halos-gpu-with-claude-codes-answers-capped-qwen36-35b-a3b-passed-15-of-15-tasks-at-each-of-four-settings-and-never-compacted-in-60-runs)). gpt-oss-120b also passed 15 of 15 but left 3,076 MiB of GTT free, so Qwen3.6-35B-A3B is the demo's GPU model, with Qwen3-Coder-30B-A3B, at 14, as the fallback ([findings](findings.md#on-a-strix-halos-gpu-qwen36-35b-a3b-and-gpt-oss-120b-each-passed-15-of-15-claude-code-tasks-and-recalled-a-planted-code-after-compaction)).
+Without the output cap, at 32,768 tokens, Claude Code compacted in all 15 task runs on a Strix Halo's GPU; with it, Qwen3.6-35B-A3B passed 15 of 15 and never compacted, at that context and at the demo's two slots of 65,536, which one interactive session needs for its side requests ([findings](findings.md#through-the-gateway-on-a-strix-halos-gpu-with-claude-codes-answers-capped-qwen36-35b-a3b-passed-15-of-15-tasks-at-each-of-four-settings-and-never-compacted-in-60-runs)). gpt-oss-120b also passed 15 of 15 but left 3,076 MiB of GTT free, so Qwen3.6-35B-A3B is the demo's GPU model, with Qwen3-Coder-30B-A3B, at 14, as the fallback ([findings](findings.md#on-a-strix-halos-gpu-qwen36-35b-a3b-and-gpt-oss-120b-each-passed-15-of-15-claude-code-tasks-and-recalled-a-planted-code-after-compaction)).
 
 ## Resources
 
