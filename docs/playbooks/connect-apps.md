@@ -13,7 +13,7 @@ Every app needs four things, which the steps of the playbook's [Give each person
 
 Open WebUI's server sends one key to the gateway for all of its users, so everyone who signs in to it acts as that key's person, at its tags. A key per person would need Open WebUI's direct connections, from each person's browser, and those need CORS, which the gateway doesn't serve yet ([More routes](../../ROADMAP.md#more-routes)). Until then, install one Open WebUI for each person, or for people who may share a key, each in a namespace of its own.
 
-Run these from the repository's root, where the README's steps leave `l8s`, with `kubectl` and Helm:
+Run these with `kubectl` and Helm from a clone of the repository at the release's tag, as the agents playbook's [Run the demo](agents-with-coder.md#run-the-demo) makes, for Open WebUI's values, with the `l8s` CLI from the README's step 1 moved into it:
 
 1. Make a namespace for ana's Open WebUI, with the gateway's certificate and a key that goes straight into a Secret. `l8s env` saves the certificate and sets `L8S_CA` to its path:
 
