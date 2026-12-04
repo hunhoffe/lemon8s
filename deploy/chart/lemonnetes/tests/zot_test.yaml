@@ -41,6 +41,15 @@ tests:
           path: spec.template.spec.nodeSelector
           value: {kubernetes.io/hostname: server-a}
 
+  - it: requests CPU and memory for zot, and bounds its memory
+    template: charts/zot/templates/statefulset.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {memory: 512Mi}
+
   - it: renders none of zot's helm test pods, which run alpine by tag
     asserts:
       - hasDocuments:

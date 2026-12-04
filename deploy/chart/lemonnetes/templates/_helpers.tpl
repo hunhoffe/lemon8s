@@ -979,6 +979,12 @@ done < /etc/lemonade/{{ $list }}
   env:
     - name: HOME
       value: /tmp
+  resources:
+    requests:
+      cpu: 50m
+      memory: 32Mi
+    limits:
+      memory: 128Mi
   securityContext:
     {{- include "l8s.containerSecurityContext" . | nindent 12 }}
   volumeMounts:

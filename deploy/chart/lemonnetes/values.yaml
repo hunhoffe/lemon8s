@@ -105,6 +105,13 @@ zot:
   # With hosts, the node that runs the registry, which registry.address names, such as
   # kubernetes.io/hostname: <node>; or affinity in its place.
   nodeSelector: {}
+  # zot streams each layer to disk: through a 2 GiB push and its pulls, it held 34 MB besides the page cache.
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
   # Off: helm test's pods would run alpine by tag, not by digest.
   test:
     enabled: false

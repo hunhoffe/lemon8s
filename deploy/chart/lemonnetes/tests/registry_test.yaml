@@ -176,6 +176,11 @@ tests:
       - matchRegex:
           path: spec.template.spec.containers[0].image
           pattern: '^ghcr.io/oras-project/oras:v1.4.0@sha256:'
+      - equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests: {cpu: 50m, memory: 32Mi}
+            limits: {memory: 128Mi}
       - matchRegex:
           path: spec.template.spec.containers[0].command[2]
           pattern: 'oras push --ca-file /etc/l8s-registry/ca.crt --username l8s-push --password-stdin'
@@ -287,6 +292,18 @@ tests:
               resources: [models/status]
               resourceNames: [lemonade-gemma-3-4b-eebda62e, lemonade-qwen3-0.6b-884e502f]
               verbs: [get, patch]
+
+  - it: gives the status Job small, fixed resources
+    template: status.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 128Mi}
 
   - it: lets the status Job reach only DNS, zot, and the API server
     template: status.yaml
