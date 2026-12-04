@@ -182,7 +182,7 @@ where
 }
 
 /// Control over caches filled by kube's own reflector writers, as its watches fill them, each
-/// listed: alice (finance, legal) and bob (finance), each with a finance session under key
+/// listed: ana (finance, legal) and lee (finance), each with a finance session under key
 /// `key-a` and `key-b`; model qwen3 (served as `MODEL`, approved for finance and legal);
 /// engine-test (finance) on node-a and engine-other (finance) on node-b, both Ready with ready
 /// endpoints.
@@ -240,12 +240,12 @@ impl World {
             endpoint_slices: endpoint_slices_writer,
             tools: tools_writer,
         };
-        let alice = user("alice", &["finance", "legal"]);
-        let bob = user("bob", &["finance"]);
-        put(&mut world.sessions, session("key-a", &alice, &["finance"]));
-        put(&mut world.sessions, session("key-b", &bob, &["finance"]));
-        put(&mut world.users, alice);
-        put(&mut world.users, bob);
+        let ana = user("ana", &["finance", "legal"]);
+        let lee = user("lee", &["finance"]);
+        put(&mut world.sessions, session("key-a", &ana, &["finance"]));
+        put(&mut world.sessions, session("key-b", &lee, &["finance"]));
+        put(&mut world.users, ana);
+        put(&mut world.users, lee);
         put(
             &mut world.models,
             model("qwen3", MODEL, &["finance", "legal"]),

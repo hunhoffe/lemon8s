@@ -285,8 +285,8 @@ impl Cluster {
     }
 
     /// The system: model qwen3 (finance, legal), deployment engine-test (finance) on the Ready
-    /// node behind engine `engine-test`, ready or not as `engine_ready`; users alice (finance,
-    /// legal) and bob (finance), returned as created.
+    /// node behind engine `engine-test`, ready or not as `engine_ready`; users ana (finance,
+    /// legal) and lee (finance), returned as created.
     async fn configure(&self, engine_ready: bool) -> [User; 2] {
         self.create(&model("qwen3", MODEL, &["finance", "legal"]))
             .await;
@@ -294,8 +294,8 @@ impl Cluster {
             .await;
         self.engine(DEPLOYMENT, engine_ready).await;
         [
-            self.create(&user("alice", &["finance", "legal"])).await,
-            self.create(&user("bob", &["finance"])).await,
+            self.create(&user("ana", &["finance", "legal"])).await,
+            self.create(&user("lee", &["finance"])).await,
         ]
     }
 
@@ -579,9 +579,9 @@ async fn the_api_server_enforces_the_crd_rules() {
     assert_eq!(code, 422);
     assert!(message.contains("spec.clearance[0]"), "{message}");
 
-    let bob = cluster.create(&user("bob", &["finance"])).await;
+    let lee = cluster.create(&user("lee", &["finance"])).await;
     let session = cluster
-        .create(&common::session("key-b", &bob, &["finance"]))
+        .create(&common::session("key-b", &lee, &["finance"]))
         .await;
     for change in [
         json!({"spec": {"label": ["finance", "legal"]}}),
@@ -800,13 +800,11 @@ async fn tags_are_a_set_so_their_order_is_no_change_and_none_repeats() {
 async fn sessions_live_in_kubernetes_and_go_with_their_user() {
     let cluster = Cluster::connect().await;
     cluster.until_collector_tracks_sessions().await;
-    let [alice, bob] = cluster.configure(true).await;
+    let [ana, lee] = cluster.configure(true).await;
     let (control, _running) = cluster.control(cluster.config.clone()).await;
 
-    let finance = cluster
-        .session(&control, "key-a", &alice, &["finance"])
-        .await;
-    cluster.session(&control, "key-b", &bob, &["legal"]).await;
+    let finance = cluster.session(&control, "key-a", &ana, &["finance"]).await;
+    cluster.session(&control, "key-b", &lee, &["legal"]).await;
     assert!(
         matches!(
             denial(control.open_request(&key_hash("key-b"), None)),
@@ -817,7 +815,7 @@ async fn sessions_live_in_kubernetes_and_go_with_their_user() {
 
     cluster
         .api::<User>()
-        .delete("alice", &DeleteParams::default())
+        .delete("ana", &DeleteParams::default())
         .await
         .unwrap();
     let key = String::from(key_hash("key-a"));
@@ -825,7 +823,7 @@ async fn sessions_live_in_kubernetes_and_go_with_their_user() {
     let collected = await_condition(cluster.api::<Session>(), &key, conditions::is_deleted(&uid));
     tokio::time::timeout(SYNC_TIMEOUT, collected)
         .await
-        .expect("the garbage collector kept alice's session")
+        .expect("the garbage collector kept ana's session")
         .unwrap();
     let refused = until_decided(|| control.check_key(&key_hash("key-a")), Result::is_err).await;
     assert_eq!(refused.unwrap_err().code, ErrorCode::InvalidApiKey);
@@ -842,9 +840,9 @@ async fn a_watch_cut_off_lists_everything_again_once_it_reconnects() {
 
     relay.set(Relay::CUT);
     // Made while every watch is cut off, so only one that reconnects sees them.
-    let bob = cluster.create(&user("bob", &["finance"])).await;
+    let lee = cluster.create(&user("lee", &["finance"])).await;
     cluster
-        .create(&common::session("key-b", &bob, &["finance"]))
+        .create(&common::session("key-b", &lee, &["finance"]))
         .await;
     tokio::time::sleep(Duration::from_secs(2)).await;
     relay.set(Relay::FORWARDING);
@@ -898,10 +896,10 @@ async fn a_stalled_api_server_fails_control_closed_in_time_and_a_quiet_one_never
 #[ignore = "needs a Kubernetes API server (L8S_KUBECONFIG)"]
 async fn a_deleted_model_deployment_refuses_its_started_request() {
     let cluster = Cluster::connect().await;
-    let [_, bob] = cluster.configure(true).await;
+    let [_, lee] = cluster.configure(true).await;
     let (control, _running) = cluster.control(cluster.config.clone()).await;
     cluster.until_conditions(DEPLOYMENT, READY).await;
-    cluster.session(&control, "key-b", &bob, &["finance"]).await;
+    cluster.session(&control, "key-b", &lee, &["finance"]).await;
     let request = started(&control, "key-b");
 
     cluster
@@ -927,10 +925,10 @@ async fn a_deleted_model_deployment_refuses_its_started_request() {
 #[ignore = "needs a Kubernetes API server (L8S_KUBECONFIG)"]
 async fn an_expired_session_is_refused_and_swept() {
     let cluster = Cluster::connect().await;
-    let [_, bob] = cluster.configure(true).await;
+    let [_, lee] = cluster.configure(true).await;
     let (control, _running) = cluster.control(cluster.config.clone()).await;
     cluster.until_conditions(DEPLOYMENT, READY).await;
-    let mut soon = common::session("key-b", &bob, &["finance"]);
+    let mut soon = common::session("key-b", &lee, &["finance"]);
     soon.spec.expires_at = Time(Timestamp::now() + SignedDuration::from_secs(3));
     let created = cluster.create(&soon).await;
     until_decided(|| control.check_key(&key_hash("key-b")), Result::is_ok)
@@ -955,49 +953,47 @@ async fn an_expired_session_is_refused_and_swept() {
 #[ignore = "needs a Kubernetes API server (L8S_KUBECONFIG)"]
 async fn a_user_or_session_being_deleted_is_refused_at_once() {
     let cluster = Cluster::connect().await;
-    let [alice, bob] = cluster.configure(true).await;
-    cluster.hold::<User>("alice", true).await;
+    let [ana, lee] = cluster.configure(true).await;
+    cluster.hold::<User>("ana", true).await;
     let (control, _running) = cluster.control(cluster.config.clone()).await;
     cluster.until_conditions(DEPLOYMENT, READY).await;
-    cluster
-        .session(&control, "key-a", &alice, &["finance"])
-        .await;
-    cluster.session(&control, "key-b", &bob, &["finance"]).await;
-    let alices = started(&control, "key-a");
-    let bobs = started(&control, "key-b");
+    cluster.session(&control, "key-a", &ana, &["finance"]).await;
+    cluster.session(&control, "key-b", &lee, &["finance"]).await;
+    let anas = started(&control, "key-a");
+    let lees = started(&control, "key-b");
     let sessions = cluster.api::<Session>();
 
-    // Held by a finalizer, alice stays, and the garbage collector leaves her session alone.
+    // Held by a finalizer, ana stays, and the garbage collector leaves her session alone.
     cluster
         .api::<User>()
-        .delete("alice", &DeleteParams::background())
+        .delete("ana", &DeleteParams::background())
         .await
         .unwrap();
     let refused = until_decided(|| control.check_key(&key_hash("key-a")), Result::is_err).await;
     assert_eq!(refused.unwrap_err().code, ErrorCode::InvalidApiKey);
     assert_eq!(
-        denial(control.complete_request(&key_hash("key-a"), alices)),
+        denial(control.complete_request(&key_hash("key-a"), anas)),
         Denial::UserRevoked
     );
-    let alices_key = String::from(key_hash("key-a"));
-    assert!(sessions.get_opt(&alices_key).await.unwrap().is_some());
+    let anas_key = String::from(key_hash("key-a"));
+    assert!(sessions.get_opt(&anas_key).await.unwrap().is_some());
 
-    let bobs_key = String::from(key_hash("key-b"));
-    cluster.hold::<Session>(&bobs_key, true).await;
+    let lees_key = String::from(key_hash("key-b"));
+    cluster.hold::<Session>(&lees_key, true).await;
     sessions
-        .delete(&bobs_key, &DeleteParams::foreground())
+        .delete(&lees_key, &DeleteParams::foreground())
         .await
         .unwrap();
     let refused = until_decided(|| control.check_key(&key_hash("key-b")), Result::is_err).await;
     assert_eq!(refused.unwrap_err().code, ErrorCode::InvalidApiKey);
     assert_eq!(
-        denial(control.complete_request(&key_hash("key-b"), bobs)),
+        denial(control.complete_request(&key_hash("key-b"), lees)),
         Denial::SessionClosed
     );
-    assert!(sessions.get_opt(&bobs_key).await.unwrap().is_some());
+    assert!(sessions.get_opt(&lees_key).await.unwrap().is_some());
 
-    cluster.hold::<User>("alice", false).await;
-    cluster.hold::<Session>(&bobs_key, false).await;
+    cluster.hold::<User>("ana", false).await;
+    cluster.hold::<Session>(&lees_key, false).await;
     cluster.delete_namespace().await;
 }
 
@@ -1114,8 +1110,8 @@ async fn control_sweeps_ended_sessions_on_its_rbac() {
         "system:serviceaccount:{}:{CONTROL_ACCOUNT}",
         cluster.namespace
     );
-    let bob = cluster.create(&user("bob", &["finance"])).await;
-    let mut expired = common::session("key-b", &bob, &["finance"]);
+    let lee = cluster.create(&user("lee", &["finance"])).await;
+    let mut expired = common::session("key-b", &lee, &["finance"]);
     expired.spec.expires_at = Time(Timestamp::now() - SignedDuration::from_mins(1));
     let expired = cluster.create(&expired).await;
     let as_control = impersonating(cluster.config.clone(), &account, &[]);
@@ -1127,7 +1123,7 @@ async fn control_sweeps_ended_sessions_on_its_rbac() {
             "control never deleted a session expired at its start",
         )
         .await;
-    let mut late = common::session("key-late", &bob, &["finance"]);
+    let mut late = common::session("key-late", &lee, &["finance"]);
     late.spec.expires_at = Time(Timestamp::now() - SignedDuration::from_mins(1));
     let late = cluster.create(&late).await;
     cluster
@@ -1153,7 +1149,7 @@ async fn control_runs_on_its_rbac_alone() {
         cluster.namespace
     );
     let as_control = impersonating(cluster.config.clone(), &account, &[]);
-    let [_, bob] = cluster.configure(true).await;
+    let [_, lee] = cluster.configure(true).await;
     let (_control, _running) = cluster.control(as_control.clone()).await;
     let as_control = Client::try_from(as_control).unwrap();
 
@@ -1191,7 +1187,7 @@ async fn control_runs_on_its_rbac_alone() {
             Api::<Session>::namespaced(as_control.clone(), &cluster.namespace)
                 .create(
                     &PostParams::default(),
-                    &cluster.here(&common::session("key-c", &bob, &["finance"])),
+                    &cluster.here(&common::session("key-c", &lee, &["finance"])),
                 )
                 .await,
         ),
@@ -1213,7 +1209,7 @@ async fn control_runs_on_its_rbac_alone() {
         refusal(
             Api::<User>::namespaced(as_control.clone(), &cluster.namespace)
                 .patch(
-                    "bob",
+                    "lee",
                     &PatchParams::default(),
                     &Patch::Merge(json!({"spec": {"clearance": ["finance", "legal"]}})),
                 )
@@ -1430,12 +1426,12 @@ async fn only_operators_create_sessions_each_with_one_user_owner() {
             .unwrap(),
         )
         .await;
-    let alice = cluster.create(&user("alice", &["finance", "legal"])).await;
-    let bob = cluster.create(&user("bob", &["finance"])).await;
+    let ana = cluster.create(&user("ana", &["finance", "legal"])).await;
+    let lee = cluster.create(&user("lee", &["finance"])).await;
     let (control, _running) = cluster.control(as_control.clone()).await;
 
     for (who, refused) in [("oscar", outsider), ("control", as_control)] {
-        let (code, message) = cluster.until_admission_refuses(refused, &bob).await;
+        let (code, message) = cluster.until_admission_refuses(refused, &lee).await;
         assert_eq!(code, 403, "{who}");
         assert!(
             message.contains("only l8s:operators create sessions"),
@@ -1447,7 +1443,7 @@ async fn only_operators_create_sessions_each_with_one_user_owner() {
     as_operator
         .create(
             &PostParams::default(),
-            &cluster.here(&common::session("key-o", &bob, &["finance"])),
+            &cluster.here(&common::session("key-o", &lee, &["finance"])),
         )
         .await
         .unwrap();
@@ -1455,7 +1451,7 @@ async fn only_operators_create_sessions_each_with_one_user_owner() {
         .await
         .unwrap();
     let maximum = SignedDuration::try_from(DEFAULT_MAX_SESSION_LIFETIME).unwrap();
-    let mut over = cluster.here(&common::session("key-over", &bob, &["finance"]));
+    let mut over = cluster.here(&common::session("key-over", &lee, &["finance"]));
     over.spec.expires_at = Time(Timestamp::now() + maximum + SignedDuration::from_hours(24));
     as_operator
         .create(&PostParams::default(), &over)
@@ -1471,14 +1467,14 @@ async fn only_operators_create_sessions_each_with_one_user_owner() {
         Denial::ExpiryBeyondMaximum { .. }
     ));
 
-    let mut two_owners = cluster.here(&common::session("key-two", &bob, &["finance"]));
+    let mut two_owners = cluster.here(&common::session("key-two", &lee, &["finance"]));
     two_owners
         .metadata
         .owner_references
         .as_mut()
         .unwrap()
-        .extend(alice.owner_ref(&()));
-    let mut not_a_user = cluster.here(&common::session("key-model", &bob, &["finance"]));
+        .extend(ana.owner_ref(&()));
+    let mut not_a_user = cluster.here(&common::session("key-model", &lee, &["finance"]));
     not_a_user.metadata.owner_references.as_mut().unwrap()[0].kind = "Model".to_owned();
     for wrong_owners in [two_owners, not_a_user] {
         let (code, message) = refusal(
@@ -1514,31 +1510,31 @@ async fn a_sessions_owner_never_changes_though_it_can_be_removed() {
         &[OPERATORS],
     ))
     .unwrap();
-    let alice = cluster.create(&user("alice", &["finance", "legal"])).await;
-    let bob = cluster.create(&user("bob", &["finance"])).await;
+    let ana = cluster.create(&user("ana", &["finance", "legal"])).await;
+    let lee = cluster.create(&user("lee", &["finance"])).await;
     let (control, _running) = cluster.control(as_control).await;
     cluster
-        .until_admission_refuses(cluster.config.clone(), &bob)
+        .until_admission_refuses(cluster.config.clone(), &lee)
         .await;
     Api::<Session>::namespaced(operator, &cluster.namespace)
         .create(
             &PostParams::default(),
-            &cluster.here(&common::session("key-b", &bob, &["finance"])),
+            &cluster.here(&common::session("key-b", &lee, &["finance"])),
         )
         .await
         .unwrap();
     until_decided(|| control.check_key(&key_hash("key-b")), Result::is_ok)
         .await
         .unwrap();
-    let bobs_key = String::from(key_hash("key-b"));
+    let lees_key = String::from(key_hash("key-b"));
     let (code, message) = refusal(
         cluster
             .api::<Session>()
             .patch(
-                &bobs_key,
+                &lees_key,
                 &PatchParams::default(),
                 &Patch::Merge(json!({"metadata": {"ownerReferences": [
-                    bob.owner_ref(&()), alice.owner_ref(&()),
+                    lee.owner_ref(&()), ana.owner_ref(&()),
                 ]}})),
             )
             .await,
@@ -1547,17 +1543,17 @@ async fn a_sessions_owner_never_changes_though_it_can_be_removed() {
     assert!(message.contains("owner never changes"), "{message}");
     cluster
         .api::<User>()
-        .delete("bob", &DeleteParams::orphan())
+        .delete("lee", &DeleteParams::orphan())
         .await
         .unwrap();
     let orphaned = await_condition(
         cluster.api::<Session>(),
-        &bobs_key,
+        &lees_key,
         |s: Option<&Session>| s.is_some_and(|s| s.owner_references().is_empty()),
     );
     tokio::time::timeout(SYNC_TIMEOUT, orphaned)
         .await
-        .expect("the garbage collector never orphaned bob's session")
+        .expect("the garbage collector never orphaned lee's session")
         .unwrap();
     let orphaned = until_decided(|| control.check_key(&key_hash("key-b")), Result::is_err).await;
     assert_eq!(orphaned.unwrap_err().code, ErrorCode::InvalidApiKey);

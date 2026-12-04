@@ -247,7 +247,7 @@ mod tests {
         }
     }
 
-    /// Needs a Tokio runtime, for the client control is built with. Control with every cache listed, and alice, cleared for finance and legal, holding a key
+    /// Needs a Tokio runtime, for the client control is built with. Control with every cache listed, and ana, cleared for finance and legal, holding a key
     /// at each of `labels`: key `i` is `KeyHash([i; 32])`.
     fn world(labels: &[&[&str]]) -> World {
         let (users, mut users_writer) = reflector::store();
@@ -269,8 +269,8 @@ mod tests {
             "lemonade",
             Duration::from_secs(3600),
         );
-        let alice = User {
-            metadata: meta("alice"),
+        let ana = User {
+            metadata: meta("ana"),
             spec: UserSpec {
                 clearance: vec!["finance".to_owned(), "legal".to_owned()],
             },
@@ -279,7 +279,7 @@ mod tests {
             let session: Session = Session {
                 metadata: ObjectMeta {
                     creation_timestamp: Some(Time(Timestamp::now())),
-                    owner_references: alice.owner_ref(&()).map(|owner| vec![owner]),
+                    owner_references: ana.owner_ref(&()).map(|owner| vec![owner]),
                     ..meta(&String::from(KeyHash([i; 32])))
                 },
                 spec: SessionSpec {
@@ -289,7 +289,7 @@ mod tests {
             };
             sessions_writer.apply_watcher_event(&watcher::Event::Apply(session));
         }
-        users_writer.apply_watcher_event(&watcher::Event::Apply(alice));
+        users_writer.apply_watcher_event(&watcher::Event::Apply(ana));
         control.observe::<User>(&Ok(watcher::Event::InitDone));
         control.observe::<Session>(&Ok(watcher::Event::InitDone));
         control.observe::<Model>(&Ok(watcher::Event::InitDone));

@@ -121,7 +121,7 @@ The cost is a risk within a label: anyone with a key at the label, or an agent r
 Checked instead:
 
 - **The cache off everywhere,** at the cost above.
-- **A label per person** for need-to-know work, such as `{legal, alice}`. Each person gets an engine of their own, at a weight copy each, with no code; it suits a few people on small models.
+- **A label per person** for need-to-know work, such as `{legal, ana}`. Each person gets an engine of their own, at a weight copy each, with no code; it suits a few people on small models.
 - **A cache per Session.** It keeps a conversation's reuse of its own history without sharing between people, and waits on a per-request key in llama.cpp (roadmap).
 - **A slot per Session,** picked by the gateway through `id_slot`. It would put llama.cpp's slot logic in the gateway, and its gain shrinks as Sessions outnumber slots.
 

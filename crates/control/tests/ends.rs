@@ -63,25 +63,25 @@ async fn a_request_ends_once_and_only_its_end_is_audited() {
     );
 
     // Its session gone, a request still ends, audited by the UIDs it was opened under.
-    let bob = user("bob", &["finance"]);
-    let bobs = world
+    let lee = user("lee", &["finance"]);
+    let lees = world
         .control
         .open_request(&key_hash("key-b"), None)
         .unwrap()
         .request;
-    remove(&mut world.sessions, session("key-b", &bob, &["finance"]));
+    remove(&mut world.sessions, session("key-b", &lee, &["finance"]));
     world
         .control
-        .fail_request(&key_hash("key-b"), bobs)
+        .fail_request(&key_hash("key-b"), lees)
         .unwrap();
     let audit = captured.audit();
     let failed = audit.last().unwrap();
     for (field, value) in [
         ("l8s.action", "request_failed"),
-        ("user.id", bob.uid().unwrap().as_str()),
+        ("user.id", lee.uid().unwrap().as_str()),
         ("gen_ai.conversation.id", "session-key-b"),
     ] {
         assert_eq!(failed[field], value, "{field} in {failed}");
     }
-    assert_eq!(failed["l8s.request"], bobs);
+    assert_eq!(failed["l8s.request"], lees);
 }

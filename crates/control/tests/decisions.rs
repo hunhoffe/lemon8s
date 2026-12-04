@@ -37,7 +37,7 @@ fn started(world: &World, key: &str, deployment: &str) -> u64 {
 #[tokio::test]
 async fn a_key_acts_only_on_its_own_sessions_requests() {
     let world = World::new();
-    let alices = world
+    let anas = world
         .control
         .open_request(&key_hash("key-a"), None)
         .unwrap()
@@ -46,10 +46,10 @@ async fn a_key_acts_only_on_its_own_sessions_requests() {
     for refused in [
         world
             .control
-            .dispatch(&key_hash("key-b"), alices, &name(DEPLOYMENT))
+            .dispatch(&key_hash("key-b"), anas, &name(DEPLOYMENT))
             .map(drop),
-        world.control.complete_request(&key_hash("key-b"), alices),
-        world.control.fail_request(&key_hash("key-b"), alices),
+        world.control.complete_request(&key_hash("key-b"), anas),
+        world.control.fail_request(&key_hash("key-b"), anas),
     ] {
         assert_eq!(refused.clone().unwrap_err().code, ErrorCode::BadCall);
         assert_eq!(denial(refused), Denial::UnknownRequest);
@@ -105,7 +105,7 @@ async fn a_request_belongs_to_the_session_object_it_was_opened_under() {
         .unwrap()
         .request;
 
-    let mut again = session("key-b", &user("bob", &["finance"]), &[]);
+    let mut again = session("key-b", &user("lee", &["finance"]), &[]);
     again.meta_mut().uid = Some("session-key-b-again".to_owned());
     put(&mut world.sessions, again);
 
@@ -164,8 +164,8 @@ async fn a_request_for_a_model_starts_only_where_that_model_is_served() {
 #[tokio::test]
 async fn a_narrowed_clearance_refuses_the_session_and_its_started_requests() {
     let mut world = World::new();
-    let alice = user("alice", &["finance", "legal"]);
-    put(&mut world.sessions, session("key-l", &alice, &["legal"]));
+    let ana = user("ana", &["finance", "legal"]);
+    put(&mut world.sessions, session("key-l", &ana, &["legal"]));
     put(
         &mut world.deployments,
         deployment(DEPLOYMENT, NODE, &["legal"]),
@@ -173,7 +173,7 @@ async fn a_narrowed_clearance_refuses_the_session_and_its_started_requests() {
     let legal = started(&world, "key-l", DEPLOYMENT);
     let finance = started(&world, "key-a", OTHER_DEPLOYMENT);
 
-    put(&mut world.users, user("alice", &["finance"]));
+    put(&mut world.users, user("ana", &["finance"]));
 
     assert_eq!(
         denial(world.control.complete_request(&key_hash("key-l"), legal)),
@@ -195,12 +195,12 @@ async fn a_narrowed_clearance_refuses_the_session_and_its_started_requests() {
 #[tokio::test]
 async fn deleting_a_user_refuses_their_keys_and_started_requests_for_good() {
     let mut world = World::new();
-    let bobs = started(&world, "key-b", DEPLOYMENT);
+    let lees = started(&world, "key-b", DEPLOYMENT);
 
-    remove(&mut world.users, user("bob", &["finance"]));
+    remove(&mut world.users, user("lee", &["finance"]));
 
     assert_eq!(
-        denial(world.control.complete_request(&key_hash("key-b"), bobs)),
+        denial(world.control.complete_request(&key_hash("key-b"), lees)),
         Denial::UserRevoked
     );
     assert_eq!(
@@ -209,7 +209,7 @@ async fn deleting_a_user_refuses_their_keys_and_started_requests_for_good() {
     );
     put(
         &mut world.users,
-        user_with_uid("bob", "uid-bob-again", &["finance"]),
+        user_with_uid("lee", "uid-lee-again", &["finance"]),
     );
     assert_eq!(
         code(world.control.check_key(&key_hash("key-b"))),
@@ -222,23 +222,23 @@ async fn deleting_a_user_refuses_their_keys_and_started_requests_for_good() {
 #[tokio::test]
 async fn a_user_or_session_being_deleted_is_refused_with_its_started_requests() {
     let mut world = World::new();
-    let alices = started(&world, "key-a", DEPLOYMENT);
-    let bobs = started(&world, "key-b", DEPLOYMENT);
+    let anas = started(&world, "key-a", DEPLOYMENT);
+    let lees = started(&world, "key-b", DEPLOYMENT);
     let terminating = Some(Time(Timestamp::now()));
 
-    let mut alice = user("alice", &["finance", "legal"]);
-    alice.meta_mut().deletion_timestamp.clone_from(&terminating);
-    put(&mut world.users, alice);
-    let mut bobs_session = session("key-b", &user("bob", &["finance"]), &["finance"]);
-    bobs_session.meta_mut().deletion_timestamp = terminating;
-    put(&mut world.sessions, bobs_session);
+    let mut ana = user("ana", &["finance", "legal"]);
+    ana.meta_mut().deletion_timestamp.clone_from(&terminating);
+    put(&mut world.users, ana);
+    let mut lees_session = session("key-b", &user("lee", &["finance"]), &["finance"]);
+    lees_session.meta_mut().deletion_timestamp = terminating;
+    put(&mut world.sessions, lees_session);
 
     assert_eq!(
-        denial(world.control.complete_request(&key_hash("key-a"), alices)),
+        denial(world.control.complete_request(&key_hash("key-a"), anas)),
         Denial::UserRevoked
     );
     assert_eq!(
-        denial(world.control.complete_request(&key_hash("key-b"), bobs)),
+        denial(world.control.complete_request(&key_hash("key-b"), lees)),
         Denial::SessionClosed
     );
     for key in ["key-a", "key-b"] {
@@ -252,17 +252,17 @@ async fn a_user_or_session_being_deleted_is_refused_with_its_started_requests() 
 #[tokio::test]
 async fn a_session_has_exactly_one_owner_and_it_is_a_user() {
     let mut world = World::new();
-    let alice = user("alice", &["finance", "legal"]);
-    let bob = user("bob", &["finance"]);
-    let mut two_owners = session("key-a", &alice, &["finance"]);
+    let ana = user("ana", &["finance", "legal"]);
+    let lee = user("lee", &["finance"]);
+    let mut two_owners = session("key-a", &ana, &["finance"]);
     two_owners
         .meta_mut()
         .owner_references
         .as_mut()
         .unwrap()
-        .extend(bob.owner_ref(&()));
+        .extend(lee.owner_ref(&()));
     put(&mut world.sessions, two_owners);
-    let mut not_a_user = session("key-b", &bob, &["finance"]);
+    let mut not_a_user = session("key-b", &lee, &["finance"]);
     not_a_user.meta_mut().owner_references.as_mut().unwrap()[0].kind = "Model".to_owned();
     put(&mut world.sessions, not_a_user);
 
@@ -277,14 +277,14 @@ async fn a_session_has_exactly_one_owner_and_it_is_a_user() {
 #[tokio::test]
 async fn an_expired_session_is_refused_with_its_started_requests() {
     let mut world = World::new();
-    let bobs = started(&world, "key-b", DEPLOYMENT);
+    let lees = started(&world, "key-b", DEPLOYMENT);
 
-    let mut expired = session("key-b", &user("bob", &["finance"]), &["finance"]);
+    let mut expired = session("key-b", &user("lee", &["finance"]), &["finance"]);
     expired.spec.expires_at = Time(Timestamp::now() - SignedDuration::from_secs(1));
     put(&mut world.sessions, expired);
 
     assert_eq!(
-        denial(world.control.complete_request(&key_hash("key-b"), bobs)),
+        denial(world.control.complete_request(&key_hash("key-b"), lees)),
         Denial::SessionExpired
     );
     let refused = world.control.check_key(&key_hash("key-b"));
@@ -296,16 +296,16 @@ async fn an_expired_session_is_refused_with_its_started_requests() {
 #[tokio::test]
 async fn a_session_however_created_is_refused_past_the_maximum_lifetime() {
     let mut world = World::new();
-    let bobs = started(&world, "key-b", DEPLOYMENT);
+    let lees = started(&world, "key-b", DEPLOYMENT);
     let maximum = SignedDuration::try_from(DEFAULT_MAX_SESSION_LIFETIME).unwrap();
 
-    let mut over = session("key-b", &user("bob", &["finance"]), &["finance"]);
+    let mut over = session("key-b", &user("lee", &["finance"]), &["finance"]);
     let created = over.creation_timestamp().unwrap().0;
     over.spec.expires_at = Time(created + maximum + SignedDuration::from_hours(1));
     put(&mut world.sessions, over);
 
     assert!(matches!(
-        denial(world.control.complete_request(&key_hash("key-b"), bobs)),
+        denial(world.control.complete_request(&key_hash("key-b"), lees)),
         Denial::ExpiryBeyondMaximum { .. }
     ));
     assert!(matches!(
@@ -317,14 +317,14 @@ async fn a_session_however_created_is_refused_past_the_maximum_lifetime() {
 #[tokio::test]
 async fn a_session_replaced_under_the_same_key_refuses_the_old_ones_requests() {
     let mut world = World::new();
-    let bobs = started(&world, "key-b", DEPLOYMENT);
+    let lees = started(&world, "key-b", DEPLOYMENT);
 
-    let mut again = session("key-b", &user("bob", &["finance"]), &["finance"]);
+    let mut again = session("key-b", &user("lee", &["finance"]), &["finance"]);
     again.meta_mut().uid = Some("session-key-b-again".to_owned());
     put(&mut world.sessions, again);
 
     assert_eq!(
-        denial(world.control.complete_request(&key_hash("key-b"), bobs)),
+        denial(world.control.complete_request(&key_hash("key-b"), lees)),
         Denial::SessionClosed
     );
 }
@@ -332,8 +332,8 @@ async fn a_session_replaced_under_the_same_key_refuses_the_old_ones_requests() {
 #[tokio::test]
 async fn an_engines_label_is_its_trusted_tags_within_its_models_approval() {
     let mut world = World::new();
-    let alice = user("alice", &["finance", "legal"]);
-    put(&mut world.sessions, session("key-l", &alice, &["legal"]));
+    let ana = user("ana", &["finance", "legal"]);
+    put(&mut world.sessions, session("key-l", &ana, &["legal"]));
     put(
         &mut world.deployments,
         deployment(DEPLOYMENT, NODE, &["legal"]),
@@ -390,8 +390,8 @@ async fn a_session_goes_only_to_an_engine_of_exactly_its_label() {
         &mut world.endpoint_slices,
         endpoint_slice("engine-public", NODE, true),
     );
-    let alice = user("alice", &["finance", "legal"]);
-    put(&mut world.sessions, session("key-p", &alice, &[]));
+    let ana = user("ana", &["finance", "legal"]);
+    put(&mut world.sessions, session("key-p", &ana, &[]));
 
     let candidates = |key: &str| -> Vec<String> {
         let opened = world.control.open_request(&key_hash(key), None).unwrap();
@@ -832,8 +832,8 @@ async fn listing_models_reads_eligibility() {
         &mut world.endpoint_slices,
         endpoint_slice("engine-legal", NODE, true),
     );
-    let alice = user("alice", &["finance", "legal"]);
-    put(&mut world.sessions, session("key-l", &alice, &["legal"]));
+    let ana = user("ana", &["finance", "legal"]);
+    put(&mut world.sessions, session("key-l", &ana, &["legal"]));
 
     let finance = world.control.list_models(&key_hash("key-a")).unwrap();
     let legal = world.control.list_models(&key_hash("key-l")).unwrap();
@@ -864,13 +864,13 @@ async fn listing_models_reads_eligibility() {
 #[tokio::test]
 async fn a_request_ends_whatever_has_become_of_its_session() {
     let mut world = World::new();
-    let bobs = started(&world, "key-b", DEPLOYMENT);
+    let lees = started(&world, "key-b", DEPLOYMENT);
     remove(
         &mut world.sessions,
-        session("key-b", &user("bob", &["finance"]), &["finance"]),
+        session("key-b", &user("lee", &["finance"]), &["finance"]),
     );
     assert_eq!(
-        denial(world.control.complete_request(&key_hash("key-b"), bobs)),
+        denial(world.control.complete_request(&key_hash("key-b"), lees)),
         Denial::SessionClosed,
         "it reports that the session can't use it, and ends it"
     );
@@ -881,7 +881,7 @@ async fn a_request_ends_whatever_has_become_of_its_session() {
         .open_request(&key_hash("key-a"), None)
         .unwrap()
         .request;
-    let mut expired = session("key-a", &user("alice", &["finance", "legal"]), &["finance"]);
+    let mut expired = session("key-a", &user("ana", &["finance", "legal"]), &["finance"]);
     expired.spec.expires_at = Time(Timestamp::now() - SignedDuration::from_secs(1));
     put(&mut world.sessions, expired);
     assert_eq!(
@@ -897,7 +897,7 @@ async fn a_request_ends_whatever_has_become_of_its_session() {
         .fail_request(&key_hash("key-a"), failing)
         .unwrap();
 
-    for (key, ended) in [("key-b", bobs), ("key-a", completing), ("key-a", failing)] {
+    for (key, ended) in [("key-b", lees), ("key-a", completing), ("key-a", failing)] {
         assert_eq!(
             denial(world.control.fail_request(&key_hash(key), ended)),
             Denial::UnknownRequest,
@@ -961,7 +961,7 @@ async fn a_watch_failing_past_stale_after_stops_decisions() {
     // A new watch lists everything again, and only its end shows the watch works.
     world.control.observe::<User>(&Ok(watcher::Event::Init));
     world.control.observe(&Ok(watcher::Event::InitApply(user(
-        "alice",
+        "ana",
         &["finance", "legal"],
     ))));
     assert_eq!(
