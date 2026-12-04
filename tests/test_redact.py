@@ -1,5 +1,6 @@
 """The filter CI runs Rancher Desktop's logs through before printing or uploading them."""
 
+import os
 import pathlib
 import shutil
 import subprocess
@@ -14,8 +15,20 @@ SCRIPT = (
 )
 SECRET = "PRIVATE_SUFFIX"
 REDACTED = "<a line naming a credential, redacted>"
-# Found on PATH, as CI's steps find it: Windows would look in System32 first, where bash.exe is WSL's.
-BASH = shutil.which("bash")
+# Git's bash, as CI's steps run the script: on Windows, the bash.exe in System32 and WindowsApps is WSL's.
+BASH = shutil.which(
+    "bash",
+    path=os.pathsep.join(
+        entry
+        for entry in os.environ.get("PATH", "").split(os.pathsep)
+        if pathlib.PureWindowsPath(entry).name.lower()
+        not in {"system32", "windowsapps"}
+    ),
+)
+pytestmark = pytest.mark.skipif(
+    BASH is None,
+    reason="no bash but WSL's on PATH; CI's steps run the script with Git's",
+)
 
 
 @pytest.mark.parametrize(

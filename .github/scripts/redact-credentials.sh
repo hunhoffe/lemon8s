@@ -6,7 +6,12 @@ set -euo pipefail
 
 redact='/(auth|identitytoken|registrytoken|password)\\*["'\'']?[[:space:]]*:/c\<a line naming a credential, redacted>'
 if [ $# -gt 0 ]; then
-  sed -E -i "$redact" "$@"
+  files=("$@")
+  # Git Bash's sed -i fails, with status 4, on a Windows path; cygpath gives it the POSIX form.
+  if command -v cygpath > /dev/null; then
+    mapfile -t files < <(cygpath -u "$@")
+  fi
+  sed -E -i "$redact" "${files[@]}"
 else
   sed -E "$redact"
 fi
