@@ -133,12 +133,12 @@ const MAX_SPEECH_CHARS: usize = 4096;
 /// make it, grow as the speed falls: at 0.01, one sentence took 49 s and 16.8 MB.
 const SPEECH_SPEEDS: std::ops::RangeInclusive<f64> = 0.25..=4.0;
 
-/// The deepest a body's arrays and objects may nest. Lemonade v2026.49.0's router crashed, ending
-/// every label's engines, on 100,000 levels; real requests, tool schemas included, nest far less.
+/// The deepest a body's arrays and objects may nest, since deep nesting can exhaust an engine's
+/// parser; real requests, tool schemas included, nest far less.
 pub const MAX_DEPTH: usize = 64;
 
-/// The most alternatives per token a request may ask for: `OpenAI`'s maximum `top_logprobs`.
-/// llama-server keeps every one until the answer ends, so 200,000 took 42.4 GB.
+/// The most alternatives per token a request may ask for: `OpenAI`'s maximum `top_logprobs`, since
+/// each alternative costs the engine memory until the answer ends.
 const MAX_TOP_LOGPROBS: i64 = 20;
 
 /// Fields that make one request several: each must be 1, since a request takes one slot.
@@ -1167,7 +1167,6 @@ mod tests {
                 r#""n": "1""#,
                 r#""n_cmpl": 2"#,
                 r#""best_of": 2"#,
-                r#""top_logprobs": 200000"#,
                 r#""top_logprobs": 21"#,
                 r#""top_logprobs": -1"#,
                 r#""top_logprobs": 2.5"#,

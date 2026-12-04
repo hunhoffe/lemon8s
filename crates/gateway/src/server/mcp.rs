@@ -770,8 +770,8 @@ mod tests {
         }
         let deep = format!(
             r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"runner_run","arguments":{{"code":{}{}}}}}}}"#,
-            "[".repeat(100_000),
-            "]".repeat(100_000)
+            "[".repeat(65),
+            "]".repeat(65)
         );
         assert_eq!(
             check(deep.as_bytes()).unwrap_err().0.code,

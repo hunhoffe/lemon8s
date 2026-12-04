@@ -49,7 +49,8 @@ const FAIL_CLOSED_WITHIN: Duration = Duration::from_secs(80);
 const RECOVER_WITHIN: Duration = Duration::from_secs(90);
 const RBAC: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/rbac.json");
 const ADMISSION: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/admission.json");
-/// The namespace `rbac.json` and `admission.json` name, wherever an install's namespace goes.
+/// The namespace `rbac.json` and `admission.json` name, wherever an install's namespace goes, at
+/// the end of each value naming it: the API group has it inside.
 const INSTALL_NAMESPACE: &str = "lemonade";
 /// Control's `ServiceAccount` in `rbac.json`.
 const CONTROL_ACCOUNT: &str = "l8s-control";
@@ -206,9 +207,10 @@ impl Cluster {
     /// Applies the `List` at `path` for an install in this namespace. Returns the cluster-scoped
     /// objects named for it, for `delete`.
     async fn apply(&self, path: &str) -> Vec<(Api<DynamicObject>, String)> {
-        let list = std::fs::read_to_string(path)
-            .unwrap()
-            .replace(INSTALL_NAMESPACE, &self.namespace);
+        let list = std::fs::read_to_string(path).unwrap().replace(
+            &format!("{INSTALL_NAMESPACE}\""),
+            &format!("{}\"", self.namespace),
+        );
         let list: Value = serde_json::from_str(&list).unwrap();
         let mut named = Vec::new();
         for item in list["items"].as_array().unwrap() {
