@@ -55,7 +55,7 @@ const MESSAGES_SILENCE: Duration = HEADERS_TIMEOUT;
 /// How often a Messages API stream gets a ping while its engine is silent between events.
 const PING_EVERY: Duration = Duration::from_secs(1);
 const PING: &[u8] = b"event: ping\ndata: {\"type\": \"ping\"}\n\n";
-/// Requests that may wait for an engine, beyond those it works on, until P5c's queue.
+/// Requests that may wait for an engine, beyond those it works on, until the queue by band.
 const ENGINE_WAITING: usize = 32;
 /// Sessions whose last engine the gateway keeps; past this, it forgets the least recently used.
 const STICKY_SESSIONS: usize = 1024;
