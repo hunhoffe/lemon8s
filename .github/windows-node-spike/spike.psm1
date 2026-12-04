@@ -338,8 +338,11 @@ function Add-SpikeServiceEvidence {
 function Install-Lemonade {
     <#
     .SYNOPSIS
-    Puts Lemonade's embeddable build, checked against its pin, where the HostProcess pods' hostPath reads it.
+    Puts Lemonade's embeddable build, checked against its pin, and the pods' scripts where the HostProcess pods' hostPath
+    reads them.
     #>
+    New-Item -ItemType Directory -Force (Join-Path $NodeDir 'scripts') | Out-Null
+    Copy-Item (Join-Path $PSScriptRoot 'pod-*.ps1') (Join-Path $NodeDir 'scripts')
     $zip = Join-Path $env:RUNNER_TEMP 'lemonade.zip'
     Get-Pinned -Uri "https://github.com/lemonade-sdk/lemonade/releases/download/v$env:LEMONADE_VERSION/lemonade-embeddable-$env:LEMONADE_VERSION-windows-x64.zip" `
         -Sha256 $env:LEMONADE_ZIP_SHA256 -OutFile $zip
