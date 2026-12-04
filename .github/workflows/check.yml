@@ -599,7 +599,7 @@ jobs:
         timeout-minutes: 40
         run: |
           source .github/scripts/annotate-failures.sh
-          trap 'status=$?; [ "$status" = 0 ] || echo "::error title=README step failed::The step ended with $status, its last command: ${BASH_COMMAND:0:300}"' EXIT
+          trap 'status=$?; [ "$status" = 0 ] || printf "\n::error title=README step failed::The step ended with %s, its last command: %s\n" "$status" "${BASH_COMMAND:0:300}"' EXIT
           script=$RUNNER_TEMP/try-it.ps1
           # Windows checks the README out with CRLF.
           tr -d '\r' < README.md |
@@ -649,17 +649,23 @@ jobs:
           status=${PIPESTATUS[0]}
           set -e
           trap annotate_failure ERR
+          failure=
           if [ "$status" != 0 ]; then
             # PowerShell's own annotation can't name a script it can't parse, nor an exit outside its trap.
+            failure="Windows PowerShell exited with $status"
+          elif ! grep -q '"object": *"chat.completion"' "$RUNNER_TEMP/windows.log"; then
+            failure="Try it ran, but no chat completion came back"
+            status=1
+          fi
+          if [ -n "$failure" ]; then
             last=$(tail -n 40 "$RUNNER_TEMP/windows.log" | tr -d '\r' | bash .github/scripts/redact-credentials.sh |
               sed -E 's/l8s[-_][0-9a-f]{16,}/<redacted>/g; s/([Bb]earer)[[:space:]]+[^[:space:]"]+/\1 <redacted>/g')
             last=${last//%/%25}
-            echo "::error title=README step failed::Windows PowerShell exited with $status. Its last lines:%0A${last//$'\n'/%0A}"
+            # On a line of its own, since PowerShell's output may end without a newline.
+            printf '\n::error title=README step failed::%s. Its last lines:%%0A%s\n' "$failure" "${last//$'\n'/%0A}"
             trap - EXIT
             exit "$status"
           fi
-          grep -q '"object": *"chat.completion"' "$RUNNER_TEMP/windows.log" ||
-            { echo "::error title=README step failed::Try it ran, but no chat completion came back"; exit 1; }
 
       - name: Cluster state
         if: ${{ !success() }}
