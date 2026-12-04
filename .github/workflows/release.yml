@@ -482,7 +482,7 @@ jobs:
           > [!WARNING]
           > **Alpha.** Lemonnetes is an experimental prototype. Expect breaking changes, and don't rely on it.
 
-          Pull this release and [verify it](https://github.com/lemonade-sdk/lemonnetes/blob/v$VERSION/.github/RELEASING.md#verify-a-release), with the [GitHub CLI](https://cli.github.com) signed in by \`gh auth login\`:
+          Pull this release and [verify it](https://github.com/lemonade-sdk/lemonnetes/blob/v$VERSION/docs/playbooks/lemonade-on-kubernetes.md#verify-a-release), with the [GitHub CLI](https://cli.github.com) signed in by \`gh auth login\`:
 
           \`\`\`bash
           helm pull oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version $VERSION

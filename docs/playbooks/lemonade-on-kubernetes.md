@@ -1,6 +1,6 @@
 # Run Lemonade on Kubernetes
 
-After the README's [Try it](../../README.md#try-it) steps, this playbook covers settings, keys, running without the gateway, metrics, and uninstalling. [design.md](../design.md) defines, at its start, the terms these playbooks use, such as label, engine, Session, and control. Other tasks:
+After the README's [Try it](../../README.md#try-it) steps, this playbook covers verifying a release, settings, keys, running without the gateway, metrics, and uninstalling. [design.md](../design.md) defines, at its start, the terms these playbooks use, such as label, engine, Session, and control. Other tasks:
 
 - [Serve models](models.md): declare models, the Lemonade features that work, and engine sizes.
 - [Run it on several hosts](several-hosts.md).
@@ -15,6 +15,28 @@ After the README's [Try it](../../README.md#try-it) steps, this playbook covers 
 - **Windows:** [Rancher Desktop](https://docs.rancherdesktop.io/getting-started/installation/), which needs Windows 11 or Windows Server 2025, with WSL installed first, and comes with Helm. WSL2 offers the GPU only as `/dev/dxg`, which doesn't work in pods yet, and doesn't offer the NPU, so engines run on the CPU.
 - **Port 13308:** Lemonnetes uses it, so a Lemonade already running on the host can keep its 13305. The two then share the GPU's memory, with nothing dividing it, so either can take memory the other needs.
 - **Other distributions:** see [Run it on other distributions and Windows](other-distributions.md).
+
+## Verify a release
+
+Verify a release's chart before installing it, with the [GitHub CLI](https://cli.github.com) signed in by `gh auth login`. Each command runs as written in bash or PowerShell:
+
+```bash
+helm pull oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version 0.1.0-alpha
+gh attestation verify lemonnetes-0.1.0-alpha.tgz --repo lemonade-sdk/lemonnetes --signer-workflow lemonade-sdk/lemonnetes/.github/workflows/release.yml --source-ref refs/tags/v0.1.0-alpha
+```
+
+Then install it with the README's [Try it](../../README.md#try-it) steps, adding `--chart lemonnetes-0.1.0-alpha.tgz` to `l8s install`, so Helm installs the file you verified, not the release's chart on ghcr.io, which `l8s install` installs by default. Its values pin the gateway's and the docs fetcher's images by digest, so it runs only the images the release built.
+
+Verify the CLI the same way, with the file for your computer, such as `l8s-linux-amd64`, `l8s-macos-arm64`, or `l8s-windows-amd64.exe`, in place of the chart's archive:
+
+```bash
+gh release download v0.1.0-alpha --repo lemonade-sdk/lemonnetes --pattern l8s-linux-amd64
+gh attestation verify l8s-linux-amd64 --repo lemonade-sdk/lemonnetes --signer-workflow lemonade-sdk/lemonnetes/.github/workflows/release.yml --source-ref refs/tags/v0.1.0-alpha
+```
+
+`SHA256SUMS` lists every file's SHA-256, for `sha256sum -c SHA256SUMS --ignore-missing`. The images are attested too: verify `oci://ghcr.io/lemonade-sdk/l8s-gateway:0.1.0-alpha` and `oci://ghcr.io/lemonade-sdk/l8s-docs-fetch:0.1.0-alpha` the same way. Each architecture's image, under its own digest, has its provenance attested too, and an attested SPDX SBOM, which lists the Rust crates in the gateway or the Python packages in the docs fetcher; [THIRD-PARTY.md](../../THIRD-PARTY.md) lists the rest of each image. Each CLI file has an attested SPDX SBOM of its Rust crates too. The images' and the chart's attestations are also pushed to ghcr.io, beside what they attest, for tools that read them there; `gh attestation verify --bundle-from-oci` checks those copies.
+
+Verifying protects you from a file that didn't come from an admin's release: only the Release workflow, run for a `v*` tag, makes these attestations. That rests on the repository's settings, which [RELEASING.md](../../.github/RELEASING.md) lists: only admins can create `v*` tags, a published release can't change, and the `release` environment needs an admin's approval.
 
 ## Point kubectl and Helm at the cluster
 

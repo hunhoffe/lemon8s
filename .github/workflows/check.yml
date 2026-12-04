@@ -280,9 +280,9 @@ jobs:
           fi
           # Each link on its own, since a line can hold several.
           escaped=${version//./\\.}
-          if grep -noE -e 'charts/lemonnetes --version [^ ]+' -e 'lemonade-sdk/lemonnetes/releases/download/[^/]+/' -e 'git clone( --branch [^ ]+)?' \
-            README.md docs/playbooks/*.md | grep -vE -e "--version $escaped\$" -e "/download/v$escaped/\$" -e "--branch v$escaped\$"; then
-            echo "::error::The README and the playbooks must install the released chart and CLI, and clone the release's tag, of version $version, the version in Chart.yaml"
+          if grep -noE -e 'charts/lemonnetes --version [^ ]+' -e 'lemonade-sdk/lemonnetes/releases/download/[^/]+/' -e 'git clone( --branch [^ ]+)?' -e '[0-9]+\.[0-9]+\.[0-9]+-alpha' \
+            README.md docs/playbooks/*.md | grep -vE -e "--version $escaped\$" -e "/download/v$escaped/\$" -e "--branch v$escaped\$" -e ":$escaped\$"; then
+            echo "::error::The README and the playbooks must install the released chart and CLI, clone the release's tag, and name the release, all of version $version, the version in Chart.yaml"
             exit 1
           fi
           if grep -nE 'helm( -n [^ ]+)? (install|upgrade)( --install)? [^ ]+ (\./)?deploy/chart' README.md docs/playbooks/*.md; then

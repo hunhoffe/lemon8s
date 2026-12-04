@@ -308,5 +308,11 @@ The kernel's OOM killer and the kubelet act alone, and an OOM kill in Lemonade's
 ## Releases and tests
 
 - **CI:** every job runs on every pull request, as [CONTRIBUTING.md](../.github/CONTRIBUTING.md#tests) lists them.
-- **Releases:** versions are `0.MINOR.PATCH-alpha`, marked as alpha everywhere a release shows. [RELEASING.md](../.github/RELEASING.md) lists what each release publishes, built twice and published only where both builds match byte for byte, and how to verify it. Nothing publishes from main.
+- **Releases:** versions are `0.MINOR.PATCH-alpha`, marked as alpha everywhere a release shows. [RELEASING.md](../.github/RELEASING.md) lists what each release publishes, built twice and published only where both builds match byte for byte, and the playbook shows how to [verify a release](playbooks/lemonade-on-kubernetes.md#verify-a-release). Nothing publishes from main.
+  - **A draft first:** a published release can't take new files, and one published before its files are built leaves its tag behind for good if the build fails.
+  - **An admin's tag:** a workflow that created the tag would need a bypass of the tag ruleset, since its bot isn't an admin.
+  - **No bot-opened release pull request:** a pull request opened with `GITHUB_TOKEN` runs no checks, so a bot would need a long-lived token.
+  - **Attestations, not Helm's `.prov` files:** a `.prov` file needs a long-lived PGP key, and covers only the chart.
+  - **Helm checked against a pinned SHA-256:** azure/setup-helm checks its download against a `.sha256` from the same server.
+  - **`--signer-workflow`:** the attestation GitHub makes for an immutable release doesn't name the workflow that built it.
 - **Upgrades:** Helm never upgrades CRDs, so every upgrade first applies `crds/` with `kubectl apply --server-side`, as the upgrade job tests.
