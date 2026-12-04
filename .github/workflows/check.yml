@@ -308,10 +308,9 @@ jobs:
 
   e2e-cpu:
     name: End-to-end on K3s, after an upgrade (${{ matrix.shard }})
-    permissions:
-      contents: read
-      # To see the build job and the quick checks, which this job waits on.
-      actions: read
+    needs: [build, lint, helm3, comment-slop]
+    # The comment check runs on pull requests only, and a job whose needs were skipped would be skipped too.
+    if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 65
     strategy:
@@ -352,16 +351,11 @@ jobs:
           echo "chart=$RUNNER_TEMP/base/$CHART" >> "$GITHUB_OUTPUT"
           echo "released=$released" >> "$GITHUB_OUTPUT"
 
-      - &wait-for-build
-        name: Wait for the build, and stop if it or a quick check fails
-        uses: ./.github/actions/wait-for-build # zizmor: ignore[self-repository] actionlint 1.7.12 rejects $/
+      - &download-build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          build: The gateway's and the docs fetcher's images, and the CLI for Linux and Windows
-          checks: |
-            Lint
-            Rust
-            Chart on Helm 3
-            Comment check
+          name: build
+          path: ${{ runner.temp }}/build
 
       - name: Install the base chart, upgrade to this one, and run the end-to-end tests
         uses: ./.github/actions/e2e-cpu # zizmor: ignore[self-repository] actionlint 1.7.12 rejects $/
@@ -575,10 +569,9 @@ jobs:
 
   e2e-windows:
     name: End-to-end on Windows, on K3s in WSL2 (${{ matrix.shard }})
-    permissions:
-      contents: read
-      # To see the build job and the quick checks, which this job waits on.
-      actions: read
+    needs: [build, lint, helm3, comment-slop]
+    # The comment check runs on pull requests only, and a job whose needs were skipped would be skipped too.
+    if: ${{ !failure() && !cancelled() }}
     runs-on: windows-2025
     strategy:
       fail-fast: false
@@ -598,7 +591,7 @@ jobs:
           UBUNTU_WSL_SHA256: 8251e27ffff381a4af5f41dcb94d867de3e0d9774a9241908ab34555d99315ea
         run: ./.github/scripts/start-wsl-k3s.ps1
 
-      - *wait-for-build
+      - *download-build
 
       - name: Load the images into K3s, and put the CLI with the job's others
         shell: pwsh
@@ -645,10 +638,9 @@ jobs:
 
   readme-windows:
     name: The README's Windows steps, in Rancher Desktop
-    permissions:
-      contents: read
-      # To see the build job and the quick checks, which this job waits on.
-      actions: read
+    needs: [build, lint, helm3, comment-slop]
+    # The comment check runs on pull requests only, and a job whose needs were skipped would be skipped too.
+    if: ${{ !failure() && !cancelled() }}
     runs-on: windows-2025
     timeout-minutes: 60
     steps:
@@ -713,7 +705,7 @@ jobs:
             ${{ runner.temp }}/rd-diagnostics
           retention-days: 7
 
-      - *wait-for-build
+      - *download-build
 
       - name: Try it's Windows steps as written, in Windows PowerShell with Windows' own curl, with the build job's image and CLI, and this pull request's packaged chart through L8S_CHART, in place of the release's
         timeout-minutes: 40
@@ -776,10 +768,9 @@ jobs:
 
   e2e-flavors:
     name: End-to-end on ${{ matrix.flavor }} (${{ matrix.shard }})
-    permissions:
-      contents: read
-      # To see the build job and the quick checks, which this job waits on.
-      actions: read
+    needs: [build, lint, helm3, comment-slop]
+    # The comment check runs on pull requests only, and a job whose needs were skipped would be skipped too.
+    if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     strategy:
@@ -822,7 +813,7 @@ jobs:
           issuer='{"apiVersion": "cert-manager.io/v1", "kind": "Issuer", "metadata": {"name": "probe", "namespace": "default"}, "spec": {"selfSigned": {}}}'
           until kubectl create --dry-run=server -f - <<< "$issuer" >/dev/null; do sleep 2; done
 
-      - *wait-for-build
+      - *download-build
 
       - name: Install Lemonnetes and run the end-to-end tests
         uses: ./.github/actions/e2e-cpu # zizmor: ignore[self-repository] actionlint 1.7.12 rejects $/
@@ -852,10 +843,9 @@ jobs:
 
   e2e-hosts:
     name: End-to-end across hosts, on k3d
-    permissions:
-      contents: read
-      # To see the build job and the quick checks, which this job waits on.
-      actions: read
+    needs: [build, lint, helm3, comment-slop]
+    # The comment check runs on pull requests only, and a job whose needs were skipped would be skipped too.
+    if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -888,7 +878,7 @@ jobs:
         timeout-minutes: 15
         run: REGISTRIES_YAML="$RUNNER_TEMP/registry/registries.yaml" REGISTRY_CA="$RUNNER_TEMP/registry/ca.crt" bash .github/scripts/cluster.sh k3d
 
-      - *wait-for-build
+      - *download-build
 
       - name: Install Lemonnetes across the agents and run the end-to-end tests
         uses: ./.github/actions/e2e-cpu # zizmor: ignore[self-repository] actionlint 1.7.12 rejects $/
@@ -910,10 +900,9 @@ jobs:
 
   run-the-demo:
     name: The demo's steps, on kind on the CPU
-    permissions:
-      contents: read
-      # To see the build job and the quick checks, which this job waits on.
-      actions: read
+    needs: [build, lint, helm3, comment-slop]
+    # The comment check runs on pull requests only, and a job whose needs were skipped would be skipped too.
+    if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -930,7 +919,7 @@ jobs:
         timeout-minutes: 15
         run: bash .github/scripts/cluster.sh kind
 
-      - *wait-for-build
+      - *download-build
 
       - name: Run the demo's steps as written, on the CPU path, with kind in place of K3s
         timeout-minutes: 40

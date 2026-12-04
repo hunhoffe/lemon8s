@@ -48,7 +48,7 @@ runs:
         version: ${{ env.HELM_VERSION }}
         checksum-policy: required
 
-    - name: Load the build job's images, which wait-for-build downloaded, into the cluster, put its CLI on PATH, and write the gateway's values
+    - name: Load the build job's images, which the job downloaded, into the cluster, put its CLI on PATH, and write the gateway's values
       if: inputs.gateway == 'true'
       shell: bash
       env:

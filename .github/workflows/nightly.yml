@@ -13,8 +13,6 @@ jobs:
     name: Check, with the full suite on every distribution
     permissions:
       contents: read
-      # The end-to-end jobs wait on the build job and the quick checks through the API.
-      actions: read
     uses: ./.github/workflows/check.yml # zizmor: ignore[self-repository] actionlint 1.7.12 rejects $/
     with:
       full: true
