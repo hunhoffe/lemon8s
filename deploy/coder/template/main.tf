@@ -76,6 +76,8 @@ locals {
     CLAUDE_CODE_SUBAGENT_MODEL               = var.model
     CLAUDE_CODE_MAX_CONTEXT_TOKENS           = tostring(var.context_tokens)
     CLAUDE_CODE_MAX_OUTPUT_TOKENS            = tostring(var.max_output_tokens)
+    # A tool's answer, such as the code runner's up to 128 KiB, would otherwise fill a 32K context.
+    MAX_MCP_OUTPUT_TOKENS                    = "4000"
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1"
     CLAUDE_CODE_ATTRIBUTION_HEADER           = "0"
     DISABLE_AUTOUPDATER                      = "1"
