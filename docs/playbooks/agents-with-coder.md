@@ -54,7 +54,7 @@ engines:
     ctxSize: 32768
 ```
 
-- **Slots:** `demo.yaml` keeps `engineParallel: 1`, one conversation at a time. The gateway holds other requests, and refuses one that waits 30 seconds with 429 `engine_busy`. For several people, raise it; each slot takes another `ctxSize` of KV cache in the GPU's memory.
+- **Slots:** `demo.yaml` keeps `engineParallel: 1`, one conversation at a time. The gateway holds other requests, and refuses one that waits 300 seconds (`gateway.slotWaitSeconds`) with 429 `engine_busy`. For several people, raise it; each slot takes another `ctxSize` of KV cache in the GPU's memory.
 - **Another model:** take its pins as [Declare models](models.md#declare-models) says. Claude Code's first request holds about 9,500 tokens of its own instructions and tools, so give the engine a `ctxSize` of 32,768 or more.
 - **The answer cap:** Claude Code keeps room for its answer inside its context, so the template caps each answer at 4,096 tokens, its `max_output_tokens`; without the cap, Claude Code compacts until it stops with "Autocompact is thrashing" ([why](../design.md#claude-codes-settings)).
 - **The prompt cache:** a turn reuses the engine's cache while the conversation holds a slot ([findings](../findings.md#coder-hosted-claude-code-in-a-restricted-container-with-no-lemonnetes-code-and-the-shared-prompt-cache-cut-a-repeated-calls-first-token-from-10150-s-to-0041-s)). With more people taking turns than slots, a turn processes its whole conversation again. People with the same tags share the cache, with what that lets them infer ([security.md](../security.md#threats)).

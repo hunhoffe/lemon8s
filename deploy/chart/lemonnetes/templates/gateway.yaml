@@ -104,6 +104,10 @@ spec:
               value: {{ .Values.sessions.maxLifetimeDays | quote }}
             - name: L8S_IDLE_TIMEOUT_SECONDS
               value: {{ .Values.gateway.idleTimeoutSeconds | quote }}
+            - name: L8S_SLOT_WAIT_SECONDS
+              value: {{ .Values.gateway.slotWaitSeconds | quote }}
+            - name: L8S_HEADERS_TIMEOUT_SECONDS
+              value: {{ .Values.gateway.headersTimeoutSeconds | quote }}
             - name: L8S_CONNECTIONS_PER_SOURCE
               value: {{ .Values.gateway.connectionsPerSource | quote }}
             - name: L8S_ENGINE_PARALLEL

@@ -215,6 +215,14 @@
           "type": "integer",
           "minimum": 1
         },
+        "slotWaitSeconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "headersTimeoutSeconds": {
+          "type": "integer",
+          "minimum": 1
+        },
         "connectionsPerSource": {
           "type": "integer",
           "minimum": 1,

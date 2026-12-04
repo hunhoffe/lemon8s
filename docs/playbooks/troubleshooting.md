@@ -17,7 +17,7 @@ An error's `error.code` says why; on `/v1/messages`, the error has Anthropic's s
 | 404 | `route_not_served` | The gateway doesn't serve that path; the message lists those it does |
 | 405 | `method_not_allowed` | Send `/v1/models` as GET, `/mcp` as POST or DELETE, and other paths as POST |
 | 408, 413 | `body_timeout`, `body_too_large` | Send the body within 30 seconds, and under 16 MiB |
-| 429 | `engine_busy` | The engine has `engineParallel` requests running and 32 waiting, or one waited 30 seconds; retry after `Retry-After` seconds |
+| 429 | `engine_busy` | The engine has `engineParallel` requests running and 32 waiting, or one waited `gateway.slotWaitSeconds`, 300 by default; retry after `Retry-After` seconds |
 | 503 | `gateway_busy` | The gateway holds 128 MiB of request bodies, each counted twice, as read and as sent on; retry shortly |
 | 502 | `engine_unreachable`, `engine_timeout`, `engine_answer_truncated` | Lemonade stopped or hung; `l8s logs` shows why. `engine_answer_truncated` also means a JSON answer that isn't streamed passed 8 MiB: ask for less at once |
 | 502 | `engine_misconfigured` | Lemonade refused the gateway's key or didn't know the engine: after replacing Lemonade's keys, restart the gateway; see `l8s logs gateway` |
