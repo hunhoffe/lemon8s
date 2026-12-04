@@ -6,12 +6,13 @@ set -euo pipefail
 
 usage() {
   echo "usage: deploy/coder/demo.sh --distribution k3s|rke2|kubeadm|k0s|kind|minikube|k3d|rancher-desktop" \
-    "[--workspace DIRECTORY] [--build | --gateway-image IMAGE] [--release NAME] [--namespace NAMESPACE] [--host NODE]" >&2
+    "[--workspace DIRECTORY] [--workspace-image IMAGE] [--build | --gateway-image IMAGE] [--release NAME] [--namespace NAMESPACE] [--host NODE]" >&2
   exit 2
 }
 
 distribution=
 workspace=deploy/coder/claude-code
+workspace_image=
 gateway_image=
 build_from_source=
 release=lemonade
@@ -20,9 +21,10 @@ host=
 named=
 while [ $# -gt 0 ]; do
   case $1 in
-    --distribution | --workspace | --gateway-image | --release | --namespace | --host) [ $# -ge 2 ] || usage ;;&
+    --distribution | --workspace | --workspace-image | --gateway-image | --release | --namespace | --host) [ $# -ge 2 ] || usage ;;&
     --distribution) distribution=$2 ;;
     --workspace) workspace=$2 ;;
+    --workspace-image) workspace_image=$2 ;;
     --gateway-image) gateway_image=$2 ;;
     --release) release=$2 named=yes ;;
     --namespace) namespace=$2 ;;
@@ -99,9 +101,12 @@ elif [ -z "$gateway_image" ] && ! command -v l8s >/dev/null; then
   l8s=./l8s
 fi
 [ -z "$gateway_image" ] || image=(--set gateway.image="$gateway_image")
-echo "== Building the workspace's image and loading it into the cluster"
-workspace_image="l8s-$(basename "$workspace"):dev"
-build "$workspace_image" "$workspace"
+# An image already in the cluster, such as one CI built where no Docker builds Linux images, takes the build's place.
+if [ -z "$workspace_image" ]; then
+  echo "== Building the workspace's image and loading it into the cluster"
+  workspace_image="l8s-$(basename "$workspace"):dev"
+  build "$workspace_image" "$workspace"
+fi
 
 echo "== Lemonnetes with its gateway, and an engine for agents"
 helm show crds "${chart[@]}" | kubectl apply --server-side --force-conflicts --field-manager=helm -f -

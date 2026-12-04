@@ -621,7 +621,7 @@ jobs:
       - name: The agents playbook's demo, with CI's own workspace in place of Claude Code's
         if: matrix.shard == 'apps'
         timeout-minutes: 20
-        run: bash deploy/coder/demo.sh --distribution k3s --workspace tests/e2e/workspace --gateway-image l8s-gateway:ci --release lemonade
+        run: bash deploy/coder/demo.sh --distribution k3s --workspace tests/e2e/workspace --workspace-image l8s-workspace:ci --gateway-image l8s-gateway:ci --release lemonade
 
       - name: The dashboards playbook's Prometheus and Perses, and data for each of the dashboard's queries
         if: matrix.shard == 'apps'
