@@ -96,7 +96,7 @@ Review the branch before you push it, as [Work on a repository](agents-with-code
 On one host, download the CLI and install as the README's [Try it](../../README.md#try-it) does, with the demo's model, in place of step 1 above, and point kubectl and Helm at the cluster, as [Run Lemonade on Kubernetes](lemonade-on-kubernetes.md) says. The install waits for the model's download, whose progress `./l8s logs download -f` shows from another terminal. Then put the Qwen3.6-35B-A3B entries from the agents playbook's [Run the demo](agents-with-coder.md#run-the-demo) in demo.yaml, in place of its `models` and `engines`, and run the demo's script without `--host`, in place of step 2. Steps 3 to 7 are the same.
 
 ```bash
-./l8s install --chart oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version 0.1.0-alpha --model Qwen3.6-35B-A3B
+./l8s install --model Qwen3.6-35B-A3B
 export KUBECONFIG=${XDG_CONFIG_HOME:-$HOME/.config}/l8s/kubeconfig
 ./l8s status
 deploy/coder/demo.sh --distribution k3s --release lemonade

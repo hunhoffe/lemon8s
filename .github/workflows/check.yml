@@ -271,8 +271,9 @@ jobs:
       - name: The README and the playbooks use the chart's version, an alpha no older than the latest release
         run: |
           version=$(sed -n 's/^version: //p' deploy/chart/lemonnetes/Chart.yaml)
-          if ! grep -qF -- "oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version $version " README.md; then
-            echo "::error::The README must install the released chart from ghcr.io with --version $version"
+          # A released CLI installs its own release's chart, so the CLI the README downloads picks the chart.
+          if ! grep -qF -- "lemonade-sdk/lemonnetes/releases/download/v$version/l8s-" README.md; then
+            echo "::error::The README must download the CLI of version $version, which installs that version's chart"
             exit 1
           fi
           # Each link on its own, since a line can hold several.
@@ -378,29 +379,28 @@ jobs:
           version: ${{ env.HELM_VERSION }}
           checksum-policy: required
 
-      - name: Try it's steps as written, with this pull request's CLI and packaged chart in place of the release's, and the CPU in place of the GPU
+      - name: Try it's steps as written, with this pull request's CLI and packaged chart, through L8S_CHART, in place of the release's, and the CPU in place of the GPU
         timeout-minutes: 40
         run: |
           script=$RUNNER_TEMP/try-it.sh
           awk '/^## /{on = $0 == "## Try it"} on && /^```$/{code = 0} on && code{print} on && /^```bash$/{code = 1}' README.md > "$script"
           version=$(sed -n 's/^version: //p' deploy/chart/lemonnetes/Chart.yaml)
           download="curl -fsSL -o l8s https://github.com/lemonade-sdk/lemonnetes/releases/download/v$version/l8s-linux-amd64 && chmod +x l8s"
-          install="./l8s install --chart oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version $version "
+          install="./l8s install "
           grep -qxF "$download" "$script" ||
             { echo "::error::Try it no longer runs '$download' for this job to replace; update the job with it"; exit 1; }
           grep -qF "$install" "$script" ||
             { echo "::error::Try it no longer installs with '$install' as this job expects; update the job with it"; exit 1; }
           # The release's files, built as the Release workflow builds them: the CLI where the download leaves it, and the chart with the gateway's image pinned.
-          docker build --target cli --output . crates
+          docker build --target cli --build-arg "L8S_VERSION=$version" --output . crates
           docker build -t l8s-gateway:ci crates
           docker save l8s-gateway:ci -o gateway.tar
           values=deploy/chart/lemonnetes/values.yaml
           [ "$(grep -c '^  image: ""$' "$values")" = 1 ]
           sed -i 's|^  image: ""$|  image: l8s-gateway:ci|' "$values"
           helm package deploy/chart/lemonnetes -d "$RUNNER_TEMP"
-          grep -vxF "$download" "$script" |
-            sed "s#^$install#./l8s install --cpu --chart $RUNNER_TEMP/lemonnetes-$version.tgz --image-archive gateway.tar #" > "$script.ci"
-          bash -euo pipefail "$script.ci" | tee "$RUNNER_TEMP/try-it.log"
+          grep -vxF "$download" "$script" | sed "s#^$install#&--cpu --image-archive gateway.tar #" > "$script.ci"
+          L8S_CHART=$RUNNER_TEMP/lemonnetes-$version.tgz bash -euo pipefail "$script.ci" | tee "$RUNNER_TEMP/try-it.log"
           grep -q '"object": *"chat.completion"' "$RUNNER_TEMP/try-it.log"
 
       - name: Cluster state
@@ -423,7 +423,8 @@ jobs:
           docker save l8s-gateway:ci -o "$RUNNER_TEMP/windows/gateway.tar"
           docker build -t l8s-docs-fetch:ci deploy/docs-fetch
           docker save l8s-docs-fetch:ci -o "$RUNNER_TEMP/windows/docs-fetch.tar"
-          docker build --target cli-windows --output "type=local,dest=$RUNNER_TEMP/windows" crates
+          docker build --target cli-windows --build-arg "L8S_VERSION=$(sed -n 's/^version: //p' deploy/chart/lemonnetes/Chart.yaml)" \
+            --output "type=local,dest=$RUNNER_TEMP/windows" crates
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -541,7 +542,7 @@ jobs:
           name: windows
           path: ${{ runner.temp }}/windows
 
-      - name: Try it's Windows steps as written, in PowerShell, with windows-builds' image and CLI, and this pull request's packaged chart, in place of the release's
+      - name: Try it's Windows steps as written, in PowerShell, with windows-builds' image and CLI, and this pull request's packaged chart through L8S_CHART, in place of the release's
         timeout-minutes: 40
         run: |
           script=$RUNNER_TEMP/try-it.ps1
@@ -550,7 +551,7 @@ jobs:
             awk '/^## /{on = $0 == "## Try it"} on && /^```$/{code = 0} on && code{print} on && /^```powershell$/{code = 1}' > "$script"
           version=$(tr -d '\r' < deploy/chart/lemonnetes/Chart.yaml | sed -n 's/^version: //p')
           download="curl.exe -fsSL -o l8s.exe https://github.com/lemonade-sdk/lemonnetes/releases/download/v$version/l8s-windows-amd64.exe"
-          install=".\\l8s.exe install --chart oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version $version "
+          install=".\\l8s.exe install "
           grep -qxF "$download" "$script" ||
             { echo "::error::Try it no longer runs '$download' for this job to replace; update the job with it"; exit 1; }
           grep -qF "$install" "$script" ||
@@ -568,10 +569,9 @@ jobs:
           "$RUNNER_TEMP/windows/l8s.exe" forward >"$RUNNER_TEMP/forward.log" 2>&1 &
           {
             echo "\$ErrorActionPreference = 'Stop'; \$PSNativeCommandUseErrorActionPreference = \$true"
-            grep -vxF "$download" "$script" | INSTALL=$install CHART=lemonnetes-$version.tgz \
-              awk 'index($0, ENVIRON["INSTALL"]) == 1 {$0 = ".\\l8s.exe install --chart " ENVIRON["CHART"] " " substr($0, length(ENVIRON["INSTALL"]) + 1)} {print}'
+            grep -vxF "$download" "$script"
           } > "$script.ci.ps1"
-          pwsh -NoProfile -File "$script.ci.ps1" | tee "$RUNNER_TEMP/windows.log"
+          L8S_CHART=lemonnetes-$version.tgz pwsh -NoProfile -File "$script.ci.ps1" | tee "$RUNNER_TEMP/windows.log"
           grep -q '"object": *"chat.completion"' "$RUNNER_TEMP/windows.log"
 
       - name: Cluster state
@@ -801,7 +801,7 @@ jobs:
           } > "$script"
           version=$(sed -n 's/^version: //p' deploy/chart/lemonnetes/Chart.yaml)
           released="oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version $version"
-          install="./l8s install --chart $released --model Qwen3.6-35B-A3B"
+          install="./l8s install --model Qwen3.6-35B-A3B"
           agents='deploy/coder/demo.sh --distribution k3s --release lemonade'
           for line in "$install" "$agents"; do
             grep -qxF "$line" "$script" || { echo "::error::The demo's steps no longer run \"$line\" as this job expects; update the job with them"; exit 1; }
