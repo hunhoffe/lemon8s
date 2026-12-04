@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use crate::config::{File, OPERATORS, Settings};
+use crate::config::{Chart, File, OPERATORS, Settings};
 use crate::plan::{Kube, Plan, Run, Step};
 
 pub const K3S_VERSION: &str = "v1.37.2+k3s1";
@@ -22,8 +22,6 @@ pub const RANCHER_DESKTOP_KUBERNETES: &str = "1.37.1";
 pub const RANCHER_DESKTOP_CONTEXT: &str = "rancher-desktop";
 /// How long Rancher Desktop may take to start, as CI allows it; its start can hang on Windows.
 pub const RANCHER_DESKTOP_START: Duration = Duration::from_mins(6);
-/// The chart a released l8s installs by default, at the release's own version.
-pub const RELEASED_CHART: &str = "oci://ghcr.io/lemonade-sdk/charts/lemonnetes";
 const DEVICE_PLUGIN_VERSION: &str = "0.22.0";
 /// The device plugin's chart archive at `DEVICE_PLUGIN_VERSION`, as its Helm repository's index
 /// lists it.
@@ -116,26 +114,6 @@ fn render_gid() -> Result<u32, String> {
         })
 }
 
-/// The chart `settings` names, with its version, a local one by its full path; without one, a
-/// released l8s, built with `version`, installs its release's chart.
-fn chart(settings: &Settings, version: Option<&str>) -> Result<(String, Option<String>), String> {
-    let (chart, chart_version) = match (&settings.chart, version) {
-        (Some(chart), _) => (chart.clone(), settings.chart_version.clone()),
-        (None, Some(version)) => (
-            RELEASED_CHART.to_owned(),
-            Some(settings.chart_version.clone().unwrap_or_else(|| version.to_owned())),
-        ),
-        (None, None) => return Err(
-            "this l8s is a development build, with no release's chart to install by default: name the chart with --chart, such as deploy/chart/lemonnetes in a clone of the repository".to_owned(),
-        ),
-    };
-    if !is_local(&chart) {
-        return Ok((chart, chart_version));
-    }
-    let full = std::path::absolute(&chart).map_err(|e| format!("{chart}: {e}"))?;
-    Ok((full.display().to_string(), chart_version))
-}
-
 /// The install's steps, and the settings they install for, which reach the cluster through
 /// the kubeconfig the steps leave; `settings` gives the namespace, release, chart, and cluster,
 /// and `version` the release this l8s was built for, if any.
@@ -145,7 +123,18 @@ pub fn plan(
     settings: &Settings,
     version: Option<&str>,
 ) -> Result<(Plan, Settings), String> {
-    let (chart, chart_version) = chart(settings, version)?;
+    let mut chosen = settings.chart(version)?;
+    if is_local(&chosen.reference) {
+        chosen.reference = std::path::absolute(&chosen.reference)
+            .map_err(|e| format!("{}: {e}", chosen.reference))?
+            .display()
+            .to_string();
+    }
+    let Chart {
+        reference: chart,
+        version: chart_version,
+        named,
+    } = chosen;
     let k3s = !options.no_k3s && host.os == Os::Linux;
     let rancher_desktop = !options.no_k3s && host.os == Os::Windows;
     if host.os == Os::Other && !options.no_k3s {
@@ -167,8 +156,8 @@ pub fn plan(
         context: settings.context.clone(),
         namespace: Some(settings.namespace.clone()),
         release: Some(settings.release.clone()),
-        chart: Some(chart.clone()),
-        chart_version: chart_version.clone(),
+        chart: named.then(|| chart.clone()),
+        chart_version: chart_version.clone().filter(|_| named),
         as_user: Some(host.login.clone()),
         as_groups: vec![OPERATORS.to_owned()],
         ..settings.file.clone()
@@ -392,7 +381,7 @@ pub fn is_local(chart: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{Dirs, Flags};
+    use crate::config::{Dirs, Flags, RELEASED_CHART};
     use crate::plan::golden;
 
     fn settings(flags: Flags, config: &str, cache: &str) -> Settings {
@@ -614,6 +603,87 @@ mod tests {
             &plan(&host, &options, &settings, Some("0.1.0-alpha"))
                 .unwrap()
                 .0,
+        );
+    }
+
+    #[test]
+    fn config_json_keeps_a_named_chart_but_not_the_default() {
+        let released = plan(
+            &linux(),
+            &Options::default(),
+            &linux_settings(Flags::default()),
+            Some("0.1.0-alpha"),
+        )
+        .unwrap()
+        .1;
+        assert_eq!(
+            (released.file.chart, released.file.chart_version),
+            (None, None)
+        );
+        let named = Flags {
+            chart: Some(RELEASED_CHART.to_owned()),
+            chart_version: Some("0.1.0-alpha".to_owned()),
+            ..Flags::default()
+        };
+        let named = plan(
+            &linux(),
+            &Options::default(),
+            &linux_settings(named),
+            Some("0.2.0-alpha"),
+        )
+        .unwrap()
+        .1;
+        assert_eq!(
+            (
+                named.file.chart.as_deref(),
+                named.file.chart_version.as_deref()
+            ),
+            (Some(RELEASED_CHART), Some("0.1.0-alpha"))
+        );
+    }
+
+    #[test]
+    fn a_default_an_earlier_l8s_kept_counts_as_none() {
+        let kept = File {
+            chart: Some(RELEASED_CHART.to_owned()),
+            chart_version: Some("0.1.0-alpha".to_owned()),
+            ..File::default()
+        };
+        let dirs = Dirs {
+            config: PathBuf::from("/home/ana/.config/l8s"),
+            cache: PathBuf::from("/home/ana/.cache/l8s"),
+        };
+        let settings = Settings::resolve(Flags::default(), kept.clone(), dirs.clone());
+        let (steps, installed) = plan(
+            &linux(),
+            &Options::default(),
+            &settings,
+            Some("0.2.0-alpha"),
+        )
+        .unwrap();
+        assert!(
+            steps
+                .to_string()
+                .contains(&format!("{RELEASED_CHART} --version 0.2.0-alpha "))
+        );
+        assert_eq!(installed.file.chart, None);
+        let pinned = Flags {
+            chart_version: Some("0.1.1-alpha".to_owned()),
+            ..Flags::default()
+        };
+        let settings = Settings::resolve(pinned, kept, dirs);
+        let steps = plan(
+            &linux(),
+            &Options::default(),
+            &settings,
+            Some("0.2.0-alpha"),
+        )
+        .unwrap()
+        .0;
+        assert!(
+            steps
+                .to_string()
+                .contains(&format!("{RELEASED_CHART} --version 0.1.1-alpha "))
         );
     }
 

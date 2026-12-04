@@ -8,7 +8,7 @@ On Linux, `l8s install` keeps K3s's kubeconfig in l8s's directory. Point kubectl
 export KUBECONFIG=${XDG_CONFIG_HOME:-$HOME/.config}/l8s/kubeconfig
 ```
 
-On Windows, Rancher Desktop sets up kubectl's and Helm's own kubeconfig, so they need nothing more, and l8s's directory is `%APPDATA%\l8s`. There, `config.json` keeps l8s's settings, such as the namespace and release, `lemonade` by default; flags and `L8S_` variables override them, as `l8s --help` says.
+On Windows, Rancher Desktop sets up kubectl's and Helm's own kubeconfig, so they need nothing more, and l8s's directory is `%APPDATA%\l8s`. There, `config.json` keeps l8s's settings, such as the namespace and release, `lemonade` by default; flags and `L8S_` variables override them, as `l8s --help` says. It keeps a chart only when you name one with `--chart` or `L8S_CHART`; otherwise `l8s install` and `l8s models` use the chart of the CLI's own release, so a newer CLI installs its newer chart.
 
 ## Requirements
 

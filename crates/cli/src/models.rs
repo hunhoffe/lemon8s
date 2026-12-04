@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use tokio::io::AsyncWriteExt;
 
-use crate::config::Settings;
+use crate::config::{RELEASE_VERSION, Settings};
 use crate::install::{helm, is_local};
 use crate::people::table;
 use crate::plan::{Kube, Plan, Step};
@@ -27,13 +27,6 @@ struct Catalog {
 #[derive(Deserialize)]
 struct Named {
     name: String,
-}
-
-fn chart(settings: &Settings) -> Result<&str, String> {
-    settings.chart.as_deref().ok_or_else(|| {
-        "name the chart with --chart, as l8s install did, or install with l8s install first"
-            .to_owned()
-    })
 }
 
 /// Runs helm and returns what it printed.
@@ -56,17 +49,17 @@ fn helm_output(settings: &Settings, args: &[&str]) -> Result<String, String> {
 
 /// The names in the chart's catalog.
 fn catalog(settings: &Settings) -> Result<Vec<String>, String> {
-    let chart = chart(settings)?;
-    let path = if is_local(chart) {
-        Path::new(chart).join("catalog.yaml")
+    let chart = settings.chart(RELEASE_VERSION)?;
+    let path = if is_local(&chart.reference) {
+        Path::new(&chart.reference).join("catalog.yaml")
     } else {
         let dir = settings.dirs.cache.join("chart");
         if dir.exists() {
             fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
         let dir_text = dir.display().to_string();
-        let mut args = vec!["pull", chart, "--untar", "--untardir", &dir_text];
-        if let Some(version) = &settings.chart_version {
+        let mut args = vec!["pull", &chart.reference, "--untar", "--untardir", &dir_text];
+        if let Some(version) = &chart.version {
             args.extend(["--version", version]);
         }
         helm_output(settings, &args)?;
@@ -150,15 +143,19 @@ pub async fn list(settings: &Settings) -> Result<String, String> {
 /// Adds `names` to the release's models, keeping the ones it has, and upgrades it: a Job
 /// downloads the new ones while Lemonade is stopped.
 pub fn add(settings: &Settings, current: &[Value], names: &[String]) -> Result<Plan, String> {
-    let chart = chart(settings)?.to_owned();
+    let chart = settings.chart(RELEASE_VERSION)?;
     let mut models = current.to_vec();
     for name in names {
         if !current.iter().any(|m| name_of(m) == Some(name)) {
             models.push(Value::String(name.clone()));
         }
     }
-    let mut args = vec!["upgrade".to_owned(), settings.release.clone(), chart];
-    if let Some(version) = &settings.chart_version {
+    let mut args = vec![
+        "upgrade".to_owned(),
+        settings.release.clone(),
+        chart.reference,
+    ];
+    if let Some(version) = &chart.version {
         args.extend(["--version".to_owned(), version.clone()]);
     }
     args.extend([

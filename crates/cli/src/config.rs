@@ -15,6 +15,19 @@ use crate::plan::write_private;
 pub const NAMESPACE: &str = "lemonade";
 pub const RELEASE: &str = "lemonade";
 pub const OPERATORS: &str = "l8s:operators";
+/// The chart a released l8s installs by default, at the release's own version.
+pub const RELEASED_CHART: &str = "oci://ghcr.io/lemonade-sdk/charts/lemonnetes";
+/// The release this l8s was built for; none for a development build.
+pub const RELEASE_VERSION: Option<&str> = option_env!("L8S_VERSION");
+
+/// The chart to install or upgrade with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chart {
+    pub reference: String,
+    pub version: Option<String>,
+    /// Named with `--chart`, `L8S_CHART`, or in config.json, so config.json keeps it.
+    pub named: bool,
+}
 
 /// `config.json` in l8s's directory, which `l8s install` writes.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -152,6 +165,33 @@ impl Settings {
             file,
             dirs,
         }
+    }
+
+    /// The chart `--chart`, `L8S_CHART`, or config.json names, with its version; otherwise, for a
+    /// released l8s, built for `release`, that release's chart. An earlier l8s kept that default in
+    /// config.json, so a kept default, with its version, counts as none.
+    pub fn chart(&self, release: Option<&str>) -> Result<Chart, String> {
+        let kept_default =
+            self.chart.as_deref() == Some(RELEASED_CHART) && self.chart == self.file.chart;
+        if let Some(reference) = self.chart.clone().filter(|_| !kept_default) {
+            return Ok(Chart {
+                reference,
+                version: self.chart_version.clone(),
+                named: true,
+            });
+        }
+        let release = release.ok_or(
+            "this l8s is a development build, with no release's chart to install by default: name the chart with --chart, such as deploy/chart/lemonnetes in a clone of the repository",
+        )?;
+        let given = self
+            .chart_version
+            .clone()
+            .filter(|v| !kept_default || self.file.chart_version.as_ref() != Some(v));
+        Ok(Chart {
+            reference: RELEASED_CHART.to_owned(),
+            version: Some(given.unwrap_or_else(|| release.to_owned())),
+            named: false,
+        })
     }
 
     /// The process's own: its flags and variables, and the user's `config.json`.
