@@ -279,6 +279,58 @@ pub fn check_load(model: &str, options: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// `lemonade load` options that replace an engine's saved llama-server arguments, the chart's
+/// slots and cache flags among them, or save a load's own over them.
+const ENGINE_ARGS: [&str; 3] = ["--llamacpp-args", "--hrx-args", "--save-options"];
+
+/// Refuses a load of an engine's model, one of `engines`, with an option in `ENGINE_ARGS`.
+pub fn check_engine_load(
+    model: &str,
+    options: &[String],
+    engines: &BTreeSet<String>,
+) -> Result<(), String> {
+    if !engines.contains(model.strip_prefix("user.").unwrap_or(model)) {
+        return Ok(());
+    }
+    match options
+        .iter()
+        .map(|o| o.split_once('=').map_or(o.as_str(), |(name, _)| name))
+        .find(|name| ENGINE_ARGS.contains(name))
+    {
+        Some("--save-options") => Err(format!(
+            "l8s models load {model} --save-options would keep this load's options in place of the ones the chart gives this engine; set them in the chart's values, and upgrade"
+        )),
+        Some(option) => Err(format!(
+            "l8s models load {model} {option} would replace the arguments the chart gives this engine, its slots and its cache flags among them; set the model's llamacpp_args or hrx_args in the chart's values, and upgrade"
+        )),
+        None => Ok(()),
+    }
+}
+
+/// `check_engine_load` against the release's engines, which it lists only for an option it checks.
+pub async fn check_engine_load_live(
+    settings: &Settings,
+    model: &str,
+    options: &[String],
+) -> Result<(), String> {
+    if !options
+        .iter()
+        .any(|o| ENGINE_ARGS.contains(&o.split_once('=').map_or(o.as_str(), |(name, _)| name)))
+    {
+        return Ok(());
+    }
+    let client = settings.client(false).await?;
+    let engines = list_kind(
+        &Api::<ModelDeployment>::namespaced(client, &settings.namespace),
+        "ModelDeployments",
+    )
+    .await?
+    .into_iter()
+    .filter_map(|d| d.metadata.name)
+    .collect();
+    check_engine_load(model, options, &engines)
+}
+
 /// Runs `lemonade <args>` about `model` in Lemonade's pod, with its admin key, as `kubectl
 /// exec` would: on `host`, else on each host whose engines serve the model.
 pub async fn lemonade(
@@ -468,6 +520,32 @@ mod tests {
             check(&["--ctx-size", "8192", "--llamacpp-args=--cache-idle-slots"]),
             Err(cache.into())
         );
+    }
+
+    #[test]
+    fn a_load_of_an_engine_s_model_can_t_replace_or_save_its_arguments() {
+        let engines = BTreeSet::from(["lemonade-finance-1d7a02f7".to_owned()]);
+        let check = |model: &str, options: &[&str]| {
+            let options: Vec<String> = options.iter().map(|o| (*o).to_owned()).collect();
+            check_engine_load(model, &options, &engines)
+        };
+        assert_eq!(
+            check("lemonade-finance-1d7a02f7", &["--ctx-size", "8192"]),
+            Ok(())
+        );
+        assert_eq!(check("Qwen3-0.6B", &["--llamacpp-args", "-fa on"]), Ok(()));
+        for options in [
+            &["--llamacpp-args", "-fa on"][..],
+            &["--hrx-args=-fa on"],
+            &["--ctx-size", "8192", "--save-options"],
+        ] {
+            let refused = check("user.lemonade-finance-1d7a02f7", options).unwrap_err();
+            assert!(
+                refused.contains("the chart gives this engine; set")
+                    || refused.contains("the chart gives this engine, its slots"),
+                "{refused}"
+            );
+        }
     }
 
     #[test]
