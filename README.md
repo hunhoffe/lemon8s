@@ -33,7 +33,7 @@ export L8S_KEY=$(./l8s key create --user ana) && eval "$(./l8s env)"
 curl --cacert "$L8S_CA" "$OPENAI_BASE_URL/chat/completions" -H "Authorization: Bearer $OPENAI_API_KEY" -H "Content-Type: application/json" -d '{"model": "Qwen3-4B-Instruct-2507", "messages": [{"role": "user", "content": "Hello"}]}'
 ```
 
-On Windows, with Rancher Desktop installed, `l8s install` starts its Kubernetes. Before the last line, first run `.\l8s.exe forward` in a second PowerShell window, in the folder that holds `l8s.exe`; it serves the gateway at `localhost` until you close it:
+On Windows, with Rancher Desktop installed, `l8s install` starts its Kubernetes, and Rancher Desktop serves the gateway at `localhost`:
 
 ```powershell
 curl.exe -fsSL -o l8s.exe https://github.com/lemonade-sdk/lemonnetes/releases/download/v0.1.0-alpha/l8s-windows-amd64.exe

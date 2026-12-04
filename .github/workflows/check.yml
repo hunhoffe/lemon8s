@@ -572,9 +572,6 @@ jobs:
             { echo "::error::Try it no longer runs '$download' for this job to replace; update the job with it"; exit 1; }
           grep -qF "$install" "$script" ||
             { echo "::error::Try it no longer installs with '$install' as this job expects; update the job with it"; exit 1; }
-          forward="first run \`.\\l8s.exe forward\` in a second PowerShell window"
-          grep -qF "$forward" README.md ||
-            { echo "::error::Try it no longer says '$forward', which this job does in the background; update the job with it"; exit 1; }
           nerdctl --namespace k8s.io load < "$RUNNER_TEMP/windows/gateway.tar"
           # Try it starts a stopped Rancher Desktop, as after a person installs it; the image stays loaded.
           rdctl shutdown
@@ -584,7 +581,6 @@ jobs:
           [ "$(tr -d '\r' < "$values" | grep -c '^  image: ""$')" = 1 ]
           sed -i 's|^  image: ""\(\r\?\)$|  image: l8s-gateway:ci\1|' "$values"
           helm package deploy/chart/lemonnetes
-          "$RUNNER_TEMP/windows/l8s.exe" forward >"$RUNNER_TEMP/forward.log" 2>&1 &
           {
             echo "\$ErrorActionPreference = 'Stop'; \$PSNativeCommandUseErrorActionPreference = \$true"
             grep -vxF "$download" "$script"
