@@ -1,6 +1,6 @@
 # Proposal: several hosts
 
-Status: partly built. The chart's `hosts` serves from several hosts in one K3s cluster behind one gateway: each host runs a Lemonade of its own, gets its models and llama.cpp build as images from a registry on the server and from other hosts, and the gateway connects to the endpoint control verified and keeps each key on its engine ([design.md](../design.md#the-host-and-the-cluster), and the playbook's [Run it on several hosts](../playbooks/lemonade-on-kubernetes.md#run-it-on-several-hosts)). The rest, below, is on the [roadmap](../../ROADMAP.md#several-hosts): joining and leaving with one command, labels only an admin can set, the owner's clearance, conformance, and pausing.
+Status: on the [roadmap](../../ROADMAP.md#several-hosts). What's built, the chart's `hosts`, is in [design.md](../design.md#the-host-and-the-cluster) and the playbook's [Run it on several hosts](../playbooks/lemonade-on-kubernetes.md#run-it-on-several-hosts); this page covers the rest: joining and leaving with one command, labels only an admin can set, the owner's clearance, conformance, and pausing.
 
 ## The problem
 
@@ -80,13 +80,13 @@ A stream to a host that slept ends through the stream's read deadline: on chat c
 
 K3s's ServiceLB publishes node addresses, so the front door's address vanishes when its host sleeps. The front door is pinned to wired, always-on hosts, with ServiceLB's `enablelb` and `lbpool` node labels, MetalLB in L2 mode, or kube-vip; MetalLB documents ARP failures over Wi-Fi. The stable name comes from DNS, since corporate networks often filter mDNS.
 
-The ports to open between hosts: TCP 6443, 10250, 2379–2380, and 5001 (Spegel), and UDP 8472 and 51820–51821.
+Beyond the ports the playbook opens between hosts, several K3s servers also need TCP 2379–2380, for etcd, and WireGuard over IPv6 needs UDP 51821.
 
 ### Models as images
 
-Built: the download Job packs each file as one uncompressed, reproducible layer at Hugging Face's cache layout and pushes it to zot on the server, ahead of the pod templates that name it, and hosts mount models and llama.cpp builds as read-only image volumes, from other hosts through Spegel, then from zot ([design.md](../design.md#the-host-and-the-cluster)). The layer is uncompressed because gzip cost more to decompress than it saved on a 1 GbE LAN ([the evidence](#the-evidence)), and ModelPack and KitOps artifacts don't fit: containerd mounts a pure OCI artifact, the kind an ORAS push makes by default, empty ([containerd issue 11381](https://github.com/containerd/containerd/issues/11381), open).
+Hosts already mount models and llama.cpp builds as image volumes ([design.md](../design.md#the-host-and-the-cluster)). Each file's layer is uncompressed because gzip cost more to decompress than it saved on a 1 GbE LAN ([the evidence](#the-evidence)), and ModelPack and KitOps artifacts don't fit: containerd mounts a pure OCI artifact, the kind an ORAS push makes by default, empty ([containerd issue 11381](https://github.com/containerd/containerd/issues/11381), open).
 
-Still planned: the registry's egress capped with the `kubernetes.io/egress-bandwidth` annotation, so a late joiner's pull doesn't crowd prompts off the control-plane host's network link, and Dragonfly near 30 hosts.
+Planned: the registry's egress capped with the `kubernetes.io/egress-bandwidth` annotation, so a late joiner's pull doesn't crowd prompts off the control-plane host's network link, and Dragonfly near 30 hosts.
 
 ### The control-plane host
 
