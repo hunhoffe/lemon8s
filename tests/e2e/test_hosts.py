@@ -239,49 +239,57 @@ def test_a_host_whose_model_differs_from_its_pins_stops_and_a_copy_comes_from_th
         '[ -n "$f" ] && printf x >> "$f"'
     )
     subprocess.run(["docker", "exec", node, "sh", "-c", corrupt], check=True)
-    kubectl("scale", f"deploy/lemonade-{node}", "--replicas=1")
-    deadline = time.monotonic() + 300
-    exit_code = None
-    while exit_code is None and time.monotonic() < deadline:
-        time.sleep(2)
-        for pod in json.loads(
-            kubectl("get", "pods", "-l", f"l8s.io/host={node}", "-o", "json")
-        )["items"]:
-            for state in pod["status"].get("initContainerStatuses", []):
-                terminated = (state.get("lastState") or {}).get("terminated") or (
-                    state.get("state") or {}
-                ).get("terminated")
-                if terminated:
-                    exit_code = terminated["exitCode"]
-    assert exit_code == 2, "the import container stops at the pins"
-    logs = kubectl("logs", f"deploy/lemonade-{node}", "-c", "import", "--previous")
-    assert "differs from its pins" in logs, logs
-
-    scale(node, 0)
-    subprocess.run(
-        ["docker", "exec", node, "crictl", "rmi", f"{REGISTRY}/{MODEL_IMAGE}:{tag}"],
-        check=True,
-    )
-    # A pull before containerd collects the unpacked copy would use it again.
-    deadline = time.monotonic() + 120
-    while (
+    # A failure here still removes the damaged copy and starts the host, so later tests find it whole.
+    try:
+        kubectl("scale", f"deploy/lemonade-{node}", "--replicas=1")
+        deadline = time.monotonic() + 300
+        terminated = None
+        while terminated is None and time.monotonic() < deadline:
+            time.sleep(2)
+            for pod in json.loads(
+                kubectl("get", "pods", "-l", f"l8s.io/host={node}", "-o", "json")
+            )["items"]:
+                for state in pod["status"].get("initContainerStatuses", []):
+                    ended = (state.get("lastState") or {}).get("terminated") or (
+                        state.get("state") or {}
+                    ).get("terminated")
+                    terminated = ended or terminated
+        assert terminated, "the import container never ended"
+        assert terminated["exitCode"] == 2, terminated
+        assert "differs from its pins" in terminated.get("message", ""), terminated
+    finally:
+        scale(node, 0)
         subprocess.run(
             [
                 "docker",
                 "exec",
                 node,
-                "sh",
-                "-c",
-                f"find /var/lib/rancher/k3s/agent/containerd -path '*snapshots*' -name {GGUF} | grep -q .",
+                "crictl",
+                "rmi",
+                f"{REGISTRY}/{MODEL_IMAGE}:{tag}",
             ],
-            check=False,
-        ).returncode
-        == 0
-    ):
-        assert time.monotonic() < deadline, "containerd kept the corrupted copy"
-        time.sleep(2)
-    fetched = {layer: zot_gets(layer, address) for layer in layers}
-    scale(node, 1)
+            check=True,
+        )
+        # A pull before containerd collects the unpacked copy would use it again.
+        deadline = time.monotonic() + 120
+        while (
+            subprocess.run(
+                [
+                    "docker",
+                    "exec",
+                    node,
+                    "sh",
+                    "-c",
+                    f"find /var/lib/rancher/k3s/agent/containerd -path '*snapshots*' -name {GGUF} | grep -q .",
+                ],
+                check=False,
+            ).returncode
+            == 0
+        ):
+            assert time.monotonic() < deadline, "containerd kept the corrupted copy"
+            time.sleep(2)
+        fetched = {layer: zot_gets(layer, address) for layer in layers}
+        scale(node, 1)
     assert {layer: zot_gets(layer, address) for layer in layers} == fetched, (
         "the host fetched the model from the other host, not from zot"
     )
