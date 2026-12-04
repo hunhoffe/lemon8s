@@ -70,7 +70,7 @@ impl Runner {
         Tool::new(
             "run",
             format!(
-                "Runs a Python 3 program (language python) or a POSIX shell script (language shell) in a new sandbox with no network, no credentials, and no files from earlier calls, and returns its exit code, stdout, and stderr, each cut to its first {} KiB. It runs for at most {} s.",
+                "Runs a Python 3 program (language python) or a POSIX shell script (language shell) in a new sandbox with no network, no credentials, and no files from earlier calls, and returns its exit code, stdout, and stderr, each cut to its first {} KiB. It runs for at most {} s. It can't read the caller's files, so send what the program needs in its code. Python has its standard library and only what else the sandbox's image holds; with no network, nothing more can be installed.",
                 MAX_OUTPUT >> 10,
                 self.limit.as_secs()
             ),
