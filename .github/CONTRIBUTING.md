@@ -78,7 +78,7 @@ A pull request merges once the **Checks** job passes, which needs the checks in 
 
 ### The end-to-end tests, on the CPU
 
-Each job, on Linux in K3s, kind, k0s, minikube, RKE2, kubeadm, and k3d across hosts, started by [cluster.sh](scripts/cluster.sh), and on Windows in [Rancher Desktop](https://rancherdesktop.io), loads the gateway's image ([load-image.sh](scripts/load-image.sh), or `nerdctl` on Windows), installs it with the engines in [gateway.yaml](../tests/e2e/gateway.yaml) and [engines.json](../tests/e2e/engines.json), issues keys with `l8s` as a member of `l8s:operators`, reaches the gateway with `l8s env` and, without a load balancer, `l8s forward`, and checks:
+Each job, on Linux in K3s, kind, k0s, minikube, RKE2, kubeadm, and k3d across hosts, started by [cluster.sh](scripts/cluster.sh), and on Windows in [Rancher Desktop](https://rancherdesktop.io), loads the gateway's image that one build job makes for all of them ([load-image.sh](scripts/load-image.sh), or `nerdctl` on Windows), installs it with the engines in [gateway.yaml](../tests/e2e/gateway.yaml) and [engines.json](../tests/e2e/engines.json), issues keys with `l8s` as a member of `l8s:operators`, reaches the gateway with `l8s env` and, without a load balancer, `l8s forward`, and checks:
 
 - the chart's NetworkPolicy, by removing it to show other pods then get through, and restoring it; and the [playbook's](../docs/playbooks/lemonade-on-kubernetes.md#collect-its-metrics) metrics NetworkPolicy as written: a pod it admits reads `/metrics`, and another in its namespace stays out;
 - [the gateway's tests](../tests/e2e/test_gateway.py) and, with agent-sandbox, [the tools' tests](../tests/e2e/test_tools.py), over TLS;
@@ -102,10 +102,14 @@ The other Linux jobs on one host run every engine's tests.
 
 Three more jobs run install steps as written, with the pull request's chart, on the CPU, each checking the model's answer:
 
-- the README's [Try it](../README.md#try-it): its Linux steps on K3s, and its Windows steps in PowerShell in Rancher Desktop, with the Windows build job's image and CLI;
+- the README's [Try it](../README.md#try-it): its Linux steps on K3s, and its Windows steps in PowerShell in Rancher Desktop, with the build job's image and CLI;
 - the [demo playbook](../docs/playbooks/run-the-demo.md)'s steps, on kind: Open WebUI's answer, a program the code runner runs through `/mcp` with a person's key, and `demo.sh` reaching the gateway from its workspace.
 
 A pull request has no release to download, so the README's jobs put its own CLI where the download would leave it, and install its chart, packaged with its gateway's image pinned as the release pins it, in place of the release's. The jobs that run a playbook's commands upgrade with the pull request's chart in place of the release's too.
+
+### The build, and its cache
+
+One job builds the gateway's and the docs fetcher's images and the CLI for Linux and Windows, from the [Dockerfile](../crates/Dockerfile), whose stages compile the crates' dependencies in a layer of their own. It reads the layers that main's last build saved, so a pull request that changes no dependency compiles only the crates themselves; only builds of main save them, so a pull request can't change what another reads. The release's builds use no cache.
 
 ### The release's dry run
 

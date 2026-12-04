@@ -28,17 +28,27 @@ RUN apt-get update; \
     mkdir /opt/zig; \
     tar -xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1; \
     rm /tmp/zig.tar.xz; \
-    cargo install --locked --root /usr/local cargo-zigbuild@0.24.1 cargo-auditable@0.7.8
+    cargo install --locked --root /usr/local cargo-zigbuild@0.24.1 cargo-auditable@0.7.8 cargo-chef@0.1.78
 ENV PATH=/opt/zig:$PATH
 WORKDIR /src
+
+# The crates' manifests and lock, alone, so each build below compiles its dependencies in a layer that a change to
+# the sources alone leaves cached.
+FROM zigbuild AS recipe
 COPY . .
+RUN cargo chef prepare --recipe-path /recipe.json
 
 # Linked statically with musl, so the image holds nothing else. cargo-auditable records each binary's crates in
 # it, for the image's SBOM and for scanners.
 FROM zigbuild AS build
 ARG TARGETARCH
+COPY --from=recipe /recipe.json /
 RUN case $TARGETARCH in amd64) target=x86_64-unknown-linux-musl ;; arm64) target=aarch64-unknown-linux-musl ;; esac; \
+    echo "$target" > /target; \
     rustup target add "$target"; \
+    cargo chef cook --recipe-path /recipe.json --release --locked --zigbuild --target "$target" -p gateway -p runner
+COPY . .
+RUN target=$(cat /target); \
     cargo auditable zigbuild --release --locked --target "$target" -p gateway -p runner; \
     cp "target/$target/release/l8s-gateway" "target/$target/release/l8s-code-runner" /; \
     touch -d @0 /l8s-gateway /l8s-code-runner
@@ -46,9 +56,14 @@ RUN case $TARGETARCH in amd64) target=x86_64-unknown-linux-musl ;; arm64) target
 # Linked statically with musl, so it runs on any distribution.
 FROM zigbuild AS build-cli
 ARG TARGETARCH
-ARG L8S_VERSION
+COPY --from=recipe /recipe.json /
 RUN case $TARGETARCH in amd64) target=x86_64-unknown-linux-musl ;; arm64) target=aarch64-unknown-linux-musl ;; esac; \
+    echo "$target" > /target; \
     rustup target add "$target"; \
+    cargo chef cook --recipe-path /recipe.json --release --locked --zigbuild --target "$target" -p cli
+COPY . .
+ARG L8S_VERSION
+RUN target=$(cat /target); \
     cargo auditable zigbuild --release --locked --target "$target" -p cli; \
     cp "target/$target/release/l8s" /
 
@@ -56,7 +71,7 @@ FROM scratch AS cli
 COPY --from=build-cli /l8s /l8s
 
 FROM rust AS build-windows
-COPY --from=zigbuild /usr/local/bin/cargo-auditable /usr/local/bin/
+COPY --from=zigbuild /usr/local/bin/cargo-auditable /usr/local/bin/cargo-chef /usr/local/bin/
 RUN apt-get update; \
     apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64; \
     rm -rf /var/lib/apt/lists/*; \
@@ -66,6 +81,8 @@ RUN apt-get update; \
 ENV CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-C link-arg=-Wl,--no-insert-timestamp" \
     CARGO_PROFILE_RELEASE_STRIP=symbols
 WORKDIR /src
+COPY --from=recipe /recipe.json /
+RUN cargo chef cook --recipe-path /recipe.json --release --locked --target x86_64-pc-windows-gnu -p cli
 COPY . .
 ARG L8S_VERSION
 RUN cargo auditable build --release --locked -p cli --target x86_64-pc-windows-gnu
@@ -77,9 +94,12 @@ COPY --from=build-windows /src/target/x86_64-pc-windows-gnu/release/l8s.exe /l8s
 # LLD's --no-insert-timestamp.
 FROM zigbuild AS build-windows-arm64
 ENV CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_RUSTFLAGS="-C link-arg=-lunwind -C link-arg=-Wl,-Brepro"
-ARG L8S_VERSION
+COPY --from=recipe /recipe.json /
 RUN rustup target add aarch64-pc-windows-gnullvm; \
-    cargo auditable zigbuild --release --locked --target aarch64-pc-windows-gnullvm -p cli
+    cargo chef cook --recipe-path /recipe.json --release --locked --zigbuild --target aarch64-pc-windows-gnullvm -p cli
+COPY . .
+ARG L8S_VERSION
+RUN cargo auditable zigbuild --release --locked --target aarch64-pc-windows-gnullvm -p cli
 
 FROM scratch AS cli-windows-arm64
 COPY --from=build-windows-arm64 /src/target/aarch64-pc-windows-gnullvm/release/l8s.exe /l8s.exe

@@ -304,6 +304,7 @@ jobs:
 
   e2e-cpu:
     name: End-to-end on K3s, after an upgrade
+    needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 65
     env:
@@ -428,34 +429,68 @@ jobs:
         if: ${{ !success() }}
         run: KUBECONFIG=~/.config/l8s/kubeconfig bash .github/scripts/cluster-state.sh k3s
 
-  windows-builds:
-    name: Gateway image and CLI for Windows
+  build:
+    name: The gateway's and the docs fetcher's images, and the CLI for Linux and Windows
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
+    env:
+      # Only main's builds write the cache that every pull request reads.
+      SAVE_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Build the gateway's and the docs fetcher's images and the CLI for Windows, where the runner's Docker builds only Windows images
+      - name: BuildKit, as the Release workflow runs it
+        run: docker buildx create --use --driver docker-container --driver-opt "image=$(grep -om1 'docker.io/moby/buildkit:[^ ]*' .github/pins/Dockerfile)" --bootstrap
+
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/buildx-cache
+          key: buildx-${{ github.sha }}
+          restore-keys: buildx-
+
+      - name: Build them once, for every job that installs Lemonnetes
         run: |
-          mkdir "$RUNNER_TEMP/windows"
-          docker build -t l8s-gateway:ci crates
-          docker save l8s-gateway:ci -o "$RUNNER_TEMP/windows/gateway.tar"
-          docker build -t l8s-docs-fetch:ci deploy/docs-fetch
-          docker save l8s-docs-fetch:ci -o "$RUNNER_TEMP/windows/docs-fetch.tar"
-          docker build --target cli-windows --build-arg "L8S_VERSION=$(sed -n 's/^version: //p' deploy/chart/lemonnetes/Chart.yaml)" \
-            --output "type=local,dest=$RUNNER_TEMP/windows" crates
+          out=$RUNNER_TEMP/build
+          mkdir -p "$out"
+          build() {
+            local name=$1
+            shift
+            local cache=(--cache-from "type=local,src=$RUNNER_TEMP/buildx-cache/$name")
+            if [ "$SAVE_CACHE" = true ]; then
+              cache+=(--cache-to "type=local,dest=$RUNNER_TEMP/buildx-cache-new/$name,mode=max")
+            fi
+            docker buildx build "${cache[@]}" "$@"
+          }
+          build gateway -t l8s-gateway:ci --output "type=docker,dest=$out/gateway.tar" crates
+          build docs-fetch -t l8s-docs-fetch:ci --output "type=docker,dest=$out/docs-fetch.tar" deploy/docs-fetch
+          build cli --target cli --output "type=local,dest=$out" crates
+          build cli-windows --target cli-windows --build-arg "L8S_VERSION=$(sed -n 's/^version: //p' deploy/chart/lemonnetes/Chart.yaml)" \
+            --output "type=local,dest=$out" crates
+          echo "::notice title=timing::build took $SECONDS s"
+
+      - name: This build's cache, in place of the one it read
+        if: env.SAVE_CACHE == 'true'
+        run: |
+          rm -rf "$RUNNER_TEMP/buildx-cache"
+          mv "$RUNNER_TEMP/buildx-cache-new" "$RUNNER_TEMP/buildx-cache"
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: env.SAVE_CACHE == 'true'
+        with:
+          path: ${{ runner.temp }}/buildx-cache
+          key: buildx-${{ github.sha }}
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: windows
-          path: ${{ runner.temp }}/windows
+          name: build
+          path: ${{ runner.temp }}/build
           retention-days: 1
 
   e2e-windows:
     name: End-to-end on Windows, through Rancher Desktop
-    needs: windows-builds
+    needs: build
     runs-on: windows-2025
     timeout-minutes: 100
     steps:
@@ -529,15 +564,15 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: windows
-          path: ${{ runner.temp }}/windows
+          name: build
+          path: ${{ runner.temp }}/build
 
       - name: Load the images into Rancher Desktop, and put the CLI with the job's others
         run: |
-          nerdctl --namespace k8s.io load < "$RUNNER_TEMP/windows/gateway.tar"
-          nerdctl --namespace k8s.io load < "$RUNNER_TEMP/windows/docs-fetch.tar"
+          nerdctl --namespace k8s.io load < "$RUNNER_TEMP/build/gateway.tar"
+          nerdctl --namespace k8s.io load < "$RUNNER_TEMP/build/docs-fetch.tar"
           mkdir -p "$RUNNER_TEMP/bin"
-          cp "$RUNNER_TEMP/windows/l8s.exe" "$RUNNER_TEMP/bin/"
+          cp "$RUNNER_TEMP/build/l8s.exe" "$RUNNER_TEMP/bin/"
 
       - name: Install Lemonnetes and run the end-to-end tests
         uses: ./.github/actions/e2e-cpu # zizmor: ignore[self-repository] actionlint 1.7.12 rejects $/
@@ -570,7 +605,7 @@ jobs:
 
   readme-windows:
     name: The README's Windows steps, in Rancher Desktop
-    needs: windows-builds
+    needs: build
     runs-on: windows-2025
     timeout-minutes: 60
     steps:
@@ -586,10 +621,10 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: windows
-          path: ${{ runner.temp }}/windows
+          name: build
+          path: ${{ runner.temp }}/build
 
-      - name: Try it's Windows steps as written, in Windows PowerShell with Windows' own curl, with windows-builds' image and CLI, and this pull request's packaged chart through L8S_CHART, in place of the release's
+      - name: Try it's Windows steps as written, in Windows PowerShell with Windows' own curl, with the build job's image and CLI, and this pull request's packaged chart through L8S_CHART, in place of the release's
         timeout-minutes: 40
         run: |
           source .github/scripts/annotate-failures.sh
@@ -604,11 +639,11 @@ jobs:
             { echo "::error::Try it no longer runs '$download' for this job to replace; update the job with it"; exit 1; }
           grep -qF "$install" "$script" ||
             { echo "::error::Try it no longer installs with '$install' as this job expects; update the job with it"; exit 1; }
-          nerdctl --namespace k8s.io load < "$RUNNER_TEMP/windows/gateway.tar"
+          nerdctl --namespace k8s.io load < "$RUNNER_TEMP/build/gateway.tar"
           # Try it starts a stopped Rancher Desktop, as after a person installs it; the image stays loaded.
           rdctl shutdown
           # The CLI where the download leaves it, and the chart with the gateway's image pinned, as the release packages it.
-          cp "$RUNNER_TEMP/windows/l8s.exe" .
+          cp "$RUNNER_TEMP/build/l8s.exe" .
           values=deploy/chart/lemonnetes/values.yaml
           [ "$(tr -d '\r' < "$values" | grep -c '^  image: ""$')" = 1 ]
           sed -i 's|^  image: ""\(\r\?\)$|  image: l8s-gateway:ci\1|' "$values"
@@ -650,6 +685,7 @@ jobs:
 
   e2e-flavors:
     name: End-to-end on ${{ matrix.flavor }}
+    needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     strategy:
@@ -777,6 +813,7 @@ jobs:
 
   e2e-hosts:
     name: End-to-end across hosts, on k3d
+    needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -828,6 +865,7 @@ jobs:
 
   run-the-demo:
     name: The demo's steps, on kind on the CPU
+    needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -843,6 +881,11 @@ jobs:
       - name: Cluster
         timeout-minutes: 15
         run: bash .github/scripts/cluster.sh kind
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: build
+          path: ${{ runner.temp }}/build
 
       - name: Run the demo's steps as written, on the CPU path, with kind in place of K3s
         timeout-minutes: 40
@@ -873,14 +916,16 @@ jobs:
           for part in 'kubectl apply --server-side -f agent-sandbox.yaml' 'tools.enabled=true' 'helm install open-webui '; do
             grep -qF "$part" "$script" || { echo "::error::The demo's steps no longer run \"$part\" as this job expects; update the job with them"; exit 1; }
           done
-          # On the CPU, as the playbook's On the CPU says, with this pull request's chart and the gateway's image the job builds in place of the release's.
+          # On the CPU, as the playbook's On the CPU says, with this pull request's chart and the build job's gateway image and CLI in place of the release's.
           awk -v install="$install" -v agents="$agents" '
             $0 == install {$0 = "./l8s install --chart deploy/chart/lemonnetes --cpu --model Qwen3-0.6B --no-k3s --gateway-image l8s-gateway:dev"}
-            $0 == agents {$0 = "deploy/coder/demo.sh --distribution kind --workspace tests/e2e/workspace --build --release lemonade"}
+            $0 == agents {$0 = "deploy/coder/demo.sh --distribution kind --workspace tests/e2e/workspace --gateway-image l8s-gateway:dev --release lemonade"}
             {print}' "$script" | sed "s#$released#deploy/chart/lemonnetes#g" > "$script.ci"
-          docker build --target cli --output . crates
-          docker build -t l8s-gateway:dev crates
+          docker load -i "$RUNNER_TEMP/build/gateway.tar"
+          docker tag l8s-gateway:ci l8s-gateway:dev
+          install -m 755 "$RUNNER_TEMP/build/l8s" .
           kind load docker-image l8s-gateway:dev --name "$KIND_CLUSTER_NAME"
+          export PATH="$PWD:$PATH"
           (umask 077 && mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/l8s" && cp "$KUBECONFIG" "${XDG_CONFIG_HOME:-$HOME/.config}/l8s/kubeconfig")
           bash -euo pipefail "$script.ci"
 
@@ -924,7 +969,7 @@ jobs:
   checks:
     name: Checks
     if: always()
-    needs: [lint, rust, cli-windows, helm3, comment-slop, release-version, e2e-cpu, readme, windows-builds, e2e-windows, readme-windows, e2e-flavors, e2e-hosts, run-the-demo]
+    needs: [lint, rust, cli-windows, helm3, comment-slop, release-version, e2e-cpu, readme, build, e2e-windows, readme-windows, e2e-flavors, e2e-hosts, run-the-demo]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

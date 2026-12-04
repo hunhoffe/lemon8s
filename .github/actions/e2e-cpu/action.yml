@@ -12,7 +12,7 @@ inputs:
     description: The cluster cluster.sh started, for loading the gateway's image into it.
     default: ""
   gateway:
-    description: Build the gateway, install it with the engines in tests/e2e/engines.json, and test through it with keys from the CLI.
+    description: Install the gateway from the build job's image, with the engines in tests/e2e/engines.json, and test through it with keys from the CLI.
     default: "true"
   install-as:
     description: Who installs the chart, cluster-admin or namespace-admin, after a cluster admin applies the cluster-scoped objects as the playbook says.
@@ -42,7 +42,13 @@ runs:
         version: ${{ env.HELM_VERSION }}
         checksum-policy: required
 
-    - name: Build the gateway's and the docs fetcher's images and the CLI, load the images into the cluster, and write the gateway's values
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      if: inputs.gateway == 'true' && runner.os != 'Windows'
+      with:
+        name: build
+        path: ${{ runner.temp }}/build
+
+    - name: Load the build job's images into the cluster, put its CLI on PATH, and write the gateway's values
       if: inputs.gateway == 'true'
       shell: bash
       env:
@@ -53,14 +59,13 @@ runs:
         HOSTS: ${{ inputs.hosts }}
       run: |
         source .github/scripts/annotate-failures.sh 'images and values'
-        # On Windows, the job has already loaded the images and the CLI that a Linux job built.
+        # On Windows, the job has already loaded them.
         if [ "$RUNNER_OS" != Windows ]; then
-          docker build -t l8s-gateway:ci crates
-          docker build -t l8s-docs-fetch:ci deploy/docs-fetch
-          docker build --target cli --output "type=local,dest=$RUNNER_TEMP/bin" crates
+          docker load -i "$RUNNER_TEMP/build/gateway.tar"
+          docker load -i "$RUNNER_TEMP/build/docs-fetch.tar"
+          install -D -m 755 "$RUNNER_TEMP/build/l8s" "$RUNNER_TEMP/bin/l8s"
           bash .github/scripts/load-image.sh "$FLAVOR" l8s-gateway:ci
           bash .github/scripts/load-image.sh "$FLAVOR" l8s-docs-fetch:ci
-          echo "::notice title=timing::build and load took $SECONDS s"
         fi
         {
           echo "gateway: {enabled: true, image: l8s-gateway:ci}"
