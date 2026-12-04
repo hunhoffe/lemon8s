@@ -610,7 +610,7 @@ in Lemonade's JSON, and each role's pins, for sha256sum -c. */}}
 {{- /* As many slots as the gateway sends at once, each with the engine's whole context. */}}
 {{- $slots := printf "--parallel %d" (int $root.Values.engineParallel) }}
 {{- /* No host-memory prompt cache, which can restore one conversation into another (llama.cpp issue 27148). */}}
-{{- $cache := "--cache-ram 0 --no-cache-idle-slots" }}
+{{- $cache := "--cache-ram 0" }}
 {{- $_ := set $options "ctx_size" (mul $engine.ctxSize $root.Values.engineParallel) }}
 {{- $_ := set $options $argsOption (join " " (compact (list $args $cache $slots))) }}
 {{- end }}

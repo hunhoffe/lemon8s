@@ -496,7 +496,7 @@ tests:
           pattern: '"ctx_size": 16384'
       - matchRegex:
           path: data["engine-1.json"]
-          pattern: '"llamacpp_args": "--cache-ram 0 --no-cache-idle-slots --parallel 4"'
+          pattern: '"llamacpp_args": "--cache-ram 0 --parallel 4"'
       - matchRegex:
           path: data["defaults.json"]
           pattern: '"max_loaded_models": 2'
@@ -518,7 +518,7 @@ tests:
     asserts:
       - matchRegex:
           path: data["engine-0.json"]
-          pattern: '"llamacpp_args": "-fa on --cache-ram 0 --no-cache-idle-slots --parallel 4"'
+          pattern: '"llamacpp_args": "-fa on --cache-ram 0 --parallel 4"'
       - matchRegex:
           path: data["model-0.json"]
           pattern: '"llamacpp_args": "-fa on --cache-ram 0"'
@@ -628,7 +628,7 @@ tests:
     asserts:
       - matchRegex:
           path: data["engine-0.json"]
-          pattern: '"hrx_args": "-fa on --cache-ram 0 --no-cache-idle-slots --parallel 4"'
+          pattern: '"hrx_args": "-fa on --cache-ram 0 --parallel 4"'
       - matchRegex:
           path: data["engine-0.json"]
           pattern: '"ctx_size": 32768'
@@ -708,7 +708,7 @@ tests:
           pattern: '"labels": \[\n    "embeddings"\n  \],'
       - matchRegex:
           path: data["engine-1.json"]
-          pattern: '"ctx_size": 8192,\n    "llamacpp_args": "--cache-ram 0 --no-cache-idle-slots --parallel 4"'
+          pattern: '"ctx_size": 8192,\n    "llamacpp_args": "--cache-ram 0 --parallel 4"'
 
   - it: refuses a context for an engine whose recipe takes none
     template: download.yaml
