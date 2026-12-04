@@ -440,14 +440,22 @@ def test_get_says_which_methods_mcp_takes(gateway, keys):
     assert (status, headers["Allow"]) == (405, "POST, DELETE")
 
 
-def test_a_batch_or_a_method_tools_dont_need_is_refused(gateway, keys):
+def test_a_batch_or_a_method_tools_dont_need_is_refused_and_unserved_lists_are_empty(
+    gateway, keys
+):
     mcp = Mcp(gateway, keys["finance"]).start()
     status, _, messages = mcp.post([{"jsonrpc": "2.0", "id": 1, "method": "ping"}])
     assert status == 400 and messages[0]["error"]["message"].startswith(
         "batch_not_served"
     ), messages
-    refused = mcp.call("resources/list")
+    refused = mcp.call("completion/complete")
     assert refused["error"]["message"].startswith("method_not_served"), refused
+    for method, listed in [
+        ("prompts/list", "prompts"),
+        ("resources/list", "resources"),
+        ("resources/templates/list", "resourceTemplates"),
+    ]:
+        assert mcp.call(method)["result"] == {listed: []}, method
 
 
 def listed(gateway: Lemonade, key: str) -> list[str]:

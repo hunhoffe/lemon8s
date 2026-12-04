@@ -40,6 +40,14 @@ const METHODS: [&str; 6] = [
     "notifications/cancelled",
 ];
 
+/// List methods the gateway answers itself, each with its result's empty list: agentgateway
+/// declares prompts and resources, which no tool serves, so MCP 2025-11-25 has them listed, empty.
+const EMPTY_LISTS: [(&str, &str); 3] = [
+    ("prompts/list", "prompts"),
+    ("resources/list", "resources"),
+    ("resources/templates/list", "resourceTemplates"),
+];
+
 /// The headers of MCP's transport that go on as they came, in each direction.
 const SESSION: HeaderName = HeaderName::from_static("mcp-session-id");
 const VERSION: HeaderName = HeaderName::from_static("mcp-protocol-version");
@@ -50,6 +58,8 @@ const VERSION: HeaderName = HeaderName::from_static("mcp-protocol-version");
 struct Message {
     id: Value,
     tool: Option<String>,
+    /// For a list the gateway answers itself, its result's empty list.
+    empty: Option<&'static str>,
 }
 
 /// A JSON-RPC id, which is a string or a number: a client's id of any other shape is refused,
@@ -120,14 +130,22 @@ fn check(body: &[u8]) -> Result<Message, (Refusal, Value)> {
     let Some(method) = message.method.as_deref() else {
         let answers = message.result.is_some() != message.error.is_some();
         return if answers && message.id.is_some() && message.params.is_none() {
-            Ok(Message { id, tool: None })
+            Ok(Message {
+                id,
+                tool: None,
+                empty: None,
+            })
         } else {
             Err(refused(invalid(
                 "a message without a method is a response, with an id and a result or an error",
             )))
         };
     };
-    if !METHODS.contains(&method) {
+    let empty = EMPTY_LISTS
+        .iter()
+        .find(|(listed, _)| *listed == method)
+        .map(|(_, list)| *list);
+    if !METHODS.contains(&method) && empty.is_none() {
         return Err(refused(Refusal::new(
             StatusCode::BAD_REQUEST,
             "method_not_served",
@@ -151,7 +169,7 @@ fn check(body: &[u8]) -> Result<Message, (Refusal, Value)> {
     } else {
         None
     };
-    Ok(Message { id, tool })
+    Ok(Message { id, tool, empty })
 }
 
 /// The code of a refusal the gateway answered itself, for the requests counter.
@@ -410,6 +428,14 @@ impl Gateway {
             .map_err(|refusal| Box::new(refused(refusal.status, &refusal, &Value::Null)))?;
         let message = check(&received.body)
             .map_err(|(refusal, id)| refused(refusal.status, &refusal, &id))?;
+        if let Some(list) = message.empty {
+            let body = json!({"jsonrpc": "2.0", "id": message.id, "result": {list: []}});
+            return Err(Box::new(full(
+                StatusCode::OK,
+                "application/json",
+                body.to_string(),
+            )));
+        }
         let Some(tool) = &message.tool else {
             return Ok((received.body, message.id, None));
         };
@@ -765,7 +791,7 @@ mod tests {
         for (body, code) in refused {
             assert_eq!(check(body.as_bytes()).unwrap_err().0.code, code, "{body}");
         }
-        let unserved = br#"{"jsonrpc":"2.0","id":"r1","method":"prompts/list"}"#;
+        let unserved = br#"{"jsonrpc":"2.0","id":"r1","method":"prompts/get"}"#;
         assert_eq!(check(unserved).unwrap_err().1, json!("r1"));
         let zeros = format!("[{}0]", "0,".repeat(100_000));
         let call = format!(
@@ -1088,6 +1114,47 @@ mod tests {
             answer["result"]["structuredContent"]["error"],
             "this key already runs 2 tool calls; try again shortly"
         );
+        assert_eq!(
+            received.lock().unwrap().len(),
+            1,
+            "only initialize reached the tools"
+        );
+    }
+
+    #[tokio::test]
+    async fn prompts_and_resources_are_listed_empty_by_the_gateway() {
+        let (gateway, received) = gateway(StatusCode::OK).await;
+        gateway
+            .clone()
+            .handle(post(KEY, None, INITIALIZE))
+            .await
+            .unwrap();
+        for (body, list) in [
+            (
+                r#"{"jsonrpc":"2.0","id":3,"method":"prompts/list"}"#,
+                "prompts",
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":3,"method":"resources/list","params":{}}"#,
+                "resources",
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":3,"method":"resources/templates/list"}"#,
+                "resourceTemplates",
+            ),
+        ] {
+            let (status, answer) = answer(
+                gateway
+                    .clone()
+                    .handle(post(KEY, Some("session-1"), body))
+                    .await
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{answer}");
+            assert_eq!(answer["id"], 3);
+            assert_eq!(answer["result"], json!({list: []}));
+        }
         assert_eq!(
             received.lock().unwrap().len(),
             1,
