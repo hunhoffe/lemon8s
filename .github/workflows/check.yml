@@ -235,7 +235,13 @@ jobs:
         run: bash ../.github/scripts/cluster.sh kind
 
       - name: Control and the CLI against the API server
-        run: L8S_KUBECONFIG=$KUBECONFIG cargo test --workspace --locked --test kube -- --ignored
+        run: |
+          set -o pipefail
+          # Each failing test, with where it panicked and why, shows on the run's page too.
+          if ! L8S_KUBECONFIG=$KUBECONFIG cargo test --workspace --locked --test kube -- --ignored 2>&1 | tee "$RUNNER_TEMP/kube.log"; then
+            awk '/^thread .* panicked at /{test = $2; gsub("\047", "", test); at = $NF; sub(/:$/, "", at); getline why; print "::error title=" test " failed::" at ": " why}' "$RUNNER_TEMP/kube.log"
+            exit 1
+          fi
 
       - name: Licenses, advisories, and sources
         run: cargo deny --log-level error check --show-stats
