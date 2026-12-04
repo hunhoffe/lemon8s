@@ -312,8 +312,12 @@ fn full(status: StatusCode, content_type: &'static str, body: impl Into<Bytes>) 
     response
 }
 
+/// How long a client told the gateway or its engine isn't ready waits before trying again.
+const RETRY_UNAVAILABLE: HeaderValue = HeaderValue::from_static("5");
+
 /// A refusal in the shape `OpenAI` clients parse, or Anthropic's on the Messages API, whose type
-/// its clients read the status by and whose message carries the code.
+/// its clients read the status by and whose message carries the code. A 503 says when to retry,
+/// so clients' SDKs wait rather than give up after two quick tries.
 fn refused(refusal: &Refusal, anthropic: bool) -> Response<Body> {
     let body = if anthropic {
         let kind = match refusal.status {
@@ -330,7 +334,13 @@ fn refused(refusal: &Refusal, anthropic: bool) -> Response<Body> {
     } else {
         json!({"error": {"message": refusal.message, "type": "l8s", "code": refusal.code}})
     };
-    full(refusal.status, "application/json", body.to_string())
+    let mut response = full(refusal.status, "application/json", body.to_string());
+    if refusal.status == StatusCode::SERVICE_UNAVAILABLE {
+        response
+            .headers_mut()
+            .insert(RETRY_AFTER, RETRY_UNAVAILABLE);
+    }
+    response
 }
 
 /// The answer to kubelet's liveness probe, on the health port: `/livez` and nothing else, with no
@@ -1310,7 +1320,7 @@ mod tests {
         Checkpoint, Model, ModelDeployment, ModelDeploymentSpec, ModelSpec, ServiceRef, Session,
         SessionSpec, Tool, User, UserSpec,
     };
-    use control::{DEFAULT_MAX_SESSION_LIFETIME, Stores};
+    use control::{DEFAULT_MAX_SESSION_LIFETIME, ErrorCode, ErrorReply, Stores};
     use futures::stream::{self, StreamExt};
     use http::header::SET_COOKIE;
     use http_body_util::{Empty, StreamBody};
@@ -2904,6 +2914,37 @@ mod tests {
             let response = gateway.clone().handle(request).await.unwrap();
             assert_eq!(response.status(), status, "{shown}");
             assert_eq!(response.headers()[CONNECTION], "close", "{shown}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_request_refused_while_the_gateway_or_its_engine_isnt_ready_says_when_to_retry() {
+        let gateway = Arc::new(Gateway::new(
+            unlisted(),
+            "lemonade-key".to_owned(),
+            ROOMY,
+            IDLE,
+            PARALLEL,
+        ));
+        let request = Request::post("/v1/chat/completions")
+            .header(AUTHORIZATION, format!("Bearer {KEY}"))
+            .body(Full::new(Bytes::from_static(
+                br#"{"model": "Qwen3-0.6B", "messages": []}"#,
+            )))
+            .unwrap();
+        let response = gateway.handle(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.headers()[RETRY_AFTER], "5");
+        for anthropic in [false, true] {
+            let not_ready = Refusal::from(ErrorReply::from(ErrorCode::NotReady));
+            assert_eq!(refused(&not_ready, anthropic).headers()[RETRY_AFTER], "5");
+            let denied = Refusal::new(StatusCode::FORBIDDEN, "denied", "no");
+            assert!(
+                refused(&denied, anthropic)
+                    .headers()
+                    .get(RETRY_AFTER)
+                    .is_none()
+            );
         }
     }
 

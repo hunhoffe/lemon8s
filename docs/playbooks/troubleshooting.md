@@ -18,10 +18,10 @@ An error's `error.code` says why; on `/v1/messages`, the error has Anthropic's s
 | 405 | `method_not_allowed` | Send `/v1/models` as GET, `/mcp` as POST or DELETE, and other paths as POST |
 | 408, 413 | `body_timeout`, `body_too_large` | Send the body within 30 seconds, and under 16 MiB |
 | 429 | `engine_busy` | The engine has `engineParallel` requests running and 32 waiting, or one waited `gateway.slotWaitSeconds`, 300 by default; retry after `Retry-After` seconds |
-| 503 | `gateway_busy` | The gateway holds 128 MiB of request bodies, each counted twice, as read and as sent on; retry shortly |
+| 503 | `gateway_busy` | The gateway holds 128 MiB of request bodies, each counted twice, as read and as sent on; retry after `Retry-After` seconds |
 | 502 | `engine_unreachable`, `engine_timeout`, `engine_answer_truncated` | Lemonade stopped or hung; `l8s logs` shows why. `engine_answer_truncated` also means a JSON answer that isn't streamed passed 8 MiB: ask for less at once |
 | 502 | `engine_misconfigured` | Lemonade refused the gateway's key or didn't know the engine: after replacing Lemonade's keys, restart the gateway; see `l8s logs gateway` |
-| 503 | `deployment_not_ready`, `node_not_ready`, `not_ready`, `unavailable` | The engine or the gateway is starting or stopped; `l8s status` shows each engine's readiness, and why |
+| 503 | `deployment_not_ready`, `node_not_ready`, `not_ready`, `unavailable` | The engine or the gateway is starting or stopped; retry after `Retry-After` seconds, and `l8s status` shows each engine's readiness, and why |
 | 200 on `/mcp` | `unknown_tool`, `tool_serves_other_label`, `internet_tool_public_only` | A JSON-RPC error starting with the code: the Tool doesn't exist or is refused, isn't approved for one of the key's tags, or reaches the internet and the key has tags. `kubectl -n lemonade get tools` shows Tools' tags |
 | 400 on `/mcp` | `batch_not_served`, `method_not_served`, `invalid_message` | Send one JSON-RPC message per request, of the methods the message lists |
 | 404, 503 on `/mcp` | `tools_not_enabled`, `no_tools` | [Turn tools on](shared-tools.md#turn-tools-on), or no Tool is served yet, as `kubectl -n lemonade get tools` shows |
