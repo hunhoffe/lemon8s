@@ -943,7 +943,7 @@ done < /etc/lemonade/{{ $list }}
 {{- range $images.models }}{{ $expected = append $expected .path }}{{ end }}
 {{- range $images.builds }}{{ $expected = append $expected .path }}{{ end }}
 - name: push
-  image: {{ .Values.registry.orasImage }}
+  image: {{ .Values.registry.oras.image }}
   command:
     - sh
     - -c

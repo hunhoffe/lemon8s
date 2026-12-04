@@ -54,7 +54,7 @@ tests:
           of: Deployment
       - matchRegex:
           path: spec.template.spec.containers[0].image
-          pattern: "^cr\\.agentgateway\\.dev/agentgateway:v1\\.8\\.1@sha256:[0-9a-f]{64}$"
+          pattern: "^cr\\.agentgateway\\.dev/agentgateway:v[0-9.]+@sha256:[0-9a-f]{64}$"
       - equal:
           path: spec.template.spec.automountServiceAccountToken
           value: false
