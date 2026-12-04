@@ -13,7 +13,7 @@ What's planned after the first release; [docs/design.md](docs/design.md) describ
 - **Several CPU architectures:** when a team brings arm64 and x86-64 hosts ([#78](https://github.com/lemonade-sdk/lemonnetes/issues/78)).
 - **ModelScope:** when a team's model is only there ([#79](https://github.com/lemonade-sdk/lemonnetes/issues/79)).
 - **The rest of RFC #34:** admin-set trust and owner labels, with the owner's consent; conformance; a Lemonade key per trust group; workloads kept off workstations; noticing a lost host, and saying why a label has no engine; an encrypted datastore with off-host snapshots; and the registry's egress capped. When hosts join without an operator, or a workstation joins ([#34](https://github.com/lemonade-sdk/lemonnetes/issues/34), [proposal](docs/proposals/several-hosts.md)).
-- **Several kinds of hosts:** discrete GPUs, GPUs told apart by family, routing by measured speed, and NPU nodes once a DRA driver supports them; when a host has GPUs of two families.
+- **Several kinds of hosts:** discrete GPUs, GPUs told apart by family, routing by measured speed, and NPU nodes once a DRA driver supports them; when a host has GPUs of two families ([upstream: #9](https://github.com/lemonade-sdk/lemonnetes/issues/9)).
 - **Models larger than one host:** split by layers over llama.cpp's RPC back end, which has no authentication and [must never run on an open network](https://github.com/ggml-org/llama.cpp/tree/master/tools/rpc), so on a private network; when a team needs one.
 
 ## Tools and agents
@@ -48,12 +48,12 @@ What's planned after the first release; [docs/design.md](docs/design.md) describ
 - **Engine flags:** `-fa on` on every engine, and `-b 2048 -ub 2048` on mixture-of-experts models; next release.
 - **Engines as their own pods:** scaled to zero by KEDA; when a host's engines don't fit its GPU's memory, or labels mustn't trust each other's engines ([#32](https://github.com/lemonade-sdk/lemonnetes/issues/32), [proposal](docs/proposals/engine-pods.md)).
 - **GPU memory that Kubernetes counts:** when Kubernetes places an engine, or a host spills ([proposal](docs/proposals/gpu-memory-ledger.md)).
-- **A prompt cache per Session:** when an engine takes a per-request cache key.
+- **A prompt cache per Session:** when an engine takes a per-request cache key ([upstream: #9](https://github.com/lemonade-sdk/lemonnetes/issues/9)).
 - **Lemonade's router within a label:** when a team asks.
 - **One copy of the weights for all engines:** when llama.cpp loads from dma-buf.
-- **ROCm with udmabuf:** with Linux 7.2 or later.
+- **ROCm with udmabuf:** with Linux 7.2 or later ([upstream: #9](https://github.com/lemonade-sdk/lemonnetes/issues/9)).
 - **Private models and a revision pin:** when Lemonade accepts a pin.
-- **From Lemonade, as it adds them:** a user per engine; Lemonade's keys kept from its engines; Lemonade noticing a stopped engine; verified engine builds and a signed Lemonade image; and a metrics-only key for Lemonade.
+- **From Lemonade, as it adds them:** a user per engine; Lemonade's keys kept from its engines; Lemonade noticing a stopped engine; verified engine builds and a signed Lemonade image; and a metrics-only key for Lemonade ([upstream: #9](https://github.com/lemonade-sdk/lemonnetes/issues/9)).
 
 ## Windows
 
