@@ -186,6 +186,20 @@ tests:
           path: spec.template.spec.containers[0].env
           content: {name: L8S_ENGINE_PARALLEL, value: "4"}
 
+  - it: gives the gateway its default timeouts when an upgrade's reused values lack them
+    template: gateway.yaml
+    documentIndex: 3
+    set:
+      gateway.slotWaitSeconds: null
+      gateway.headersTimeoutSeconds: null
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: L8S_SLOT_WAIT_SECONDS, value: "300"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: L8S_HEADERS_TIMEOUT_SECONDS, value: "600"}
+
   - it: admits other pods to the gateway's TLS port alone, and lets it reach only DNS, Lemonade, and the API server
     template: networkpolicy.yaml
     documentIndex: 1

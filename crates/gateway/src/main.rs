@@ -116,15 +116,16 @@ fn run_to_end<T>(runtime: Runtime, flush: WorkerGuard, work: impl Future<Output 
     ended
 }
 
-/// A setting the chart passes in the environment, or `default` without one.
+/// A setting the chart passes in the environment, or `default` without one or with an empty one, as
+/// a chart renders a value missing from an upgrade's `--reuse-values`.
 fn setting<T>(name: &str, default: Option<T>) -> Result<T, String>
 where
     T: std::str::FromStr,
     T::Err: std::fmt::Display,
 {
     match std::env::var(name) {
-        Ok(text) => text.parse().map_err(|e| format!("{name}: {e}")),
-        Err(_) => default.ok_or_else(|| format!("{name} is unset")),
+        Ok(text) if !text.is_empty() => text.parse().map_err(|e| format!("{name}: {e}")),
+        _ => default.ok_or_else(|| format!("{name} is unset")),
     }
 }
 
