@@ -48,6 +48,10 @@ runs:
         version: ${{ env.HELM_VERSION }}
         checksum-policy: required
 
+    - name: The tests' Python packages, pinned by hash
+      shell: bash
+      run: python -m pip install --require-hashes -r tests/requirements.txt
+
     - name: Load the build job's images, which the job downloaded, into the cluster, put its CLI on PATH, and write the gateway's values
       if: inputs.gateway == 'true'
       shell: bash
@@ -294,7 +298,6 @@ runs:
         GATEWAY: ${{ inputs.gateway }}
       run: |
         source .github/scripts/annotate-failures.sh 'Lemonade tests'
-        python -m pip install --require-hashes -r tests/requirements.txt
         export OPENAI_BASE_URL=http://localhost:13308/v1
         OPENAI_API_KEY=$(kubectl -n lemonade get secret lemonade-api-key -o jsonpath='{.data.api-key}' | base64 -d)
         export OPENAI_API_KEY
