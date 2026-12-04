@@ -2,9 +2,11 @@
 docs fetcher, for public keys, which reaches only the hosts it lists."""
 
 import concurrent.futures
+import http.client
 import json
 import subprocess
 import time
+import urllib.parse
 
 import pytest
 from conftest import Lemonade, kubectl
@@ -241,6 +243,42 @@ def claimed_sandboxes() -> dict[str, str]:
     }
 
 
+def run_seconds() -> int:
+    """How long the code runner lets one program run."""
+    return int(
+        kubectl(
+            "get",
+            "deploy/lemonade-code-runner",
+            "-o",
+            'jsonpath={.spec.template.spec.containers[0].env[?(@.name=="L8S_RUN_SECONDS")].value}',
+        )
+    )
+
+
+def new_claims(earlier: set[str], count: int) -> dict[str, str]:
+    """Waits up to 60 s for `count` sandboxes claimed since `earlier`, each claimed only once the
+    gateway has admitted its call.
+
+    Args:
+        earlier: The claimed sandboxes before the calls.
+        count: How many new ones to wait for.
+
+    Returns:
+        The new ones, by name, to their caller's kind.
+    """
+    deadline = time.monotonic() + 60
+    while True:
+        ours = {
+            name: kind
+            for name, kind in claimed_sandboxes().items()
+            if name not in earlier
+        }
+        if len(ours) >= count:
+            return ours
+        assert time.monotonic() < deadline, f"{len(ours)} of {count} sandboxes came up"
+        time.sleep(0.5)
+
+
 def test_a_sandbox_carries_the_callers_kind_from_the_gateway_never_the_client(
     gateway, keys
 ):
@@ -249,70 +287,64 @@ def test_a_sandbox_carries_the_callers_kind_from_the_gateway_never_the_client(
     mcp = Mcp(gateway, keys["finance"], {"l8s-caller-kind": "person"}).start()
     with concurrent.futures.ThreadPoolExecutor(1) as pool:
         running = pool.submit(mcp.run, "shell", "sleep 8")
-        deadline = time.monotonic() + 60
-        ours = {}
-        while not ours:
-            assert time.monotonic() < deadline, "no sandbox came up"
-            ours = {
-                name: kind
-                for name, kind in claimed_sandboxes().items()
-                if name not in earlier
-            }
-            time.sleep(0.5)
+        ours = new_claims(earlier, 1)
         assert ran(running.result())["exitCode"] == 0
     assert list(ours.values()) == ["unknown"], ours
 
 
 def test_a_call_whose_client_leaves_has_its_sandbox_deleted_at_once(gateway, keys):
-    runs_for = int(
-        kubectl(
-            "get",
-            "deploy/lemonade-code-runner",
-            "-o",
-            'jsonpath={.spec.template.spec.containers[0].env[?(@.name=="L8S_RUN_SECONDS")].value}',
-        )
-    )
+    runs_for = run_seconds()
     mcp = Mcp(gateway, keys["finance"]).start()
-    started = time.monotonic()
-    with pytest.raises(TimeoutError):
-        mcp.post(
-            {
-                "jsonrpc": "2.0",
-                "id": 5,
-                "method": "tools/call",
-                "params": {
-                    "name": RUN,
-                    "arguments": {
-                        "language": "shell",
-                        "code": f"sleep {runs_for + 20}",
-                    },
-                },
+    earlier = set(claimed_sandboxes())
+    request = gateway.request(
+        "/mcp",
+        {
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": RUN,
+                "arguments": {"language": "shell", "code": f"sleep {runs_for + 20}"},
             },
-            timeout=2,
-        )
+        },
+        key=keys["finance"],
+    )
+    request.add_header("Accept", "application/json, text/event-stream")
+    request.add_header("Mcp-Session-Id", mcp.session)
+    url = urllib.parse.urlsplit(request.full_url)
+    connection = http.client.HTTPSConnection(
+        url.hostname, url.port, context=gateway.context
+    )
+    connection.request("POST", url.path, request.data, dict(request.header_items()))
+    new_claims(earlier, 1)
+    # The program has started; the client leaves while it runs.
+    started = time.monotonic()
+    connection.close()
     # Sooner than the program could run out of time, so only the client's leaving explains it.
     deadline = started + runs_for - 1
-    assert deadline > time.monotonic() + 2, runs_for
     while kubectl("-n", SANDBOXES, "get", "sandboxclaims", "-o", "name").strip():
         assert time.monotonic() < deadline, "a left call's sandbox ran on"
         time.sleep(0.5)
 
 
 def test_a_key_runs_at_most_two_tool_calls_at_once(gateway, keys):
-    mcp = Mcp(gateway, keys["finance"]).start()
+    # The gateway admits a call before the code runner claims its sandbox, so two claimed
+    # sandboxes mean two admitted calls, which run until their programs end.
+    third = Mcp(gateway, keys["finance"]).start()
+    earlier = set(claimed_sandboxes())
     call = {
         "name": RUN,
-        "arguments": {"language": "shell", "code": "sleep 6"},
+        "arguments": {"language": "shell", "code": f"sleep {run_seconds() - 2}"},
     }
-    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
         running = [
             pool.submit(
                 lambda: Mcp(gateway, keys["finance"]).start().call("tools/call", call)
             )
             for _ in range(2)
         ]
-        time.sleep(2)
-        status, _, messages = mcp.post(
+        new_claims(earlier, 2)
+        status, _, messages = third.post(
             {"jsonrpc": "2.0", "id": 99, "method": "tools/call", "params": call}
         )
         assert status == 429, messages
@@ -345,14 +377,7 @@ def test_a_program_that_exits_before_reading_all_its_code_reports_its_exit(
 def test_a_program_out_of_time_returns_what_it_wrote_until_then(
     gateway, keys, language, code
 ):
-    runs_for = int(
-        kubectl(
-            "get",
-            "deploy/lemonade-code-runner",
-            "-o",
-            'jsonpath={.spec.template.spec.containers[0].env[?(@.name=="L8S_RUN_SECONDS")].value}',
-        )
-    )
+    runs_for = run_seconds()
     response = (
         Mcp(gateway, keys["finance"])
         .start()
