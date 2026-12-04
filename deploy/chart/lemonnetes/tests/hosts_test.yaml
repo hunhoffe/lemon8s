@@ -193,7 +193,7 @@ tests:
           path: spec.template.spec.initContainers[0].command[2]
           pattern: 'for model in /etc/lemonade/model-\*.json /etc/lemonade/engine-\*.json; do\n *\[ -e "\$model" \] \|\| continue'
 
-  - it: checks every pin before Lemonade starts, after registering the host's models offline
+  - it: checks every pin before Lemonade starts, after registering the host's models offline, and puts a failure's last lines in the container's terminated message
     template: deployment.yaml
     documentIndex: 1
     asserts:
@@ -206,6 +206,9 @@ tests:
       - matchRegex:
           path: spec.template.spec.initContainers[0].command[2]
           pattern: sha256sum --strict --quiet -c
+      - equal:
+          path: spec.template.spec.initContainers[0].terminationMessagePolicy
+          value: FallbackToLogsOnError
 
   - it: lets the scale Job start every host's Lemonade, and stops none
     template: scale.yaml
