@@ -28,8 +28,6 @@ defaults:
 env:
   HELM_VERSION: v4.3.2
   HELM_SHA256: d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983
-  # Never trivy-action, setup-trivy, or Trivy 0.69.4 to 0.69.6, which were compromised.
-  TRIVY: docker.io/aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
 
 jobs:
   images:
@@ -62,7 +60,7 @@ jobs:
             echo ---
           done > "$RUNNER_TEMP/rendered.yaml"
           # The gateway's and the docs fetcher's images are empty in values.yaml until a release pins the ones it built.
-          images=$(docker run --rm -i docker.io/mikefarah/yq:4.54.3@sha256:7834187596ad56fd5a81436114e0b0b9dd54c91bb43946d1f7145b2be5f9c3d2 \
+          images=$(docker run --rm -i "$(grep -om1 'docker.io/mikefarah/yq:[^ ]*' .github/pins/Dockerfile)" \
             -N '.. | select(has("containers")) | (.containers[], .initContainers[]?) | .image' < "$RUNNER_TEMP/rendered.yaml" |
             grep -vE '/l8s-(gateway|docs-fetch):' | sort -u)
           echo "$images"
@@ -81,12 +79,16 @@ jobs:
       matrix:
         image: ${{ fromJSON(needs.images.outputs.images) }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: HIGH and CRITICAL vulnerabilities with a fix, by Trivy
         id: trivy
         env:
           IMAGE: ${{ matrix.image }}
         run: |
-          docker run --rm -v "$RUNNER_TEMP:/out" "$TRIVY" \
+          docker run --rm -v "$RUNNER_TEMP:/out" "$(grep -om1 'docker.io/aquasec/trivy:[^ ]*' .github/pins/Dockerfile)" \
             image --quiet --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --format sarif --output /out/trivy.sarif "$IMAGE"
           # One category per image, so each image's results replace only its own.
           repository=${IMAGE%%:*}
@@ -118,5 +120,5 @@ jobs:
         env:
           IMAGE: ${{ matrix.image }}
         run: |
-          docker run --rm -v "$PWD/.github/trivyignore.yaml:/trivyignore.yaml:ro" "$TRIVY" \
+          docker run --rm -v "$PWD/.github/trivyignore.yaml:/trivyignore.yaml:ro" "$(grep -om1 'docker.io/aquasec/trivy:[^ ]*' .github/pins/Dockerfile)" \
             image --quiet --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --ignorefile /trivyignore.yaml --exit-code 1 "$IMAGE"
