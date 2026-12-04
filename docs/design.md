@@ -231,7 +231,7 @@ Lemonnetes's decisions read its own Users and Sessions, and no existing proxy ma
 
 Lemonnetes's gateway could give way to agentgateway and the llm-d router once llama.cpp takes a cache key per request, and agentgateway ends a revoked key's answers in flight with an error event.
 
-On a Strix Halo's GPU, the gateway added 0.7 ms at the median to a streamed request's first event, one request at a time ([findings](findings.md#on-a-strix-halos-gpu-the-gateway-added-07-ms-at-the-median-to-a-streamed-requests-first-event-tls-handshake-included)). A comparison with Agent Router (formerly Envoy AI Gateway) v1.3.0 on the same host comes after the release.
+On a Strix Halo's GPU, the gateway added 0.7 ms at the median to a streamed request's first event, one request at a time ([findings](findings.md#on-a-strix-halos-gpu-the-gateway-added-07-ms-at-the-median-to-a-streamed-requests-first-event-tls-handshake-included)).
 
 ### HTTPS, and what trusting its certificate means (on main)
 
