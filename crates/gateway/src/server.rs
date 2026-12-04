@@ -46,12 +46,13 @@ const MAX_BODY: usize = 16 << 20;
 const MAX_ANSWER: usize = 8 << 20;
 const BODY_TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-/// Lemonade sends the headers of an answer that isn't streamed only once it's done.
-const HEADERS_TIMEOUT: Duration = Duration::from_secs(600);
-/// How long a Messages API stream may go without a byte from its engine, unless the idle timeout
-/// is longer: Lemonade's converter drops its own heartbeats there, so a prefill sends nothing at
-/// all. As long as an answer that isn't streamed gets.
-const MESSAGES_SILENCE: Duration = HEADERS_TIMEOUT;
+/// How long an answer that isn't streamed may take to load, prefill, and generate, unless the chart
+/// sets another: Lemonade sends its headers only once it's done.
+pub const HEADERS_TIMEOUT: Duration = Duration::from_secs(600);
+/// How long an admitted request waits for one of its engine's slots, unless the chart sets another:
+/// long enough for a model's load and a long answer ahead of it, such as an agent's side request
+/// behind its own main turn.
+pub const SLOT_WAIT: Duration = Duration::from_secs(300);
 /// How often a Messages API stream gets a ping while its engine is silent between events.
 const PING_EVERY: Duration = Duration::from_secs(1);
 const PING: &[u8] = b"event: ping\ndata: {\"type\": \"ping\"}\n\n";
@@ -165,6 +166,12 @@ pub struct Gateway {
     body_budget_size: u32,
     /// How long a streamed answer may be silent before it ends as not whole.
     idle_timeout: Duration,
+    /// How long an answer that isn't streamed gets until its headers, and a Messages API stream
+    /// gets of silence: Lemonade's converter drops its own heartbeats there, so a prefill sends
+    /// nothing at all.
+    headers_timeout: Duration,
+    /// How long an admitted request waits for a slot.
+    slot_wait: Duration,
     /// Requests each engine works on at once: its llama-server's slots, which the chart sets.
     engine_parallel: usize,
     client: Client<HttpConnector, BoxBody<Bytes, Infallible>>,
@@ -360,6 +367,8 @@ impl Gateway {
             body_budget: Arc::new(Semaphore::new(body_budget as usize)),
             body_budget_size: body_budget,
             idle_timeout,
+            headers_timeout: HEADERS_TIMEOUT,
+            slot_wait: SLOT_WAIT,
             engine_parallel,
             // Lemonade closes a connection after a streamed answer though it says keep-alive, so a
             // reused one can fail a request already sent.
@@ -371,6 +380,15 @@ impl Gateway {
             metrics: Arc::default(),
             tools: None,
         }
+    }
+
+    /// Gives an answer that isn't streamed `headers_timeout` until its headers, and an admitted
+    /// request `slot_wait` for a slot.
+    #[must_use]
+    pub fn with_waits(mut self, headers_timeout: Duration, slot_wait: Duration) -> Self {
+        self.headers_timeout = headers_timeout;
+        self.slot_wait = slot_wait;
+        self
     }
 
     /// Serves `/mcp` through agentgateway at `url`, if there is one.
@@ -822,7 +840,7 @@ impl Gateway {
             } => (candidate, place, running),
         };
         let waiting = Instant::now();
-        let Ok(Ok(running)) = tokio::time::timeout(BODY_TIMEOUT, running.acquire_owned()).await
+        let Ok(Ok(running)) = tokio::time::timeout(self.slot_wait, running.acquire_owned()).await
         else {
             return Ok(busy());
         };
@@ -859,7 +877,7 @@ impl Gateway {
             Refusal::new(StatusCode::BAD_GATEWAY, code, message)
         };
         let response =
-            match tokio::time::timeout(HEADERS_TIMEOUT, self.client.request(upstream)).await {
+            match tokio::time::timeout(self.headers_timeout, self.client.request(upstream)).await {
                 Ok(Ok(response)) => response,
                 Ok(Err(_)) => {
                     return Err(unreachable(
@@ -926,7 +944,7 @@ impl Gateway {
             };
             if streamed {
                 let (silence, pings) = if route == Route::Messages {
-                    (self.idle_timeout.max(MESSAGES_SILENCE), true)
+                    (self.idle_timeout.max(self.headers_timeout), true)
                 } else {
                     (self.idle_timeout, false)
                 };
@@ -2489,6 +2507,66 @@ mod tests {
             "l8s_gateway_certificate_expiration_timestamp_seconds 4949673406",
         ] {
             assert!(text.lines().any(|line| line == sample), "{sample}\n{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_request_waits_for_a_slot_as_long_as_the_slot_wait_and_no_longer() {
+        let (control, _sessions, engine) = control();
+        let engine = tokio::net::TcpListener::from_std(engine).unwrap();
+        let wait = Duration::from_millis(1500);
+        let gateway = Arc::new(
+            Gateway::new(control, "lemonade-key".to_owned(), ROOMY, IDLE, 1)
+                .with_waits(HEADERS_TIMEOUT, wait),
+        );
+        let request = || {
+            Request::post("/v1/chat/completions")
+                .header(AUTHORIZATION, format!("Bearer {KEY}"))
+                .body(Full::new(Bytes::from_static(
+                    br#"{"model": "Qwen3-0.6B", "messages": [], "stream": true}"#,
+                )))
+                .unwrap()
+        };
+        let end = b"e\r\ndata: [DONE]\n\n\r\n0\r\n\r\n";
+        // The slot's holder streams for half the wait, then past it.
+        for held_past_the_wait in [false, true] {
+            let holder = tokio::spawn(gateway.clone().handle(request()));
+            let (mut first, _) = engine.accept().await.unwrap();
+            received(&mut first).await;
+            first
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n")
+                .await
+                .unwrap();
+            let holder = holder.await.unwrap().unwrap();
+            let streamed = tokio::spawn(holder.into_body().collect());
+            let started = Instant::now();
+            let second = tokio::spawn(gateway.clone().handle(request()));
+            let answered = if held_past_the_wait {
+                let refused = second.await.unwrap().unwrap();
+                let waited = started.elapsed();
+                assert!(waited >= wait && waited < wait * 2, "{waited:?}");
+                assert_eq!(refused.headers()[RETRY_AFTER], "1");
+                first.write_all(end).await.unwrap();
+                refused
+            } else {
+                tokio::time::sleep(wait / 2).await;
+                first.write_all(end).await.unwrap();
+                let (mut socket, _) = engine.accept().await.unwrap();
+                received(&mut socket).await;
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: 14\r\n\r\ndata: [DONE]\n\n")
+                    .await
+                    .unwrap();
+                second.await.unwrap().unwrap()
+            };
+            let expected = if held_past_the_wait {
+                StatusCode::TOO_MANY_REQUESTS
+            } else {
+                StatusCode::OK
+            };
+            assert_eq!(answered.status(), expected);
+            answered.into_body().collect().await.unwrap();
+            streamed.await.unwrap().unwrap();
         }
     }
 
