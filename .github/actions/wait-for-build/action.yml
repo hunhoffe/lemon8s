@@ -1,0 +1,50 @@
+name: Wait for the build
+description: Wait for this run's build job and download its images and CLIs, or stop as soon as the build or a quick check fails.
+
+inputs:
+  build:
+    description: The build job's name.
+    required: true
+  checks:
+    description: The quick checks' job names, one per line, whose failure stops this job too.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Wait for the build, and stop if it or a quick check fails
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        BUILD: ${{ inputs.build }}
+        CHECKS: ${{ inputs.checks }}
+      run: |
+        source .github/scripts/annotate-failures.sh 'wait for the build'
+        deadline=$((SECONDS + 1800))
+        while :; do
+          jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | [.name, .status, (.conclusion // "")] | @tsv')
+          while IFS= read -r name; do
+            [ -n "$name" ] || continue
+            state=$(awk -F '\t' -v name="$name" '$1 == name {print $2 "/" $3}' <<< "$jobs")
+            case $state in
+              "") echo "::error::this run has no job named '$name'"; exit 1 ;;
+              completed/failure | completed/cancelled | completed/timed_out)
+                echo "::error::$name ended with ${state#completed/}, so this job stops too"
+                exit 1
+                ;;
+            esac
+          done <<< "$BUILD"$'\n'"$CHECKS"
+          state=$(awk -F '\t' -v name="$BUILD" '$1 == name {print $2 "/" $3}' <<< "$jobs")
+          [ "$state" = completed/success ] && break
+          if [ "$SECONDS" -ge "$deadline" ]; then
+            echo "::error::the build didn't finish within 30 minutes"
+            exit 1
+          fi
+          sleep 15
+        done
+
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: build
+        path: ${{ runner.temp }}/build
