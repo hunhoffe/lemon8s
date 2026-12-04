@@ -281,7 +281,12 @@ pub fn check_load(model: &str, options: &[String]) -> Result<(), String> {
 
 /// `lemonade load` options that replace an engine's saved llama-server arguments, the chart's
 /// slots and cache flags among them, or save a load's own over them.
-const ENGINE_ARGS: [&str; 3] = ["--llamacpp-args", "--hrx-args", "--save-options"];
+const ENGINE_ARGS: [&str; 4] = [
+    "--llamacpp-args",
+    "--hrx-args",
+    "--rocmfpx-args",
+    "--save-options",
+];
 
 /// Refuses a load of an engine's model, one of `engines`, with an option in `ENGINE_ARGS`.
 pub fn check_engine_load(
@@ -297,11 +302,8 @@ pub fn check_engine_load(
         .map(|o| o.split_once('=').map_or(o.as_str(), |(name, _)| name))
         .find(|name| ENGINE_ARGS.contains(name))
     {
-        Some("--save-options") => Err(format!(
-            "l8s models load {model} --save-options would keep this load's options in place of the ones the chart gives this engine; set them in the chart's values, and upgrade"
-        )),
         Some(option) => Err(format!(
-            "l8s models load {model} {option} would replace the arguments the chart gives this engine, its slots and its cache flags among them; set the model's llamacpp_args or hrx_args in the chart's values, and upgrade"
+            "l8s models load {model} can't take {option}: an engine's arguments come from the chart's values, its model's recipeOptions.llamacpp_args or hrx_args and engineParallel, so set them there and upgrade"
         )),
         None => Ok(()),
     }
@@ -534,16 +536,18 @@ mod tests {
             Ok(())
         );
         assert_eq!(check("Qwen3-0.6B", &["--llamacpp-args", "-fa on"]), Ok(()));
-        for options in [
-            &["--llamacpp-args", "-fa on"][..],
-            &["--hrx-args=-fa on"],
-            &["--ctx-size", "8192", "--save-options"],
+        assert_eq!(check("Qwen3-0.6B", &["--save-options"]), Ok(()));
+        for (options, option) in [
+            (&["--llamacpp-args", "-fa on"][..], "--llamacpp-args"),
+            (&["--hrx-args=-fa on"], "--hrx-args"),
+            (&["--rocmfpx-args", "-fa on"], "--rocmfpx-args"),
+            (&["--ctx-size", "8192", "--save-options"], "--save-options"),
         ] {
-            let refused = check("user.lemonade-finance-1d7a02f7", options).unwrap_err();
-            assert!(
-                refused.contains("the chart gives this engine; set")
-                    || refused.contains("the chart gives this engine, its slots"),
-                "{refused}"
+            assert_eq!(
+                check("user.lemonade-finance-1d7a02f7", options),
+                Err(format!(
+                    "l8s models load user.lemonade-finance-1d7a02f7 can't take {option}: an engine's arguments come from the chart's values, its model's recipeOptions.llamacpp_args or hrx_args and engineParallel, so set them there and upgrade"
+                ))
             );
         }
     }
