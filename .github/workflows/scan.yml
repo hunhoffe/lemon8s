@@ -63,17 +63,21 @@ jobs:
             helm template lemonade "$chart" -f "$chart/tests/$values.yaml"
             echo ---
           done > "$RUNNER_TEMP/rendered.yaml"
+          yq=$(grep -om1 'docker.io/mikefarah/yq:[^ ]*' .github/pins/Dockerfile)
           # The gateway's and the docs fetcher's images are empty in values.yaml until a release pins the ones it built.
-          images=$(docker run --rm -i "$(grep -om1 'docker.io/mikefarah/yq:[^ ]*' .github/pins/Dockerfile)" \
+          images=$(docker run --rm -i "$yq" \
             -N '.. | select(has("containers")) | (.containers[], .initContainers[]?) | .image' < "$RUNNER_TEMP/rendered.yaml" |
             grep -vE '/l8s-(gateway|docs-fetch):' | sort -u)
           latest=
           [ "$EVENT" = pull_request ] || latest=$(gh release list --exclude-drafts --limit 1 --json tagName --jq '.[].tagName')
           if [ -n "$latest" ]; then
-            released=$(helm show values oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version "${latest#v}" |
-              grep -oE 'ghcr\.io/lemonade-sdk/l8s-(gateway|docs-fetch):[^ ]+')
+            values=$(helm show values oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version "${latest#v}")
+            released=$(grep -oE 'ghcr\.io/lemonade-sdk/l8s-(gateway|docs-fetch):[^ ]+' <<< "$values")
             [ "$(wc -l <<< "$released")" = 2 ]
-            images=$(printf '%s\n%s\n' "$images" "$released")
+            # Every image the release pins too, which main may have moved past: an image by digest, or a repository and tag.
+            pinned=$(docker run --rm -i "$yq" -N '(.. | select(tag == "!!str" and test("/") and test("@sha256:[0-9a-f]{64}$"))),
+              (.. | select(tag == "!!map" and has("repository") and has("tag")) | .repository + ":" + .tag)' <<< "$values")
+            images=$(printf '%s\n%s\n%s\n' "$images" "$released" "$pinned" | sort -u)
           fi
           echo "$images"
           echo "images=$(jq -Rnc '[inputs]' <<< "$images")" >> "$GITHUB_OUTPUT"
