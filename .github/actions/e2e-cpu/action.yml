@@ -37,6 +37,7 @@ runs:
     - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       with:
         version: ${{ env.HELM_VERSION }}
+        checksum-policy: required
 
     - name: Build the gateway's and the docs fetcher's images and the CLI, load the images into the cluster, and write the gateway's values
       if: inputs.gateway == 'true'
