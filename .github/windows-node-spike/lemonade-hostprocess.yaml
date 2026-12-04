@@ -30,9 +30,12 @@ spec:
           args:
             - |
               $ErrorActionPreference = 'Stop'
-              $models = 'C:\lemonnetes\models'
+              # A HostProcess container sees the host's files, so it reads the node's paths; the volume's mount
+              # shows only whether this containerd maps a hostPath at its mountPath.
+              Write-Output "l8s: in $PWD, CONTAINER_SANDBOX_MOUNT_POINT '$env:CONTAINER_SANDBOX_MOUNT_POINT', the mount at C:\lemonnetes holds oras.exe: $(Test-Path C:\lemonnetes\oras\oras.exe)"
+              $models = 'C:\l8s\node\models'
               New-Item -ItemType Directory -Force $models | Out-Null
-              & C:\lemonnetes\oras\oras.exe pull --plain-http $env:MODEL_REF -o $models
+              & C:\l8s\node\oras\oras.exe pull --plain-http $env:MODEL_REF -o $models
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
               $hash = (Get-FileHash -Algorithm SHA256 (Join-Path $models $env:MODEL_FILE)).Hash
               if ($hash -ne $env:MODEL_SHA256) { Write-Output "l8s: $env:MODEL_FILE is $hash, not $env:MODEL_SHA256"; exit 1 }
@@ -57,13 +60,14 @@ spec:
               $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
               $session = (Get-Process -Id $PID).SessionId
               Write-Output "l8s: running as $me in session $session, with USERPROFILE '$env:USERPROFILE'"
+              Write-Output "l8s: in $PWD, the mount at C:\lemonnetes holds lemond.exe: $(Test-Path C:\lemonnetes\lemonade\lemond.exe)"
               # lemond reads USERPROFILE for its default directories before it reads its arguments, and fails without it.
-              if (-not $env:USERPROFILE) { $env:USERPROFILE = 'C:\lemonnetes\profile' }
-              $config = 'C:\lemonnetes\pod\config'
+              if (-not $env:USERPROFILE) { $env:USERPROFILE = 'C:\l8s\node\profile' }
+              $config = 'C:\l8s\node\pod\config'
               New-Item -ItemType Directory -Force $config | Out-Null
-              @{ extra_models_dir = 'C:\lemonnetes\models'; models_dir = 'C:\lemonnetes\pod\hub'; ctx_size = 8192; llamacpp = @{ backend = 'cpu' } } |
+              @{ extra_models_dir = 'C:\l8s\node\models'; models_dir = 'C:\l8s\node\pod\hub'; ctx_size = 8192; llamacpp = @{ backend = 'cpu' } } |
                 ConvertTo-Json | Set-Content -Encoding Ascii (Join-Path $config 'config.json')
-              & C:\lemonnetes\lemonade\lemond.exe C:\lemonnetes\pod\cache $config --host 0.0.0.0 --port 13305 --no-broadcast
+              & C:\l8s\node\lemonade\lemond.exe C:\l8s\node\pod\cache $config --host 0.0.0.0 --port 13305 --no-broadcast
               exit $LASTEXITCODE
           volumeMounts:
             - name: node

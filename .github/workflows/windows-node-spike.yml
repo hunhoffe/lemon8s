@@ -477,6 +477,11 @@ jobs:
             Set-NetFirewallHyperVVMSetting -Name '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}' -DefaultInboundAction Allow
             'inbound allowed'
           }
+          Invoke-SpikeCheck 'This host reaches the K3s server in WSL2 on port 6443' -NonFatal {
+            $test = Test-NetConnection -ComputerName $env:WSL_IP -Port 6443 -WarningAction SilentlyContinue
+            if (-not $test.TcpTestSucceeded) { throw "$($env:WSL_IP):6443 doesn't answer from this host" }
+            "$($env:WSL_IP):6443 answers"
+          }
           Invoke-SpikeCheck 'k3s.exe agent registers a Windows node with the server in WSL2' {
             Start-Process -FilePath "$env:RUNNER_TEMP\k3s\k3s.exe" -NoNewWindow `
               -ArgumentList 'agent', '--server', "https://$($env:WSL_IP):6443", '--token', 'spike', '--node-ip', $env:WINDOWS_IP `
@@ -527,6 +532,11 @@ jobs:
           Add-SpikeEvidence 'The Lemonade pod' { wsl.exe -d $Distro -u root -e k3s kubectl describe pod -l app=lemonade-windows }
           Add-SpikeEvidence 'Host network adapters' { Get-NetIPAddress -AddressFamily IPv4 | Format-Table InterfaceAlias, IPAddress, PrefixLength | Out-String }
           Add-SpikeEvidence 'HNS networks' { hnsdiag list networks }
+          Add-SpikeEvidence 'WSL2: its version, addresses, and routes' {
+            wsl.exe --version
+            wsl.exe -d $Distro -u root -e ip -4 addr
+            wsl.exe -d $Distro -u root -e ip -4 route
+          }
           Add-SpikeEvidence 'k3s.exe agent, last 150 lines' { Get-Content -Tail 150 "$env:RUNNER_TEMP\k3s-agent.log" }
           Add-SpikeEvidence 'K3s server in WSL2, last 100 lines' { wsl.exe -d $Distro -u root -e tail -n 100 /var/log/k3s.log }
           Write-SpikeSummary '3. Mixed cluster: K3s server in WSL2, k3s.exe agent on the windows-2025 host'

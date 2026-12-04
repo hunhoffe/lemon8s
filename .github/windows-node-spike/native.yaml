@@ -103,13 +103,16 @@ spec:
               $ErrorActionPreference = 'Stop'
               $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
               Write-Output "l8s: running as $me in session $((Get-Process -Id $PID).SessionId), with USERPROFILE '$env:USERPROFILE'"
+              # A HostProcess container sees the host's files, so it reads the node's paths; the volume's mount
+              # shows only whether this containerd maps a hostPath at its mountPath.
+              Write-Output "l8s: in $PWD, the mount at C:\lemonnetes holds lemond.exe: $(Test-Path C:\lemonnetes\lemonade\lemond.exe)"
               # lemond reads USERPROFILE for its default directories before it reads its arguments, and fails without it.
-              if (-not $env:USERPROFILE) { $env:USERPROFILE = 'C:\lemonnetes\profile' }
-              $config = 'C:\lemonnetes\data\config'
+              if (-not $env:USERPROFILE) { $env:USERPROFILE = 'C:\l8s\node\profile' }
+              $config = 'C:\l8s\node\data\config'
               New-Item -ItemType Directory -Force $config | Out-Null
-              @{ models_dir = 'C:\lemonnetes\data\hub'; llamacpp = @{ backend = 'cpu' } } |
+              @{ models_dir = 'C:\l8s\node\data\hub'; llamacpp = @{ backend = 'cpu' } } |
                 ConvertTo-Json | Set-Content -Encoding Ascii (Join-Path $config 'config.json')
-              & C:\lemonnetes\lemonade\lemond.exe C:\lemonnetes\data\cache $config --host 0.0.0.0 --port 13305 --no-broadcast
+              & C:\l8s\node\lemonade\lemond.exe C:\l8s\node\data\cache $config --host 0.0.0.0 --port 13305 --no-broadcast
               exit $LASTEXITCODE
           env:
             - name: LEMONADE_API_KEY
@@ -195,7 +198,7 @@ spec:
       containers:
         - name: gateway
           image: ${HOSTPROCESS_IMAGE}
-          command: ['C:\lemonnetes\l8s\l8s-gateway.exe']
+          command: ['C:\l8s\node\l8s\l8s-gateway.exe']
           # Windows resolves the gateway's /etc/l8s/tls and kube's /var/run/secrets on the drive it runs from.
           workingDir: 'C:\'
           env:
