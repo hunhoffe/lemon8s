@@ -466,12 +466,10 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::task::{Context, Poll};
 
-    use http_body::Frame;
-    use tokio::time::Sleep;
-
     use control::crd::{Model, ModelDeployment, Session, SessionSpec, Tool, User, UserSpec};
     use control::{Control, DEFAULT_MAX_SESSION_LIFETIME, Stores};
     use http::header::AUTHORIZATION;
+    use http_body::Frame;
     use http_body_util::Empty;
     use hyper::server::conn::http1;
     use hyper::service::service_fn;
@@ -483,6 +481,7 @@ mod tests {
     use kube::Resource;
     use kube::runtime::reflector;
     use kube::runtime::watcher;
+    use tokio::time::Sleep;
 
     use super::*;
     use crate::label;

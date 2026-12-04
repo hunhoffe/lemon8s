@@ -105,9 +105,9 @@ spec:
             - name: L8S_IDLE_TIMEOUT_SECONDS
               value: {{ .Values.gateway.idleTimeoutSeconds | quote }}
             - name: L8S_SLOT_WAIT_SECONDS
-              value: {{ .Values.gateway.slotWaitSeconds | quote }}
+              value: {{ .Values.gateway.slotWaitSeconds | default 300 | quote }}
             - name: L8S_HEADERS_TIMEOUT_SECONDS
-              value: {{ .Values.gateway.headersTimeoutSeconds | quote }}
+              value: {{ .Values.gateway.headersTimeoutSeconds | default 600 | quote }}
             - name: L8S_CONNECTIONS_PER_SOURCE
               value: {{ .Values.gateway.connectionsPerSource | quote }}
             - name: L8S_ENGINE_PARALLEL

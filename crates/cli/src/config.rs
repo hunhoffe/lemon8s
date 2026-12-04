@@ -83,6 +83,21 @@ pub struct Dirs {
 
 impl Dirs {
     pub fn of_user() -> Result<Self, String> {
+        // etcetera looks up the home directory even when XDG's variables name both, which fails
+        // for a user without one, such as a uid with no passwd entry.
+        let xdg = |name| {
+            std::env::var_os(name)
+                .map(PathBuf::from)
+                .filter(|dir| dir.is_absolute())
+        };
+        if !cfg!(windows)
+            && let (Some(config), Some(cache)) = (xdg("XDG_CONFIG_HOME"), xdg("XDG_CACHE_HOME"))
+        {
+            return Ok(Self {
+                config: config.join("l8s"),
+                cache: cache.join("l8s"),
+            });
+        }
         let base = etcetera::choose_base_strategy().map_err(|e| e.to_string())?;
         Ok(Self {
             config: base.config_dir().join("l8s"),
