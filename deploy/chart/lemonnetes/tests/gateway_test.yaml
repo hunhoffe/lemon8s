@@ -257,6 +257,22 @@ tests:
       - failedTemplate:
           errorPattern: "set gateway.apiServer.cidrs and gateway.apiServer.ports"
 
+  - it: refuses an API server address without its prefix length, which the API server would reject partway through the install
+    template: networkpolicy.yaml
+    set:
+      gateway.apiServer.cidrs: [192.0.2.1]
+    asserts:
+      - failedTemplate:
+          errorPattern: "gateway.apiServer.cidrs.0.*does not match pattern"
+
+  - it: refuses a prefix length in the certificate's addresses
+    template: tls.yaml
+    set:
+      tls.ipAddresses: [192.0.2.10/32]
+    asserts:
+      - failedTemplate:
+          errorPattern: "tls.ipAddresses.0.*does not match pattern"
+
   - it: refuses a second gateway in a namespace
     template: gateway.yaml
     kubernetesProvider:

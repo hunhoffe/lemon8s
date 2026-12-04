@@ -132,6 +132,9 @@ engines; otherwise the one on node, holding every engine. */}}
 {{- if not .Values.zot.enabled }}
 {{- fail "with hosts, set zot.enabled=true: the download and ROCm build Jobs push each host's models and build there" }}
 {{- end }}
+{{- if not (or .Values.zot.nodeSelector .Values.zot.affinity) }}
+{{- fail (printf "with hosts, set zot.nodeSelector to the node that runs the registry, the one registry.address names, such as kubernetes.io/hostname: %s, so zot's volume and its port stay on that node" .Values.node) }}
+{{- end }}
 {{- if and .Release.IsUpgrade (lookup "apps/v1" "Deployment" .Release.Namespace .Release.Name) }}
 {{- fail "this install runs on one host, and an upgrade can't add hosts, since the download Job runs before the registry exists: uninstall it, which keeps its models' volume, then install with hosts" }}
 {{- end }}
@@ -285,14 +288,16 @@ affinity:
       protocol: TCP
 {{- end }}
 
-{{- /* An egress rule to port 443 anywhere outside egress.excludedCIDRs, each family's own. */}}
+{{- /* An egress rule to port 443 anywhere outside the private, shared, loopback, link-local, IETF
+protocol, benchmarking, reserved, and NAT64 ranges and egress.extraExcludedCIDRs, each family's own. */}}
 {{- define "l8s.httpsOutsideExcluded" -}}
+{{- $excluded := concat (list "0.0.0.0/8" "10.0.0.0/8" "100.64.0.0/10" "127.0.0.0/8" "169.254.0.0/16" "172.16.0.0/12" "192.0.0.0/24" "192.168.0.0/16" "198.18.0.0/15" "240.0.0.0/4" "::1/128" "64:ff9b::/96" "64:ff9b:1::/48" "fc00::/7" "fe80::/10") (.Values.egress.extraExcludedCIDRs | default list) }}
 - to:
     {{- range $all := list "0.0.0.0/0" "::/0" }}
     - ipBlock:
         cidr: {{ $all }}
         {{- $family := list }}
-        {{- range $.Values.egress.excludedCIDRs }}
+        {{- range $excluded | uniq }}
         {{- if eq (contains ":" .) (contains ":" $all) }}
         {{- $family = append $family . }}
         {{- end }}
@@ -938,20 +943,22 @@ done < /etc/lemonade/{{ $list }}
 {{- range $images.models }}{{ $expected = append $expected .path }}{{ end }}
 {{- range $images.builds }}{{ $expected = append $expected .path }}{{ end }}
 - name: push
-  image: {{ .Values.registry.orasImage }}
+  image: {{ .Values.registry.oras.image }}
   command:
     - sh
     - -c
     - |
       set -eu
+      {{- /* The pack's writer ran downloaded code, so only regular files are read, and only an image the chart expects is pushed. */}}
+      odd=$(find /pack \( -type l -o ! -type f ! -type d \) | head -n1)
+      [ -z "$odd" ] || { echo "l8s: $odd in the pack is a link or a special file, so nothing is pushed"; exit 1; }
       for image in /pack/*/; do
         [ -e "$image/ref" ] || continue
         cd "$image"
-        {{- /* The pack's writer ran downloaded code, so only an image the chart expects is pushed. */}}
         path=$(cat ref)
         case " {{ $expected | sortAlpha | uniq | join " " }} " in
           *" $path "*) ;;
-          *) echo "l8s: $path isn't an image this release expects, so it isn't pushed"; exit 1 ;;
+          *) echo "l8s: ${image}ref names an image this release doesn't expect, so nothing more is pushed"; exit 1 ;;
         esac
         ref=l8s-registry.{{ .Release.Namespace }}.svc:5000/$path
         set --
@@ -972,6 +979,12 @@ done < /etc/lemonade/{{ $list }}
   env:
     - name: HOME
       value: /tmp
+  resources:
+    requests:
+      cpu: 50m
+      memory: 32Mi
+    limits:
+      memory: 128Mi
   securityContext:
     {{- include "l8s.containerSecurityContext" . | nindent 12 }}
   volumeMounts:

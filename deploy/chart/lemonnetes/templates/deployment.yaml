@@ -133,11 +133,18 @@ spec:
               value: /etc/lemonade/defaults.json
           securityContext:
             {{- include "l8s.containerSecurityContext" . | nindent 12 }}
-          {{- /* The same devices as Lemonade's container, which the kubelet hands on to it, so the check sees its GPU. */}}
-          {{- if and (eq $lemonade.backend "rocm") $lemonade.devices }}
+          {{- /* On ROCm, the same devices as Lemonade's container, which the kubelet hands on to it, so the check sees its GPU. */}}
+          {{- $importLimits := ternary $limits ((.Values.resources).limits | default dict) (eq $lemonade.backend "rocm") }}
+          {{- if or (.Values.resources).requests $importLimits }}
           resources:
+            {{- with (.Values.resources).requests }}
+            requests:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
+            {{- with $importLimits }}
             limits:
-              {{- toYaml $lemonade.devices | nindent 14 }}
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
           {{- end }}
           volumeMounts:
             {{- include "l8s.volumeMounts" . | nindent 12 }}
@@ -166,6 +173,10 @@ spec:
               value: /etc/lemonade/defaults.json
           securityContext:
             {{- include "l8s.containerSecurityContext" . | nindent 12 }}
+          {{- with .Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           volumeMounts:
             {{- include "l8s.servingVolumeMounts" . | nindent 12 }}
       {{- end }}

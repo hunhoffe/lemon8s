@@ -161,6 +161,12 @@ spec:
                     "$model" "$status" "$reason" "$message" "$generation" "$since")" >/dev/null
                 echo "l8s: $model is Available=$status ($reason)"
               done < /etc/lemonade/available.txt
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
           securityContext:
             {{- include "l8s.containerSecurityContext" . | nindent 12 }}
           volumeMounts:

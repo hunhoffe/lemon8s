@@ -145,7 +145,7 @@ catalog=$(docker run --rm -i "$(pin docker.io/mikefarah/yq:)" -o=json -I=0 .mode
 helm lint --strict deploy/chart/lemonnetes --set gateway.enabled=false --set "deviceGroups={992}" \
   --set "gateway.apiServer.cidrs={192.0.2.1/32}" --set "gateway.apiServer.ports={6443}" --set-json "models=$catalog"
 {
-  helm template lemonade deploy/chart/lemonnetes --set "deviceGroups={992}" --set gateway.enabled=false
+  helm template lemonade deploy/chart/lemonnetes --set "deviceGroups={992}" --set gateway.enabled=false --set metrics.podMonitor.enabled=true
   echo ---
   helm template lemonade deploy/chart/lemonnetes -f "$every" | tee "$out/every.yaml"
   echo ---

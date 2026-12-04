@@ -98,6 +98,12 @@ spec:
               {{- else }}
               echo "l8s: Lemonade started again"
               {{- end }}
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
           securityContext:
             {{- include "l8s.containerSecurityContext" . | nindent 12 }}
 {{- end }}

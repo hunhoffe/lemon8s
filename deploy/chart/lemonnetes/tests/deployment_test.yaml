@@ -207,6 +207,27 @@ tests:
               cpu: "8"
               amd.com/gpu: 1
 
+  - it: gives the pin check before Lemonade starts Lemonade's CPU and memory, without its devices
+    template: deployment.yaml
+    set:
+      models: [Qwen3-0.6B]
+      resources:
+        requests:
+          cpu: "2"
+        limits:
+          memory: 8Gi
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].name
+          value: download
+      - equal:
+          path: spec.template.spec.initContainers[0].resources
+          value:
+            requests:
+              cpu: "2"
+            limits:
+              memory: 8Gi
+
   - it: is ready while Lemonade answers, and restarted only once it hasn't for five minutes, longer than any model load
     template: deployment.yaml
     asserts:
