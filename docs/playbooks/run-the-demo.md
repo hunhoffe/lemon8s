@@ -10,12 +10,12 @@ Every request goes through the gateway, with the person's own key, to Lemonade o
 
 ## What you need
 
-- **Two or more Linux hosts with AMD GPUs** on one LAN, with the ports [Run it on several hosts](several-hosts.md) lists. The server needs `curl`, `git`, Docker, Helm, `kubectl`, `jq`, and `openssl`. The model, Qwen3.6-35B-A3B, unsloth's UD-Q4_K_XL GGUF with its F16 `mmproj` file, pinned by the chart's [catalog](../../deploy/chart/lemonnetes/catalog.yaml), downloads 23.3 GB.
+- **Two or more Linux hosts with AMD GPUs** on one LAN, with the ports [Run it on several hosts](several-hosts.md) lists. The K3s server needs `curl`, `git`, Docker, Helm, `kubectl`, `jq`, and `openssl`. The model, Qwen3.6-35B-A3B, unsloth's UD-Q4_K_XL GGUF with its F16 `mmproj` file, pinned by the chart's [catalog](../../deploy/chart/lemonnetes/catalog.yaml), downloads 23.3 GB.
 - **Without a GPU,** the steps run on one host's CPU, as [On the CPU](#on-the-cpu) says, but the coding task needs the GPU's model.
 
 ## Set it up
 
-Run these on the server, from a clone of the repository at the release's tag, as the agents playbook's [Run the demo](agents-with-coder.md#run-the-demo) makes.
+Run these on the K3s server, from a clone of the repository at the release's tag, as the agents playbook's [Run the demo](agents-with-coder.md#run-the-demo) makes.
 
 1. Download the `l8s` CLI, as the README's [Try it](../../README.md#try-it) does. Then install Lemonnetes on the hosts, as [Run it on several hosts](several-hosts.md) steps 1 to 6 do, with these `models`, `engines`, and `engineParallel` in step 5's values. Name your nodes, from `kubectl get nodes`, in place of `workstation-1` and `workstation-2`:
 
@@ -54,7 +54,7 @@ Run these on the server, from a clone of the repository at the release's tag, as
 
 ## What you'll see
 
-1. **The hosts, ready:** `./l8s status` on the server lists each host, its Lemonade, the gateway, and the two engines, each on its host and ready.
+1. **The hosts, ready:** `./l8s status` on the K3s server lists each host, its Lemonade, the gateway, and the two engines, each on its host and ready.
 2. **A chat that reads documentation:** in Open WebUI, ask Qwen3.6-35B-A3B a question that needs a page, such as "Read <https://kubernetes.io/docs/concepts/overview/working-with-objects/annotations/> with the docs fetcher, and tell me when to use an annotation rather than a label." The chat shows its `docs-fetch_fetch` call, then streams an answer from the page.
 3. **Claude Code at work:** run `cd lemonnetes && claude` in the workspace's **Terminal**, or `coder ssh -t demo -- 'cd lemonnetes && claude'`, as [Open Claude Code](agents-with-coder.md#open-claude-code) says; the **Claude Code** button opens the home folder instead. Trust the folder and paste [the task](#the-coding-task). Claude Code shows its new tests failing, makes the change, checks the schema through `code-runner_run`, runs the chart's checks, commits, and writes the pull request's description.
 4. **The hosts' load:** on the dashboard, **GPU busy** and **GPU memory used** rise on the host serving Claude Code, as do the agents' lines of **Tokens per second**, **Requests in each engine**, and **Time to first token**, and **Serving's request mix** between agents and chat. A request that offers tools counts as an agent's, so Open WebUI's chats count as agents' when it sends its tools. The View switches the CPU and memory graphs between **People's work**, Open WebUI, and **Agents' work**, the workspace, as [What each graph shows](dashboards.md#what-each-graph-shows) explains.

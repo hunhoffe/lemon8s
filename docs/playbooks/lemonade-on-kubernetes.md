@@ -1,6 +1,6 @@
 # Run Lemonade on Kubernetes
 
-After the README's [Try it](../../README.md#try-it) steps, this playbook covers settings, keys, running without the gateway, metrics, and uninstalling. Other tasks:
+After the README's [Try it](../../README.md#try-it) steps, this playbook covers settings, keys, running without the gateway, metrics, and uninstalling. [design.md](../design.md) defines, at its start, the terms these playbooks use, such as label, engine, Session, and control. Other tasks:
 
 - [Serve models](models.md): declare models, the Lemonade features that work, and engine sizes.
 - [Run it on several hosts](several-hosts.md).
@@ -12,7 +12,7 @@ After the README's [Try it](../../README.md#try-it) steps, this playbook covers 
 ## Requirements
 
 - **Linux:** an AMD GPU, `curl`, and Helm; `l8s install` installs K3s and AMD's GPU device plugin. The host's `kernel.yama.ptrace_scope` must be 1 or more, as on Ubuntu by default, so an engine can't read another engine's memory through ptrace: `l8s install` stops at 0, and on a kernel without Yama, Lemonade starts with a warning in its log.
-- **Windows:** [Rancher Desktop](https://docs.rancherdesktop.io/getting-started/installation/), which needs Windows 11 or Windows Server 2025, with WSL installed first, and comes with Helm; when it first starts, choose containerd as the container engine. WSL2 offers the GPU only as `/dev/dxg`, which doesn't work in pods yet, and doesn't offer the NPU, so engines run on the CPU.
+- **Windows:** [Rancher Desktop](https://docs.rancherdesktop.io/getting-started/installation/), which needs Windows 11 or Windows Server 2025, with WSL installed first, and comes with Helm. WSL2 offers the GPU only as `/dev/dxg`, which doesn't work in pods yet, and doesn't offer the NPU, so engines run on the CPU.
 - **Port 13308:** Lemonnetes uses it, so a Lemonade already running on the host can keep its 13305. The two then share the GPU's memory, with nothing dividing it, so either can take memory the other needs.
 - **Other distributions:** see [Run it on other distributions and Windows](other-distributions.md).
 
@@ -65,9 +65,7 @@ An upgrade can't change the volume's size or storage class, set at install.
 
 The gateway serves HTTPS on port 13308 to any computer that reaches the host. Each person's key carries the tags of data their conversations hold, and reaches only engines that serve exactly those tags. With no `engines` set, the chart makes one engine per chat model in `models`, for keys with no tags, at a `ctxSize` of 4,096.
 
-1. The `l8s` CLI issues the keys, as the README's [Try it](../../README.md#try-it) downloads it. The released chart runs the gateway's image from ghcr.io, pinned by its digest, so every distribution pulls it, with nothing to build or load.
-
-2. Declare engines in a values file, each serving one [declared model](models.md#declare-models) to one set of tags, in place of the default ones:
+1. Declare engines in a values file, each serving one [declared model](models.md#declare-models) to one set of tags, in place of the default ones:
 
    ```yaml
    engines:
@@ -83,7 +81,7 @@ The gateway serves HTTPS on port 13308 to any computer that reaches the host. Ea
 
    [Size engines](models.md#size-engines) gives each engine's memory, and how `approvedFor` sets its label.
 
-3. Apply the custom resource definitions, which Helm installs only on a first install, and upgrade:
+2. Upgrade with them. Helm installs custom resource definitions only on a first install, so when you upgrade to a newer chart, first apply its definitions, as the first line does:
 
    ```bash
    helm show crds oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version 0.1.0-alpha | kubectl apply --server-side --force-conflicts --field-manager=helm -f -
@@ -91,9 +89,9 @@ The gateway serves HTTPS on port 13308 to any computer that reaches the host. Ea
    l8s status
    ```
 
-   - **Placement:** Lemonade and its engines run on the cluster's only Node, or on `node` when there are more. One gateway runs per namespace, since control reads every engine there; a second release refuses to install.
+   - **Placement:** Lemonade and its engines run on the cluster's only Node, or on `node` when there are more. One gateway runs per namespace, since control, the policy inside it, reads every engine there; a second release refuses to install.
    - **Priority:** the gateway and Lemonade share the chart's PriorityClass, `priority`, which keeps them on a node short of memory and never preempts other pods. The gateway is Guaranteed, and Lemonade requests [memory per engine](../design.md#lemonades-share-of-the-host), unless `resources` sets a memory request or limit. To make it Guaranteed, set `resources.requests` and `resources.limits` to the same CPU and memory, and set `settings.ctx_size`.
-   - **Address:** the gateway's Service is a [LoadBalancer](other-distributions.md#a-loadbalancer). The certificate names `tls.ipAddresses` and `tls.dnsNames`, or with neither, the node's InternalIP and ExternalIP, where K3s's ServiceLB serves it.
+   - **Address:** the gateway's Service is a [LoadBalancer](other-distributions.md#a-loadbalancer). The certificate names `localhost`, and `tls.ipAddresses` and `tls.dnsNames`, or with neither, the node's InternalIP and ExternalIP, where K3s's ServiceLB serves it.
 
    The certificate comes from cert-manager if it's installed, otherwise from the chart. `tls.source`, `cert-manager` or `chart`, fixes the choice; `tls.existingSecret` takes your own `kubernetes.io/tls` Secret with `ca.crt`. When its names or addresses change, apps must trust the new CA or certificate.
 
@@ -110,9 +108,9 @@ The gateway serves HTTPS on port 13308 to any computer that reaches the host. Ea
      kubectl -n lemonade get secret lemonade-gateway-ca -o jsonpath='{.data.tls\.crt}' | base64 -d | openssl x509 -noout -enddate
      ```
 
-4. Give each person a User with the tags they're cleared for: `l8s user add ana --clearance finance`, which also changes an existing User's clearance. `l8s user list` lists Users; `l8s user remove ana` deletes one and closes all their keys.
+3. Give each person a User with the tags they're cleared for: `l8s user add ana --clearance finance`, which also changes an existing User's clearance. `l8s user list` lists Users; `l8s user remove ana` deletes one and closes all their keys.
 
-5. Issue keys with `l8s key create`, which prints the key once; Lemonnetes keeps only its SHA-256. A key without `--label` reaches the engines for no tags, such as the chart's default ones:
+4. Issue keys with `l8s key create`, which prints the key once; Lemonnetes keeps only its SHA-256. A key's label, its set of tags, is `--label`; a key without one reaches the engines for no tags, such as the chart's default ones:
 
    ```bash
    l8s key create --user ana --label finance --expires 30d
@@ -122,7 +120,7 @@ The gateway serves HTTPS on port 13308 to any computer that reaches the host. Ea
 
    The CLI refuses tags outside the User's clearance, and a lifetime past `sessions.maxLifetimeDays`, 30 days by default. `l8s key list` lists keys by ID. `l8s key close` takes an ID, or the key on standard input, which keeps it out of your shell's history: `l8s key close < key.txt`.
 
-6. Give the person their key, the gateway's URL, and the certificate to trust: the CA with cert-manager, otherwise the gateway's own. `l8s env` prints them, in sh's syntax or PowerShell's on Windows, as `OPENAI_API_KEY`, from `L8S_KEY`, `OPENAI_BASE_URL`, and `L8S_CA`, the certificate's saved path. Apps trust it for this URL only, never system-wide. Check the key first:
+5. Give the person their key, the gateway's URL, and the certificate to trust: the CA with cert-manager, otherwise the gateway's own. `l8s env` prints them, in sh's syntax or PowerShell's on Windows, as `OPENAI_API_KEY`, from `L8S_KEY`, `OPENAI_BASE_URL`, and `L8S_CA`, the certificate's saved path. Apps trust it for this URL only, never system-wide. Check the key first:
 
    ```bash
    eval "$(L8S_KEY=<their key> l8s env)"

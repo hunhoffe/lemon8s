@@ -13,7 +13,7 @@ Every app needs four things, which `l8s env` prints and [Give each person a key]
 
 Its server sends one key for all its users. A key per person needs its direct connections from each browser, which need CORS, which the gateway doesn't serve yet ([More routes](../../ROADMAP.md#the-gateway)). Until then, install one Open WebUI per person, or per group who may share a key, each in its own namespace.
 
-Run these with `kubectl` and Helm from a clone of the repository at the release's tag, as the agents playbook's [Run the demo](agents-with-coder.md#run-the-demo) makes, for Open WebUI's values, with the `l8s` CLI from the README's Try it moved into it:
+Run these with `kubectl` and Helm, from a clone of the repository at the release's tag, as the agents playbook's [Run the demo](agents-with-coder.md#run-the-demo) makes, for `deploy/open-webui/values.yaml`, with the `l8s` CLI from the README's Try it copied into it:
 
 1. Make a namespace for ana's Open WebUI, with the gateway's certificate and a key that goes straight into a Secret:
 
@@ -98,9 +98,9 @@ name: Lemonnetes
 version: 1.0.0
 schema: v1
 models:
-  - name: Qwen3-0.6B
+  - name: Qwen3-4B-Instruct-2507
     provider: openai
-    model: Qwen3-0.6B
+    model: Qwen3-4B-Instruct-2507
     apiBase: https://localhost:13308/v1
     apiKey: <the key>
     roles: [chat, edit, apply]
@@ -126,7 +126,7 @@ Chat, edit, and apply work through `/v1/chat/completions`. Autocomplete needs `/
    ```
 
 2. Open n8n, make its owner account, and add an **OpenAI** credential, with `OPENAI_API_KEY` as its **API Key** and `OPENAI_BASE_URL` as its **Base URL**.
-3. Make a workflow of a **When chat message received** trigger and a **Basic LLM Chain**, whose model is an **OpenAI Chat Model** with that credential and `Qwen3-0.6B` from its list. **Open chat** sends it a message.
+3. Make a workflow of a **When chat message received** trigger and a **Basic LLM Chain**, whose model is an **OpenAI Chat Model** with that credential and `Qwen3-4B-Instruct-2507` from its list. **Open chat** sends it a message.
 
 `NODE_EXTRA_CA_CERTS` trusts the certificate, beside Node's public CAs, for every connection n8n makes: with the chart's certificate, the gateway's alone; with cert-manager's, a CA that may vouch only for the gateway's names and addresses. Without it, the chat answers "Error in workflow", and the model node shows "unable to verify the first certificate".
 

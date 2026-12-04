@@ -1,6 +1,6 @@
 # Give keys shared tools
 
-With tools on, the gateway serves MCP at `/mcp`, and each key sees and calls only the tools approved for every one of its tags: the code runner, which runs each call's program in a sandbox of its own, and the docs fetcher, which reads the sites you list, for public keys only ([how they work](../design.md#tools)).
+With tools on, the gateway serves MCP at `/mcp`, and each key sees and calls only the tools approved for every one of its tags: the code runner, which runs each call's program in a sandbox of its own, and the docs fetcher, which reads the sites you list, for keys with no tags only ([how they work](../design.md#tools)).
 
 ## Turn tools on
 
@@ -17,7 +17,7 @@ With tools on, the gateway serves MCP at `/mcp`, and each key sees and calls onl
 
    The ConfigMap lets the code runner label each sandbox's pod `l8s.io/caller-kind`; without it, no sandbox starts, and each call fails after a minute with agent-sandbox's reason.
 
-2. Turn tools on, with the tags whose data the code runner may receive; without tags, it serves public keys only. A cluster admin who applies the cluster-scoped objects for a [namespace admin](other-distributions.md#install-as-a-namespace-admin) applies them again with these values:
+2. Turn tools on, with the tags whose data the code runner may receive; without tags, it serves only keys with no tags. A cluster admin who applies the cluster-scoped objects for a [namespace admin](other-distributions.md#install-as-a-namespace-admin) applies them again with these values:
 
    ```bash
    helm -n lemonade upgrade lemonade oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version 0.1.0-alpha --reset-then-reuse-values --set tools.enabled=true --set "tools.codeRunner.approvedFor={finance}"
@@ -28,7 +28,7 @@ With tools on, the gateway serves MCP at `/mcp`, and each key sees and calls onl
 
    On [several hosts](several-hosts.md), the code runner, the docs fetcher, and their sandboxes and proxy run on the server; agentgateway runs on any host.
 
-3. Give the person their key and certificate as [Give each person a key](lemonade-on-kubernetes.md#give-each-person-a-key) step 6 does, with the key in `L8S_KEY`. The tools are at `l8s env`'s `OPENAI_BASE_URL`, with `/mcp` in place of `/v1`. The code runner's tool is `code-runner_run`.
+3. Give the person their key and certificate as [Give each person a key](lemonade-on-kubernetes.md#give-each-person-a-key) step 5 does, with the key in `L8S_KEY`. The tools are at `l8s env`'s `OPENAI_BASE_URL`, with `/mcp` in place of `/v1`. The code runner's tool is `code-runner_run`.
    - **Claude Code:** run these in the shell that then starts it. The single quotes leave `${L8S_KEY}` for Claude Code to expand, so its configuration holds no key; `claude mcp list` then shows the server connected, as with Claude Code 2.1.316. `${ANTHROPIC_AUTH_TOKEN}` gets a 401, since Claude Code leaves credential variables empty in MCP headers. In a Coder workspace from the agents playbook's [template](../../deploy/coder/template/main.tf), `L8S_KEY` is already set, and the tools are at `$ANTHROPIC_BASE_URL/mcp`.
 
      ```bash
@@ -47,7 +47,7 @@ With tools on, the gateway serves MCP at `/mcp`, and each key sees and calls onl
 
    - **Open WebUI,** 0.6.31 or newer: in Settings, Admin, Integrations, under External Tool Servers, add a connection of type MCP (Streamable HTTP), with the URL, and Bearer auth with the key. Everyone using the connection works at its key's tags, so limit it to the people cleared for them, with its access control.
 
-4. To let public keys read documentation, list the sites the docs fetcher may read; with none, the default, there's no docs fetcher, and nothing reaches the internet for it. `kubernetes.io` matches that host alone, and `*.kubernetes.io` every name under it. Save this as `docs-fetch.yaml`:
+4. To let keys with no tags read documentation, list the sites the docs fetcher may read; with none, the default, there's no docs fetcher, and nothing reaches the internet for it. `kubernetes.io` matches that host alone, and `*.kubernetes.io` every name under it. Save this as `docs-fetch.yaml`:
 
    ```yaml
    tools:
@@ -78,4 +78,4 @@ spec:
   isolation: perCall
 ```
 
-Its tools appear as `notes_<tool>`. An optional `descriptions`, keyed by the server's tool names, replaces their descriptions, and can change in place. A tool with `internet: true` serves public keys only, whatever its tags. Control refuses `isolation: perLabel` unless `internet: true`.
+Its tools appear as `notes_<tool>`. An optional `descriptions`, keyed by the server's tool names, replaces their descriptions, and can change in place. A tool with `internet: true` serves only keys with no tags, whatever its own tags. Control refuses `isolation: perLabel` unless `internet: true`.

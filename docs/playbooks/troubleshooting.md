@@ -32,7 +32,7 @@ An error's `error.code` says why; on `/v1/messages`, the error has Anthropic's s
 
 ## Problems and fixes
 
-**Apps fail with an expired certificate.** Check the chart's certificate as [Give each person a key](lemonade-on-kubernetes.md#give-each-person-a-key) step 3 shows, run `helm -n lemonade upgrade lemonade oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version 0.1.0-alpha --reset-then-reuse-values`, and give apps the new certificate, as step 6 does.
+**Apps fail with an expired certificate.** Check the chart's certificate as [Give each person a key](lemonade-on-kubernetes.md#give-each-person-a-key) step 2 shows, run `helm -n lemonade upgrade lemonade oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version 0.1.0-alpha --reset-then-reuse-values`, and give apps the new certificate, as its step 5 does.
 
 **The pod stays Pending.** `l8s status` shows why. `Insufficient amd.com/gpu` means no device plugin offers the GPU: check that it runs, with `kubectl -n kube-system get pods`, and that the node offers it, with `kubectl get node -o jsonpath='{.items[0].status.allocatable}'`.
 
