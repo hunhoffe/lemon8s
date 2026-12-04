@@ -30,7 +30,7 @@ jobs:
   footprint:
     name: Footprint, run ${{ matrix.run }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
@@ -283,6 +283,71 @@ jobs:
           jq --argjson stats "$stats" '. + $stats' "$RESULTS/timing.json" > "$RUNNER_TEMP/timing.json"
           mv "$RUNNER_TEMP/timing.json" "$RESULTS/timing.json"
           cat "$RESULTS/timing.json"
+
+      - name: 6. With VPA's recommender, recommendations only, for every workload
+        timeout-minutes: 30
+        env:
+          VPA: https://raw.githubusercontent.com/kubernetes/autoscaler/vertical-pod-autoscaler-1.8.1/vertical-pod-autoscaler/deploy
+        run: |
+          mkdir -p "$RUNNER_TEMP/vpa"
+          curl -fsSL -o "$RUNNER_TEMP/vpa/crd.yaml" "$VPA/vpa-v1-crd-gen.yaml"
+          curl -fsSL -o "$RUNNER_TEMP/vpa/rbac.yaml" "$VPA/vpa-rbac.yaml"
+          curl -fsSL -o "$RUNNER_TEMP/vpa/recommender.yaml" "$VPA/recommender-deployment.yaml"
+          sha256sum -c - <<EOF
+          2916e9b8e0699375ed8eca8af81e00c5a8cf9d68a70b4796e24d43794838d623  $RUNNER_TEMP/vpa/crd.yaml
+          be4cb1fe23b69034092f364509a77bd88b81241400d921a54bf4763a33931eaf  $RUNNER_TEMP/vpa/rbac.yaml
+          a823b924c7f1cf3e8b533618a6c904fc624cb5a75922c075ed679e3410505ed6  $RUNNER_TEMP/vpa/recommender.yaml
+          EOF
+          sed -i 's#image: registry.k8s.io/autoscaling/vpa-recommender:1.8.1$#&@sha256:edf874b830984d1df9d60f839874eba42de3465051922b929754edc42ea0f69b#' "$RUNNER_TEMP/vpa/recommender.yaml"
+          grep -q 'vpa-recommender:1.8.1@sha256:' "$RUNNER_TEMP/vpa/recommender.yaml"
+          kubectl apply --server-side -f "$RUNNER_TEMP/vpa/crd.yaml"
+          kubectl apply --server-side -f "$RUNNER_TEMP/vpa/rbac.yaml"
+          kubectl apply --server-side -f "$RUNNER_TEMP/vpa/recommender.yaml"
+          kubectl -n kube-system rollout status deploy/vpa-recommender --timeout=5m
+          for namespace in lemonade monitoring kube-system agent-sandbox-system; do
+            for ref in $(kubectl -n "$namespace" get deploy,statefulset,daemonset -o jsonpath='{range .items[*]}{.kind}/{.metadata.name}{"\n"}{end}'); do
+              jq -n --arg kind "${ref%%/*}" --arg name "${ref#*/}" \
+                '{apiVersion: "autoscaling.k8s.io/v1", kind: "VerticalPodAutoscaler", metadata: {name: $name},
+                  spec: {targetRef: {apiVersion: "apps/v1", kind: $kind, name: $name}, updatePolicy: {updateMode: "Off"}}}' |
+                kubectl -n "$namespace" apply -f -
+            done
+          done
+          key=$(l8s key create --user ana)
+          echo "::add-mask::$key"
+          eval "$(L8S_KEY=$key l8s env)"
+          sudo python3 -I .github/scripts/footprint.py scenario --label vpa --dir "$RESULTS" \
+            --idle "$IDLE_SECONDS" --seconds "$SAMPLE_SECONDS" --load-seconds "$LOAD_SECONDS" --interval "$INTERVAL_SECONDS" \
+            --kubeconfig ~/.kube/config --url "$OPENAI_BASE_URL" --key "$key" --ca "$L8S_CA" --model "$MODEL" \
+            --concurrency "$CONCURRENCY" --max-tokens "$MAX_TOKENS" --k3s
+          kubectl get vpa -A -o json > "$RESULTS/vpa.json"
+          kubectl get vpa -A
+
+      - name: In-place resize of the gateway, the code runner, and Lemonade, each pod as it runs
+        timeout-minutes: 20
+        run: |
+          resize() { sudo python3 -I .github/scripts/footprint.py resize --kubeconfig ~/.kube/config --namespace lemonade --out "$RESULTS/resize.json" "$@"; }
+          resize --case "gateway: 1 CPU and 1 GiB to 250m and 256 MiB" --deployment lemonade-gateway --container gateway \
+            --requests cpu=250m,memory=256Mi --limits cpu=250m,memory=256Mi
+          resize --case "code runner: memory limit 256 to 128 MiB" --deployment lemonade-code-runner --container code-runner \
+            --limits memory=128Mi
+          resize --case "Lemonade: add a CPU request of 1" --deployment lemonade --container lemonade --requests cpu=1
+          resize --case "Lemonade: memory request 1,536 to 1,024 MiB" --deployment lemonade --container lemonade --requests memory=1024Mi
+          resize --case "Lemonade: add a memory limit of 512 MiB, below the engine's use" --deployment lemonade --container lemonade \
+            --limits memory=512Mi
+          key=$(l8s key create --user ana)
+          echo "::add-mask::$key"
+          eval "$(L8S_KEY=$key l8s env)"
+          since=$(date +%s.%N)
+          if answered=$(python3 -I .github/scripts/footprint.py first-answer --url "$OPENAI_BASE_URL" --key "$key" --ca "$L8S_CA" \
+            --model "$MODEL" --max-tokens "$MAX_TOKENS" --since "$since" --timeout 600); then
+            outcome="answered $answered s after the resizes"
+          else
+            outcome="no answer within 600 s after the resizes"
+          fi
+          jq --arg outcome "$outcome" '. + {"Answer after the in-place resizes": $outcome}' "$RESULTS/timing.json" > "$RUNNER_TEMP/timing.json"
+          mv "$RUNNER_TEMP/timing.json" "$RESULTS/timing.json"
+          kubectl -n lemonade get pods -o wide
+          kubectl -n lemonade get pods -o json | jq -r '.items[] | .metadata.name as $pod | .status.containerStatuses[] | "\($pod)/\(.name) restarts \(.restartCount) \(.lastState.terminated.reason // "")"'
 
       - name: Results
         if: ${{ !cancelled() }}

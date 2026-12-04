@@ -20,6 +20,7 @@ CGROUP = "/sys/fs/cgroup"
 POD = re.compile(
     r"pod([0-9a-f]{8}[-_][0-9a-f]{4}[-_][0-9a-f]{4}[-_][0-9a-f]{4}[-_][0-9a-f]{12})"
 )
+CONTAINER = re.compile(r"(?:cri-containerd-)?([0-9a-f]{64})(?:\.scope)?")
 QUANTITY = re.compile(r"([0-9.]+)([A-Za-z]*)")
 SUFFIXES = {
     "": 1,
@@ -48,35 +49,70 @@ def spread(values):
     }
 
 
-def pods(kubeconfig):
-    """Each pod's UID mapped to its namespace, name, and summed container requests and limits."""
-    if not kubeconfig:
-        return {}
+def amounts(resources):
+    """CPU, in cores, and memory, in bytes, of a `resources` stanza's requests and limits."""
+    found = {"requests": {}, "limits": {}}
+    for kind, values in found.items():
+        for resource in ("cpu", "memory"):
+            if resource in resources.get(kind, {}):
+                match = QUANTITY.fullmatch(str(resources[kind][resource]))
+                values[resource] = float(match[1]) * SUFFIXES[match[2]]
+    return found
+
+
+def kubectl(kubeconfig, *args):
+    """kubectl's output for `args`, as JSON, on the cluster `kubeconfig` reaches."""
     out = subprocess.run(
-        ["kubectl", "get", "pods", "-A", "-o", "json"],
+        ["kubectl", *args, "-o", "json"],
         env={**os.environ, "KUBECONFIG": kubeconfig},
         check=True,
         capture_output=True,
         text=True,
     ).stdout
+    return json.loads(out)
+
+
+def pods(kubeconfig):
+    """Each pod, by UID, and each container, by ID: names, QoS class, requests, and limits."""
+    if not kubeconfig:
+        return {}
     found = {}
-    for item in json.loads(out)["items"]:
+    for item in kubectl(kubeconfig, "get", "pods", "-A")["items"]:
+        name = f"{item['metadata']['namespace']}/{item['metadata']['name']}"
+        qos = item.get("status", {}).get("qosClass", "")
+        ids = {
+            status["name"]: status.get("containerID", "").split("://")[-1]
+            for status in item.get("status", {}).get("containerStatuses", [])
+        }
         totals = {
             "requests": {"cpu": 0.0, "memory": 0.0},
             "limits": {"cpu": 0.0, "memory": 0.0},
         }
         for container in item["spec"]["containers"]:
-            for kind, amounts in container.get("resources", {}).items():
-                for resource in ("cpu", "memory"):
-                    if resource in amounts and kind in totals:
-                        match = QUANTITY.fullmatch(str(amounts[resource]))
-                        totals[kind][resource] += float(match[1]) * SUFFIXES[match[2]]
-        found[item["metadata"]["uid"]] = {
-            "name": f"{item['metadata']['namespace']}/{item['metadata']['name']}",
-            "qos": item.get("status", {}).get("qosClass", ""),
-            **totals,
-        }
+            resources = amounts(container.get("resources", {}))
+            for kind, values in resources.items():
+                for resource, value in values.items():
+                    totals[kind][resource] += value
+            if ids.get(container["name"]):
+                found[ids[container["name"]]] = {
+                    "name": f"{name}/{container['name']}",
+                    "qos": qos,
+                    **resources,
+                }
+        found[item["metadata"]["uid"]] = {"name": name, "qos": qos, **totals}
     return found
+
+
+def nodes(kubeconfig):
+    """Each node's allocatable CPU, in cores, and memory, in bytes."""
+    if not kubeconfig:
+        return {}
+    return {
+        item["metadata"]["name"]: amounts({"requests": item["status"]["allocatable"]})[
+            "requests"
+        ]
+        for item in kubectl(kubeconfig, "get", "nodes")["items"]
+    }
 
 
 def cgroup(path):
@@ -120,7 +156,14 @@ def cgroups(docker):
         for directory, subdirectories, _ in os.walk(top):
             match = POD.search(os.path.basename(directory))
             if match:
-                paths["pod " + match[1].replace("_", "-")] = directory
+                uid = match[1].replace("_", "-")
+                paths[f"pod {uid}"] = directory
+                for child in subdirectories:
+                    container = CONTAINER.fullmatch(child)
+                    if container:
+                        paths[f"container {uid} {container[1]}"] = (
+                            f"{directory}/{child}"
+                        )
                 subdirectories.clear()
     return paths
 
@@ -192,55 +235,38 @@ def summarize(snapshots, known):
             ),
         },
         "cgroups": {},
+        "containers": {},
         "commands": {},
     }
     for label in sorted({label for s in snapshots for label in s["cgroups"]}):
-        uid = label.removeprefix("pod ")
-        name = known[uid]["name"] if uid in known else label
-        summary["cgroups"][name] = {
-            "working_set_mib": spread(
-                [
-                    s["cgroups"][label]["working_set"] / MIB
-                    for s in snapshots
-                    if label in s["cgroups"]
-                ]
-            ),
-            "anon_mib": spread(
-                [
-                    s["cgroups"][label]["anon"] / MIB
-                    for s in snapshots
-                    if label in s["cgroups"]
-                ]
-            ),
+        present = [s["cgroups"][label] for s in snapshots if label in s["cgroups"]]
+        counted = [
+            (a["cgroups"][label], b["cgroups"][label], b["time"] - a["time"])
+            for a, b in windows
+            if label in a["cgroups"] and label in b["cgroups"]
+        ]
+        stats = {
+            "working_set_mib": spread([c["working_set"] / MIB for c in present]),
+            "anon_mib": spread([c["anon"] / MIB for c in present]),
             "cores": spread(
-                [
-                    (
-                        b["cgroups"][label]["usage_usec"]
-                        - a["cgroups"][label]["usage_usec"]
-                    )
-                    / 1e6
-                    / (b["time"] - a["time"])
-                    for a, b in windows
-                    if label in a["cgroups"] and label in b["cgroups"]
-                ]
+                [(b["usage_usec"] - a["usage_usec"]) / 1e6 / t for a, b, t in counted]
             ),
-            "cpu_weight": next(
-                s["cgroups"][label]["weight"]
-                for s in reversed(snapshots)
-                if label in s["cgroups"]
-            ),
+            "cpu_weight": present[-1]["weight"],
             "cpu_seconds": sum(
-                (b["cgroups"][label]["usage_usec"] - a["cgroups"][label]["usage_usec"])
-                / 1e6
-                for a, b in windows
-                if label in a["cgroups"] and label in b["cgroups"]
-            ),
-            **(
-                {key: known[uid][key] for key in ("qos", "requests", "limits")}
-                if uid in known
-                else {}
+                (b["usage_usec"] - a["usage_usec"]) / 1e6 for a, b, _ in counted
             ),
         }
+        kind, _, rest = label.partition(" ")
+        uid, _, container = rest.partition(" ")
+        key = container or uid
+        if key in known:
+            stats.update({k: known[key][k] for k in ("qos", "requests", "limits")})
+        if kind == "container":
+            pod = known[uid]["name"] if uid in known else f"pod {uid}"
+            name = known[key]["name"] if key in known else f"{pod}/(sandbox or exited)"
+            summary["containers"][name] = stats
+        else:
+            summary["cgroups"][known[key]["name"] if key in known else label] = stats
     for comm in sorted(
         {p["comm"] for s in snapshots for p in s["processes"].values() if "pss" in p}
     ):
@@ -395,6 +421,7 @@ def measure(args):
         "label": args.label,
         "seconds": args.seconds,
         "interval": args.interval,
+        "nodes": nodes(args.kubeconfig),
         "summary": summarize(snapshots, known),
     }
     if load:
@@ -536,6 +563,111 @@ def scenario(args):
         )
 
 
+def resize(args):
+    """Resize one container of a Deployment's pod in place, and record what the kubelet did.
+
+    Polls the pod until its container reports the new resources, or until `--timeout`, and
+    records the time, the resize conditions, the restart count before and after, and the
+    container's cgroup settings after.
+    """
+    deployment = kubectl(
+        args.kubeconfig, "-n", args.namespace, "get", "deploy", args.deployment
+    )
+    labels = ",".join(
+        f"{k}={v}" for k, v in deployment["spec"]["selector"]["matchLabels"].items()
+    )
+    pod = next(
+        p
+        for p in kubectl(
+            args.kubeconfig, "-n", args.namespace, "get", "pods", "-l", labels
+        )["items"]
+        if p["status"].get("phase") == "Running"
+        and "deletionTimestamp" not in p["metadata"]
+    )
+    name = pod["metadata"]["name"]
+    wanted = {
+        kind: dict(pair.split("=", 1) for pair in values.split(","))
+        for kind, values in (("requests", args.requests), ("limits", args.limits))
+        if values
+    }
+    before = next(
+        c for c in pod["status"]["containerStatuses"] if c["name"] == args.container
+    )
+    record = {
+        "case": args.case,
+        "pod": f"{args.namespace}/{name}",
+        "container": args.container,
+        "qos": pod["status"].get("qosClass"),
+        "before": before.get("resources"),
+        "patch": wanted,
+        "restarts_before": before["restartCount"],
+    }
+    patch = {"spec": {"containers": [{"name": args.container, "resources": wanted}]}}
+    start = time.monotonic()
+    sent = subprocess.run(
+        [
+            "kubectl",
+            "-n",
+            args.namespace,
+            "patch",
+            "pod",
+            name,
+            "--subresource",
+            "resize",
+            "-p",
+            json.dumps(patch),
+        ],
+        env={**os.environ, "KUBECONFIG": args.kubeconfig},
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    record["accepted"] = sent.returncode == 0
+    record["answer"] = (sent.stdout + sent.stderr).strip()[:400]
+    conditions = []
+    while record["accepted"]:
+        current = kubectl(args.kubeconfig, "-n", args.namespace, "get", "pod", name)
+        status = next(
+            c
+            for c in current["status"]["containerStatuses"]
+            if c["name"] == args.container
+        )
+        conditions = [
+            {k: c.get(k) for k in ("type", "reason", "message")}
+            for c in current["status"].get("conditions", [])
+            if c["type"] in ("PodResizePending", "PodResizeInProgress")
+        ]
+        applied = amounts(status.get("resources", {}))
+        target = amounts(wanted)
+        done = all(
+            target[kind][r] == applied[kind].get(r)
+            for kind in target
+            for r in target[kind]
+        )
+        if (done and not conditions) or time.monotonic() - start > args.timeout:
+            record["applied"] = done and not conditions
+            record["after"] = status.get("resources")
+            record["restarts_after"] = status["restartCount"]
+            record["seconds"] = time.monotonic() - start
+            break
+        time.sleep(0.25)
+    record["conditions"] = conditions
+    container = before["containerID"].split("://")[-1]
+    for directory, subdirectories, _ in os.walk(CGROUP):
+        if container in os.path.basename(directory):
+            for setting in ("cpu.weight", "cpu.max", "memory.max", "memory.min"):
+                with open(f"{directory}/{setting}") as f:
+                    record[setting] = f.read().strip()
+            break
+    results = []
+    if os.path.exists(args.out):
+        with open(args.out) as f:
+            results = json.load(f)
+    with open(args.out, "w") as f:
+        json.dump([*results, record], f, indent=1)
+    print(json.dumps(record, indent=1))
+
+
 SCENARIOS = [
     ("runner", "0. Runner idle, before any scenario"),
     ("baseline", "1. Lemonade alone, in Docker"),
@@ -543,6 +675,7 @@ SCENARIOS = [
     ("defaults", "3. K3s + Lemonnetes defaults"),
     ("tools", "4. + shared tools"),
     ("monitoring", "5. + monitoring"),
+    ("vpa", "6. + VPA's recommender, recommendations only"),
 ]
 
 
@@ -643,6 +776,121 @@ def report(args):
                     f"Images new in this scenario ({len(added)}, {sum(images[i] for i in added):,.1f} MiB as the runtime reports): "
                     + ", ".join(added)
                 )
+        containers = idle["summary"].get("containers", {})
+        loaded_containers = busy["summary"].get("containers", {}) if busy else {}
+        reserved = {n: v for n, v in containers.items() if "requests" in v}
+        if reserved:
+            allocatable = {
+                r: sum(node[r] for node in idle["nodes"].values())
+                for r in ("cpu", "memory")
+            }
+            requested = {
+                r: sum(v["requests"].get(r, 0) for v in reserved.values())
+                for r in ("cpu", "memory")
+            }
+            message.append(
+                f"Requests: CPU {requested['cpu']:.3f} of {allocatable['cpu']:.3f} allocatable cores, "
+                f"memory {requested['memory'] / MIB:,.0f} of {allocatable['memory'] / MIB:,.0f} allocatable MiB"
+            )
+            for phase, data in (
+                ("idle", containers),
+                ("under load", loaded_containers),
+            ):
+                if not data:
+                    continue
+                unused_cpu = sum(
+                    max(
+                        0.0,
+                        v["requests"].get("cpu", 0)
+                        - (
+                            data[n]["cores"]["median"]
+                            if n in data and data[n]["cores"]
+                            else 0
+                        ),
+                    )
+                    for n, v in reserved.items()
+                )
+                unused_memory = sum(
+                    max(
+                        0.0,
+                        v["requests"].get("memory", 0)
+                        - (
+                            data[n]["working_set_mib"]["median"] * MIB
+                            if n in data
+                            else 0
+                        ),
+                    )
+                    for n, v in reserved.items()
+                )
+                message.append(
+                    f"Reserved but unused, {phase} (sum over containers of request minus median use, derived): "
+                    f"{unused_cpu:.3f} cores, {unused_memory / MIB:,.0f} MiB"
+                )
+            lines += [
+                f"### {title}, reserved against used, per container",
+                "",
+                "| container | QoS | requests CPU / MiB | limits CPU / MiB | working set idle, MiB | working set under load, MiB | CPU idle | CPU under load | memory request ÷ peak working set |",
+                "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+            ]
+            ratios = []
+            for n, v in sorted(reserved.items()):
+                peak = max(
+                    d[n]["working_set_mib"]["max"]
+                    for d in (containers, loaded_containers)
+                    if n in d
+                )
+                ratio = v["requests"].get("memory", 0) / MIB / peak if peak else 0
+                ratios.append((ratio, n, v["requests"].get("memory", 0) / MIB, peak))
+                memory = {
+                    kind: f"{v[kind]['memory'] / MIB:g}" if "memory" in v[kind] else "–"
+                    for kind in ("requests", "limits")
+                }
+                load_ws = (
+                    fmt(loaded_containers[n]["working_set_mib"])
+                    if n in loaded_containers
+                    else "n/a"
+                )
+                load_cpu = (
+                    fmt(loaded_containers[n]["cores"], 4)
+                    if n in loaded_containers
+                    else "n/a"
+                )
+                lines.append(
+                    f"| {n} | {v['qos']} | {v['requests'].get('cpu', '–')} / {memory['requests']} | "
+                    f"{v['limits'].get('cpu', '–')} / {memory['limits']} | {fmt(v['working_set_mib'])} | {load_ws} | "
+                    f"{fmt(v['cores'], 4)} | {load_cpu} | {ratio:.1f} |"
+                )
+            lines.append("")
+            message.append(
+                "Memory request ÷ peak working set, highest: "
+                + "; ".join(
+                    f"{n} {r:,.0f} MiB ÷ {w:,.1f} MiB = {q:.1f}x"
+                    for q, n, r, w in sorted(ratios, reverse=True)[:3]
+                    if q > 0
+                )
+            )
+        if key == "vpa" and read("vpa"):
+            lines += [
+                "### VPA's recommendations (updateMode Off)",
+                "",
+                "| VPA target | container | target CPU / memory | lower bound | upper bound |",
+                "| --- | --- | --- | --- | --- |",
+            ]
+            for item in read("vpa")["items"]:
+                target = f"{item['metadata']['namespace']}/{item['spec']['targetRef']['name']}"
+                recommendation = item.get("status", {}).get("recommendation", {})
+                for r in recommendation.get("containerRecommendations", []):
+                    lines.append(
+                        f"| {target} | {r['containerName']} | {r['target'].get('cpu')} / {r['target'].get('memory')} | "
+                        f"{r['lowerBound'].get('cpu')} / {r['lowerBound'].get('memory')} | "
+                        f"{r['upperBound'].get('cpu')} / {r['upperBound'].get('memory')} |"
+                    )
+                    if target in ("lemonade/lemonade", "lemonade/lemonade-gateway"):
+                        message.append(
+                            f"VPA target for {target}/{r['containerName']}: "
+                            f"{r['target'].get('cpu')} CPU, {r['target'].get('memory')} memory"
+                        )
+            lines.append("")
         notices.append((f"Run {args.run}: {title}", message))
         loaded = (
             f"{busy['summary']['host']['busy_cores']['median']:.2f}" if busy else "n/a"
@@ -723,6 +971,40 @@ def report(args):
             )
             + "\n"
         )
+    resizes = read("resize") or []
+    if resizes:
+        message = []
+        lines += [
+            "### In-place resize",
+            "",
+            "| case | pod/container | QoS | patch | accepted | applied | seconds | restarts before → after | conditions | memory.max | cpu.weight |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        ]
+        for r in resizes:
+            reasons = (
+                ", ".join(
+                    f"{c['type']} {c.get('reason') or ''} {c.get('message') or ''}".strip()
+                    for c in r["conditions"]
+                )
+                or "none"
+            )
+            seconds = f"{r['seconds']:.2f}" if "seconds" in r else "n/a"
+            restarts = f"{r['restarts_before']} → {r.get('restarts_after', 'n/a')}"
+            lines.append(
+                f"| {r['case']} | {r['pod']}/{r['container']} | {r['qos']} | {json.dumps(r['patch'])} | "
+                f"{r['accepted']} | {r.get('applied')} | {seconds} | {restarts} | {reasons} | "
+                f"{r.get('memory.max')} | {r.get('cpu.weight')} |"
+            )
+            outcome = (
+                f"applied {r.get('applied')} in {seconds} s"
+                if r["accepted"]
+                else f"refused: {r['answer'][:160]}"
+            )
+            message.append(
+                f"{r['case']} ({r['qos']}): {outcome}; restarts {restarts}; conditions: {reasons[:160]}"
+            )
+        lines.append("")
+        notices.append((f"Run {args.run}: in-place resize", message))
     method = [f"{key}: {value}" for key, value in environment.items()] + [
         f"{key}: {value}" for key, value in timing.items()
     ]
@@ -771,6 +1053,21 @@ def main():
     answer.add_argument("--since", type=float, required=True, help="a Unix time")
     answer.add_argument("--timeout", type=float, default=1800)
     answer.set_defaults(handler=first_answer)
+
+    change = commands.add_parser(
+        "resize",
+        help="resize a Deployment pod's container in place and record the outcome",
+    )
+    change.add_argument("--case", required=True)
+    change.add_argument("--kubeconfig", required=True)
+    change.add_argument("--namespace", required=True)
+    change.add_argument("--deployment", required=True)
+    change.add_argument("--container", required=True)
+    change.add_argument("--requests", help="such as cpu=250m,memory=256Mi")
+    change.add_argument("--limits", help="such as cpu=250m,memory=256Mi")
+    change.add_argument("--timeout", type=float, default=60)
+    change.add_argument("--out", required=True)
+    change.set_defaults(handler=resize)
 
     usage = commands.add_parser(
         "disk", help="disk use of paths, K3s's images, and Docker images"
