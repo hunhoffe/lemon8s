@@ -120,7 +120,7 @@ The gateway serves HTTPS on port 13308 to any computer that reaches the host. Ea
 
    The CLI refuses tags outside the User's clearance, and a lifetime past `sessions.maxLifetimeDays`, 30 days by default. `l8s key list` lists keys by ID. `l8s key close` takes an ID, or the key on standard input, which keeps it out of your shell's history: `l8s key close < key.txt`.
 
-5. Give the person their key, the gateway's URL, and the certificate to trust: the CA with cert-manager, otherwise the gateway's own. `l8s env` prints them, in sh's syntax or PowerShell's on Windows, as `OPENAI_API_KEY`, from `L8S_KEY`, `OPENAI_BASE_URL`, and `L8S_CA`, the certificate's saved path. Apps trust it for this URL only, never system-wide. Check the key first:
+5. Give the person their key, the gateway's URL, and the certificate to trust: the CA with cert-manager, otherwise the gateway's own. `l8s env` prints them, in sh's syntax or PowerShell's on Windows, as `OPENAI_API_KEY`, from `L8S_KEY`, `OPENAI_BASE_URL`, and `L8S_CA`, the certificate's saved path; in PowerShell's syntax, it sets nothing without a key, since PowerShell goes on to your next line after a failed one. Apps trust it for this URL only, never system-wide. Check the key first:
 
    ```bash
    eval "$(L8S_KEY=<their key> l8s env)"

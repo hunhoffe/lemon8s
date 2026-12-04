@@ -451,6 +451,19 @@ pub async fn env(
     key_file: Option<PathBuf>,
     dry_run: bool,
 ) -> Result<String, String> {
+    let key = match key_file {
+        Some(path) => Some(
+            fs::read_to_string(&path)
+                .map_err(|e| format!("{}: {e}", path.display()))?
+                .trim()
+                .to_owned(),
+        ),
+        None => std::env::var("L8S_KEY").ok().filter(|k| !k.is_empty()),
+    };
+    // PowerShell runs a person's next line after a failed one, so with no key, nothing is set.
+    if key.is_none() && shell == Shell::Powershell {
+        return Err("no key for OPENAI_API_KEY: set $env:L8S_KEY to a key l8s key create printed, or pass --key-file".to_owned());
+    }
     let mut forwarded = settings
         .gateway_url
         .as_deref()
@@ -479,15 +492,6 @@ pub async fn env(
     let ca = match &settings.ca {
         Some(ca) => ca.clone(),
         None => save_ca(settings.client(false).await?, settings, dry_run).await?,
-    };
-    let key = match key_file {
-        Some(path) => Some(
-            fs::read_to_string(&path)
-                .map_err(|e| format!("{}: {e}", path.display()))?
-                .trim()
-                .to_owned(),
-        ),
-        None => std::env::var("L8S_KEY").ok().filter(|k| !k.is_empty()),
     };
     let ca = ca.display().to_string();
     let mut out = shell.set("OPENAI_BASE_URL", &url);
