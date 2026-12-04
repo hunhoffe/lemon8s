@@ -552,15 +552,25 @@ impl Gateway {
         let arrived = Instant::now();
         let anthropic = request.uri().path() == "/v1/messages";
         let path = request.uri().path();
+        // Answered before any key is checked, so a client without one can't keep the connection.
         if request.method() == Method::GET && path == "/readyz" {
-            return Ok(match self.control.current() {
+            let mut response = match self.control.current() {
                 Ok(()) => full(StatusCode::OK, "text/plain", "ok"),
                 Err(_) => full(StatusCode::SERVICE_UNAVAILABLE, "text/plain", "not ready"),
-            });
+            };
+            response
+                .headers_mut()
+                .insert(CONNECTION, HeaderValue::from_static("close"));
+            return Ok(response);
         }
         let served = match served(request.method(), path, anthropic) {
             Ok(served) => served,
-            Err(refusal) => return Ok(*refusal),
+            Err(mut refusal) => {
+                refusal
+                    .headers_mut()
+                    .insert(CONNECTION, HeaderValue::from_static("close"));
+                return Ok(*refusal);
+            }
         };
         let headers = request.headers();
         // Anthropic's clients send their key as x-api-key unless given a bearer token.
@@ -2486,6 +2496,31 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(unknown.headers()[CONNECTION], "close");
+    }
+
+    #[tokio::test]
+    async fn every_answer_before_the_key_is_checked_closes_the_connection() {
+        let gateway = Arc::new(Gateway::new(
+            control().0,
+            "lemonade-key".to_owned(),
+            ROOMY,
+            IDLE,
+            PARALLEL,
+        ));
+        for (request, status) in [
+            (Request::post("/v1/completions"), StatusCode::NOT_FOUND),
+            (
+                Request::get("/v1/embeddings"),
+                StatusCode::METHOD_NOT_ALLOWED,
+            ),
+            (Request::get("/readyz"), StatusCode::OK),
+        ] {
+            let request = request.body(Empty::<Bytes>::new()).unwrap();
+            let shown = format!("{request:?}");
+            let response = gateway.clone().handle(request).await.unwrap();
+            assert_eq!(response.status(), status, "{shown}");
+            assert_eq!(response.headers()[CONNECTION], "close", "{shown}");
+        }
     }
 
     #[tokio::test]
