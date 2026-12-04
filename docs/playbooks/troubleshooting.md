@@ -11,7 +11,7 @@ An error's `error.code` says why; on `/v1/messages`, the error has Anthropic's s
 | 403 | `unknown_deployment`, `deployment_serves_other_label`, `deployment_serves_other_model`, `request_cut` | The engine was deleted, replaced, or retagged during the request, as by an upgrade that changes `engines`; an answer not yet streamed is withheld. Retry |
 | 400 | `operator_field`, `stored_state`, `unsupported_input`, `missing_model`, `invalid_model`, `invalid_json`, `invalid_body`, `duplicate_field`, `too_many_fields` | Fix the field the message names; a body has each field once, and at most 128 |
 | 400 | `field_not_served`, `invalid_form` | On `/v1/embeddings`, `/v1/rerank`, `/v1/audio/transcriptions`, `/v1/audio/speech`, and `/v1/images/generations`, send only the fields the message lists. Send speech to text as `multipart/form-data`, with the audio as `file` |
-| 400 | `field_out_of_range` | One image a request, of a size the message lists, in 1 to 50 steps; at most 4,096 characters to speak, at a speed from 0.25 to 4; each field as the number or text it is |
+| 400 | `field_out_of_range` | One answer a chat request, with at most 20 alternatives per token; one image a request, of a size the message lists, in 1 to 50 steps; at most 4,096 characters to speak, at a speed from 0.25 to 4; each field as the number or text it is |
 | 400 | `prompt_control` | Take `sd_cpp_extra_args` out of the image's prompt: it would set stable-diffusion.cpp's settings past the gateway's bounds |
 | 400 | `system_role` | On `/v1/messages`, put system text in the top-level `system` field, not `messages`; Claude Code's retry does this itself |
 | 404 | `route_not_served` | The gateway doesn't serve that path; the message lists those it does |

@@ -132,6 +132,13 @@ const MAX_SPEECH_CHARS: usize = 4096;
 /// make it, grow as the speed falls: at 0.01, one sentence took 49 s and 16.8 MB.
 const SPEECH_SPEEDS: std::ops::RangeInclusive<f64> = 0.25..=4.0;
 
+/// The most alternatives per token a request may ask for: `OpenAI`'s maximum `top_logprobs`.
+/// llama-server keeps every one until the answer ends, so 200,000 took 42.4 GB.
+const MAX_TOP_LOGPROBS: i64 = 20;
+
+/// Fields that make one request several: each must be 1, since a request takes one slot.
+const ONE_ANSWER_FIELDS: [&str; 3] = ["n", "n_cmpl", "best_of"];
+
 /// A checked body, the model it names, and whether it offers tools, as agents' requests do.
 pub struct Checked<'a> {
     route: Route,
@@ -390,7 +397,37 @@ impl<'de> Deserialize<'de> for SystemRole {
     }
 }
 
-/// Refuses an image or speech request that would start more work than its route allows, or that
+/// What a chat request asks beyond one answer with a few alternatives per token, if anything.
+fn beyond_one_answer<'a>(raw: impl Fn(&str) -> Option<&'a str>) -> Option<String> {
+    let alternatives = |value: &str| {
+        serde_json::from_str::<i64>(value).is_ok_and(|n| (0..=MAX_TOP_LOGPROBS).contains(&n))
+    };
+    if let Some(field) = ONE_ANSWER_FIELDS
+        .iter()
+        .find(|f| raw(f).is_some_and(|n| serde_json::from_str::<i64>(n).ok() != Some(1)))
+    {
+        Some(format!(
+            "{field} is 1: a request takes one of its engine's slots"
+        ))
+    } else if let Some(field) = ["top_logprobs", "n_probs"]
+        .iter()
+        .find(|f| raw(f).is_some_and(|n| !alternatives(n)))
+    {
+        Some(format!(
+            "{field} is an integer from 0 to {MAX_TOP_LOGPROBS}"
+        ))
+    } else if raw("logprobs").is_some_and(|logprobs| {
+        serde_json::from_str::<bool>(logprobs).is_err() && !alternatives(logprobs)
+    }) {
+        Some(format!(
+            "logprobs is true, false, or an integer from 0 to {MAX_TOP_LOGPROBS}"
+        ))
+    } else {
+        None
+    }
+}
+
+/// Refuses a request that would start more work than its route allows, or an image request that
 /// carries stable-diffusion.cpp's settings in its prompt.
 fn within_bounds(route: Route, fields: &[(String, &RawValue)]) -> Result<(), Refusal> {
     let raw = |name: &str| fields.iter().find(|(k, _)| k == name).map(|(_, v)| v.get());
@@ -462,6 +499,7 @@ fn within_bounds(route: Route, fields: &[(String, &RawValue)]) -> Result<(), Ref
                 None
             }
         }
+        Route::ChatCompletions | Route::Responses | Route::Messages => beyond_one_answer(raw),
         _ => None,
     };
     match beyond {
@@ -1033,6 +1071,41 @@ mod tests {
             refused(Route::Speech, &speech(MAX_SPEECH_CHARS + 1)),
             "field_out_of_range"
         );
+    }
+
+    #[test]
+    fn a_chat_request_asking_for_several_answers_or_many_alternatives_per_token_is_refused() {
+        for route in [Route::ChatCompletions, Route::Responses, Route::Messages] {
+            for field in [
+                r#""n": 4"#,
+                r#""n": 0"#,
+                r#""n": "1""#,
+                r#""n_cmpl": 2"#,
+                r#""best_of": 2"#,
+                r#""top_logprobs": 200000"#,
+                r#""top_logprobs": 21"#,
+                r#""top_logprobs": -1"#,
+                r#""top_logprobs": 2.5"#,
+                r#""n_probs": 21"#,
+                r#""n_probs": [1]"#,
+                r#""logprobs": 21"#,
+                r#""logprobs": "true""#,
+            ] {
+                let body = format!(r#"{{"model": "m", "messages": [], {field}}}"#);
+                assert_eq!(refused(route, &body), "field_out_of_range", "{field}");
+            }
+            for field in [
+                r#""n": 1"#,
+                r#""n_cmpl": 1"#,
+                r#""logprobs": true, "top_logprobs": 20"#,
+                r#""logprobs": false"#,
+                r#""logprobs": 5"#,
+                r#""n_probs": 0"#,
+            ] {
+                let body = format!(r#"{{"model": "m", "messages": [], {field}}}"#);
+                assert_eq!(refused(route, &body), "", "{field}");
+            }
+        }
     }
 
     #[test]

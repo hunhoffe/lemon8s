@@ -950,6 +950,24 @@ def test_fields_the_operator_owns_are_refused(
 
 
 @pytest.mark.parametrize(
+    ("field", "value"),
+    [("n", 4), ("n_cmpl", 2), ("top_logprobs", 200000), ("n_probs", 21)],
+)
+def test_a_chat_request_for_several_answers_or_many_alternatives_per_token_is_refused(
+    gateway, model, keys, field, value
+):
+    body = {
+        "model": model,
+        "messages": ANSWER["messages"],
+        "logprobs": True,
+        field: value,
+    }
+    status, refused, _ = gateway.call("/v1/chat/completions", body, key=keys["finance"])
+    assert status == 400, refused
+    assert refused["error"]["code"] == "field_out_of_range", refused
+
+
+@pytest.mark.parametrize(
     ("field", "value"), [("ctx_size", 4096), ("cache_prompt", True)]
 )
 def test_the_messages_api_refuses_the_operators_fields(
