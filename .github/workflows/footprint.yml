@@ -278,7 +278,19 @@ jobs:
         timeout-minutes: 40
         run: |
           source .github/scripts/annotate-failures.sh
-          bash .github/scripts/dashboards.sh
+          # The playbook's install, then dashboards.sh's query checks; a failed check is recorded with its reason, and the
+          # stack is still measured once Prometheus runs.
+          if bash .github/scripts/dashboards.sh > "$RUNNER_TEMP/dashboards.log" 2>&1; then
+            checks=passed
+          else
+            checks="failed: $(grep -v '^ *$' "$RUNNER_TEMP/dashboards.log" | tail -n 3 | tr '\n' ' ' | cut -c1-600)"
+            echo "::error title=dashboards.sh on K3s::${checks//%/%25}"
+          fi
+          cat "$RUNNER_TEMP/dashboards.log"
+          jq --arg checks "$checks" '. + {"dashboards.sh checks": $checks}' "$RESULTS/timing.json" > "$RUNNER_TEMP/timing.json"
+          mv "$RUNNER_TEMP/timing.json" "$RESULTS/timing.json"
+          kubectl -n monitoring rollout status statefulset/prometheus-kube-prometheus-stack-prometheus --timeout=5m
+          kubectl -n lemonade rollout status deploy/lemonade --timeout=15m
           # dashboards.sh leaves its port-forward to Perses running, which isn't part of the stack.
           pkill -f 'port-forward svc/perses 18080:8080' || true
           key=$(l8s key create --user ana)
