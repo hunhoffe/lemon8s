@@ -31,20 +31,24 @@ tests:
       - matchRegexRaw:
           pattern: "get secret team-keys -o "
 
+  - it: asks for models when none are declared, with the gateway
+    asserts:
+      - matchRegexRaw:
+          pattern: "Lemonade serves only declared models: declare some, then upgrade\\."
+
   - it: asks for models when none are declared, without the gateway
     set:
       gateway.enabled: false
     asserts:
       - matchRegexRaw:
-          pattern: "Declare some as the playbook's \"Declare models\" section shows"
+          pattern: "Lemonade serves only declared models: declare some, then upgrade\\."
 
-  - it: asks for no models once one is declared, without the gateway
+  - it: asks for no models once one is declared
     set:
-      gateway.enabled: false
       models: [Qwen3-0.6B]
     asserts:
       - notMatchRegexRaw:
-          pattern: "Declare some"
+          pattern: "declare some"
 
   - it: names this release and its namespace for l8s's status, user, key, and env
     asserts:
@@ -76,26 +80,12 @@ tests:
       - notMatchRegexRaw:
           pattern: "lemonade load"
 
-  - it: says the certificate is the gateway's own without cert-manager, and that only an upgrade replaces it
+  - it: says when to upgrade for a new certificate without cert-manager
     asserts:
       - matchRegexRaw:
-          pattern: "The certificate is the gateway's own, self-signed, for 825 days"
-      - matchRegexRaw:
-          pattern: "upgrade before day 825"
-      - notMatchRegexRaw:
-          pattern: "is a CA that may vouch"
+          pattern: "own certificate lasts 825 days: upgrade between its days 795 and 825, then give apps the new one\\."
 
-  - it: says the certificate is a CA for the gateway's names alone with cert-manager
-    capabilities:
-      apiVersions:
-        - cert-manager.io/v1
-    asserts:
-      - matchRegexRaw:
-          pattern: "The certificate is a CA that may vouch only for the gateway's names and addresses"
-      - notMatchRegexRaw:
-          pattern: "self-signed"
-
-  - it: says the certificate is the gateway's own when told to use the chart's, even with cert-manager
+  - it: says when to upgrade for a new certificate when told to use the chart's, even with cert-manager
     capabilities:
       apiVersions:
         - cert-manager.io/v1
@@ -103,66 +93,31 @@ tests:
       tls.source: chart
     asserts:
       - matchRegexRaw:
-          pattern: "The certificate is the gateway's own, self-signed"
+          pattern: "own certificate lasts 825 days"
 
-  - it: says nothing of the certificate's source with a TLS Secret of your own
+  - it: says nothing of the certificate's lifetime with cert-manager, which renews it
+    capabilities:
+      apiVersions:
+        - cert-manager.io/v1
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "825"
+
+  - it: says nothing of the certificate's lifetime with a TLS Secret of your own
     set:
       tls.existingSecret: team-cert
     asserts:
       - notMatchRegexRaw:
-          pattern: "self-signed"
-      - notMatchRegexRaw:
-          pattern: "may vouch"
+          pattern: "825"
 
-  - it: names the node's address as the certificate's unless addresses are set
-    set:
-      node: node-a
+  - it: links the playbook after a blank line, with the gateway
     asserts:
       - matchRegexRaw:
-          pattern: "must be in the certificate: the node's, unless you set\ntls\\.ipAddresses or tls\\.dnsNames\\."
+          pattern: "\n\nTags, certificates, models, and every other step: https://github\\.com/lemonade-sdk/lemonnetes/blob/main/docs/playbooks/lemonade-on-kubernetes\\.md\n?$"
 
-  - it: names the addresses set as the certificate's
-    set:
-      tls.ipAddresses: [192.0.2.10]
-    asserts:
-      - matchRegexRaw:
-          pattern: "must be in the certificate: one in tls\\.ipAddresses or tls\\.dnsNames"
-
-  - it: asks for the certificate's addresses when it knows no node
-    asserts:
-      - matchRegexRaw:
-          pattern: "must be in the certificate: set it in tls\\.ipAddresses or\ntls\\.dnsNames\\."
-      - notMatchRegexRaw:
-          pattern: "the node's"
-
-  - it: says the default engines serve keys with no tags when no engines are set
-    asserts:
-      - matchRegexRaw:
-          pattern: "--label for the tags of their data; the chart's default engines serve keys with none:"
-
-  - it: says nothing of default engines when engines are set
-    set:
-      node: node-a
-      models: [Qwen3-0.6B]
-      engines:
-        - name: finance
-          model: Qwen3-0.6B
-          tags: [finance]
-          ctxSize: 8192
-    asserts:
-      - matchRegexRaw:
-          pattern: "--label for the tags of their data:\n"
-      - notMatchRegexRaw:
-          pattern: "default engines"
-
-  - it: sets the playbook's link apart with a blank line, with the gateway
-    asserts:
-      - matchRegexRaw:
-          pattern: "\\.\n\nTo change a setting"
-
-  - it: sets the playbook's link apart with a blank line, without the gateway
+  - it: links the playbook's steps without the gateway after a blank line
     set:
       gateway.enabled: false
     asserts:
       - matchRegexRaw:
-          pattern: "\\.\n\nTo change a setting"
+          pattern: "\n\nThe port-forward ends with the pod, such as at an upgrade; start it again then\\. Every other step:\nhttps://github\\.com/lemonade-sdk/lemonnetes/blob/main/docs/playbooks/lemonade-on-kubernetes\\.md#run-it-without-the-gateway\n?$"
