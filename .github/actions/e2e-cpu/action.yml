@@ -180,19 +180,32 @@ runs:
         kubectl -n lemonade exec deploy/lemonade -- lemonade list --downloaded | grep -w "$MODEL"
         kubectl -n lemonade get secret lemonade-api-key -o jsonpath='{.data}' | sha256sum -c "$RUNNER_TEMP/keys.sha256"
 
-    - name: Install the PodMonitor CRD, then create a PodMonitor with the playbook's command
+    - name: Install the PodMonitor and PrometheusRule CRDs, then create the gateway's monitor, alerts, and dashboard with the dashboards playbook's command
       if: inputs.upgrade-from
       shell: bash
       env:
         PODMONITOR_CRD: https://raw.githubusercontent.com/prometheus-operator/prometheus-operator/v0.95.2/example/prometheus-operator-crd/monitoring.coreos.com_podmonitors.yaml
         PODMONITOR_CRD_SHA256: 29d555a01b8559d560376ecefc1bf84a15eca3066bf97020f81d87c552709cf6
+        PROMETHEUSRULE_CRD: https://raw.githubusercontent.com/prometheus-operator/prometheus-operator/v0.95.2/example/prometheus-operator-crd/monitoring.coreos.com_prometheusrules.yaml
+        PROMETHEUSRULE_CRD_SHA256: 76c6ed5e3e4fb1fd500506e21d33c6753e912e4380aef8f29960702d59ec81eb
       run: |
         source .github/scripts/annotate-failures.sh
         curl -fsSL -o "$RUNNER_TEMP/podmonitors.yaml" "$PODMONITOR_CRD"
         echo "$PODMONITOR_CRD_SHA256  $RUNNER_TEMP/podmonitors.yaml" | sha256sum -c
-        kubectl apply --server-side -f "$RUNNER_TEMP/podmonitors.yaml"
-        kubectl wait --for=condition=Established crd/podmonitors.monitoring.coreos.com --timeout=1m
-        helm -n lemonade upgrade lemonade deploy/chart/lemonnetes --reset-then-reuse-values --set metrics.podMonitor.enabled=true --set metrics.podMonitor.labels.release=kube-prometheus-stack
+        curl -fsSL -o "$RUNNER_TEMP/prometheusrules.yaml" "$PROMETHEUSRULE_CRD"
+        echo "$PROMETHEUSRULE_CRD_SHA256  $RUNNER_TEMP/prometheusrules.yaml" | sha256sum -c
+        kubectl apply --server-side -f "$RUNNER_TEMP/podmonitors.yaml" -f "$RUNNER_TEMP/prometheusrules.yaml"
+        kubectl wait --for=condition=Established crd/podmonitors.monitoring.coreos.com crd/prometheusrules.monitoring.coreos.com --timeout=1m
+        # The dashboards playbook's upgrade, with this pull request's chart in place of the release's; the
+        # dashboard's ConfigMap goes in the namespace kube-prometheus-stack would make.
+        released="oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version $(sed -n 's/^version: //p' deploy/chart/lemonnetes/Chart.yaml)"
+        upgrade=$(grep -F -- "--set metrics.gatewayPodMonitor=true" docs/playbooks/dashboards.md)
+        [ "$(grep -c . <<< "$upgrade")" = 1 ]
+        grep -qF "$released " <<< "$upgrade"
+        kubectl create namespace monitoring
+        bash -ec "${upgrade/"$released "/deploy/chart/lemonnetes }"
+        kubectl -n lemonade get podmonitor/lemonade-gateway prometheusrule/lemonade-gateway
+        kubectl -n monitoring get configmap/lemonade-dashboard
         kubectl -n lemonade rollout status deploy/lemonade --timeout=15m
 
     - name: No other pod reaches Lemonade, unless its NetworkPolicy is removed or the playbook's metrics NetworkPolicy admits it
@@ -200,7 +213,7 @@ runs:
       run: |
         source .github/scripts/annotate-failures.sh
         ips=$(kubectl -n lemonade get pod -l app.kubernetes.io/component=lemonade -o jsonpath='{.items[*].status.podIP}')
-        kubectl create namespace monitoring
+        kubectl create namespace monitoring --dry-run=client -o yaml | kubectl apply -f -
         for pod in prometheus other; do
           kubectl -n monitoring run "$pod" --restart=Never --labels="app.kubernetes.io/name=$pod" \
             --image="$(grep -om1 'docker.io/library/busybox:[^ ]*' .github/pins/Dockerfile)" -- sleep 600
