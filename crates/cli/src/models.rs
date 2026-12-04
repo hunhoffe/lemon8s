@@ -1,14 +1,14 @@
 //! `l8s models`: the chart's catalog, the release's declared models, and Lemonade's loaded ones.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 
 use control::crd::{Model, ModelDeployment};
 use k8s_openapi::api::core::v1::Pod;
-use kube::Api;
 use kube::api::{AttachParams, ListParams};
+use kube::{Api, Client};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::io::AsyncWriteExt;
@@ -17,6 +17,7 @@ use crate::config::Settings;
 use crate::install::{helm, is_local};
 use crate::people::table;
 use crate::plan::{Kube, Plan, Step};
+use crate::status::list_kind;
 
 #[derive(Deserialize)]
 struct Catalog {
@@ -107,20 +108,20 @@ pub async fn list(settings: &Settings) -> Result<String, String> {
         }
     }
     let client = settings.client(false).await?;
-    let served: BTreeMap<String, String> =
-        Api::<Model>::namespaced(client.clone(), &settings.namespace)
-            .list(&ListParams::default())
-            .await
-            .into_iter()
-            .flatten()
-            .filter_map(|m| Some((m.metadata.name?, m.spec.name)))
-            .collect();
+    let served: BTreeMap<String, String> = list_kind(
+        &Api::<Model>::namespaced(client.clone(), &settings.namespace),
+        "Models",
+    )
+    .await?
+    .into_iter()
+    .filter_map(|m| Some((m.metadata.name?, m.spec.name)))
+    .collect();
     let mut engines: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-    for engine in Api::<ModelDeployment>::namespaced(client, &settings.namespace)
-        .list(&ListParams::default())
-        .await
-        .into_iter()
-        .flatten()
+    for engine in list_kind(
+        &Api::<ModelDeployment>::namespaced(client, &settings.namespace),
+        "ModelDeployments",
+    )
+    .await?
     {
         let Some(name) = served.get(&engine.spec.model) else {
             continue;
@@ -169,9 +170,9 @@ pub fn add(settings: &Settings, current: &[Value], names: &[String]) -> Result<P
     ]);
     Ok(Plan(vec![
         Step::Helm(helm(settings, args, &settings.namespace)),
-        Step::Kube(Kube::Rollout {
+        Step::Kube(Kube::Lemonades {
             namespace: settings.namespace.clone(),
-            deployment: settings.release.clone(),
+            selector: settings.selector("lemonade"),
         }),
     ]))
 }
@@ -180,44 +181,126 @@ pub fn add_plan(settings: &Settings, names: &[String]) -> Result<Plan, String> {
     add(settings, &declared(settings)?, names)
 }
 
-/// Runs `lemonade <args>` in Lemonade's pod, with its admin key, as `kubectl exec` would.
-pub async fn lemonade(settings: &Settings, args: Vec<String>, dry_run: bool) -> Result<(), String> {
+/// The Lemonade pods to run `lemonade` in, with their nodes: the one on `host`, else those on
+/// the nodes whose engines serve the model, else, with no engine for it, every running one.
+pub fn targets(
+    pods: &[Pod],
+    host: Option<&str>,
+    serving: &BTreeSet<String>,
+) -> Result<Vec<(String, String)>, String> {
+    let running: Vec<(String, String)> = pods
+        .iter()
+        .filter(|p| p.status.as_ref().and_then(|s| s.phase.as_deref()) == Some("Running"))
+        .filter_map(|p| {
+            Some((
+                p.metadata.name.clone()?,
+                p.spec.as_ref()?.node_name.clone().unwrap_or_default(),
+            ))
+        })
+        .collect();
+    let chosen: Vec<(String, String)> = match host {
+        Some(host) => running.into_iter().filter(|(_, n)| n == host).collect(),
+        None if !serving.is_empty() => running
+            .into_iter()
+            .filter(|(_, n)| serving.contains(n))
+            .collect(),
+        None => running,
+    };
+    if chosen.is_empty() {
+        return Err(match host {
+            Some(host) => format!("no Lemonade runs on {host}; l8s status lists each host's"),
+            None if !serving.is_empty() => format!(
+                "no Lemonade runs on {}, whose engines serve the model; l8s status says why",
+                serving.iter().cloned().collect::<Vec<_>>().join(", ")
+            ),
+            None => "Lemonade isn't running; l8s status says why".to_owned(),
+        });
+    }
+    Ok(chosen)
+}
+
+/// The nodes whose engines serve `model`, by the name Lemonade knows it by.
+async fn serving(
+    client: Client,
+    settings: &Settings,
+    model: &str,
+) -> Result<BTreeSet<String>, String> {
+    let model = model.strip_prefix("user.").unwrap_or(model);
+    let named: BTreeSet<String> = list_kind(
+        &Api::<Model>::namespaced(client.clone(), &settings.namespace),
+        "Models",
+    )
+    .await?
+    .into_iter()
+    .filter(|m| m.spec.name == model)
+    .filter_map(|m| m.metadata.name)
+    .collect();
+    Ok(list_kind(
+        &Api::<ModelDeployment>::namespaced(client, &settings.namespace),
+        "ModelDeployments",
+    )
+    .await?
+    .into_iter()
+    .filter(|d| named.contains(&d.spec.model))
+    .map(|d| d.spec.node)
+    .collect())
+}
+
+/// Runs `lemonade <args>` about `model` in Lemonade's pod, with its admin key, as `kubectl
+/// exec` would: on `host`, else on each host whose engines serve the model.
+pub async fn lemonade(
+    settings: &Settings,
+    model: &str,
+    args: Vec<String>,
+    host: Option<&str>,
+    dry_run: bool,
+) -> Result<(), String> {
+    let command: Vec<String> = std::iter::once("lemonade".to_owned()).chain(args).collect();
     if dry_run {
         println!(
-            "would run in Lemonade's pod in {}: lemonade {}",
+            "would run in Lemonade's pod on {} in {}: {}",
+            host.unwrap_or("each host whose engines serve it"),
             settings.namespace,
-            args.join(" ")
+            command.join(" ")
         );
         return Ok(());
     }
-    let pods: Api<Pod> = Api::namespaced(settings.client(false).await?, &settings.namespace);
-    let selector = format!(
-        "app.kubernetes.io/name=l8s,app.kubernetes.io/instance={},app.kubernetes.io/component=lemonade",
-        settings.release
-    );
+    let client = settings.client(false).await?;
+    let pods: Api<Pod> = Api::namespaced(client.clone(), &settings.namespace);
     let listed = pods
-        .list(
-            &ListParams::default()
-                .labels(&selector)
-                .fields("status.phase=Running"),
-        )
+        .list(&ListParams::default().labels(&settings.selector("lemonade")))
         .await
-        .map_err(|e| format!("finding Lemonade's pod: {e}"))?;
-    let pod = listed
-        .items
-        .first()
-        .and_then(|p| p.metadata.name.clone())
-        .ok_or_else(|| {
-            format!(
-                "Lemonade isn't running in {}; l8s status says why",
-                settings.namespace
-            )
-        })?;
-    let command: Vec<String> = std::iter::once("lemonade".to_owned()).chain(args).collect();
+        .map_err(|e| format!("finding Lemonade's pods: {e}"))?;
+    let serving = if host.is_some() {
+        BTreeSet::new()
+    } else {
+        serving(client, settings, model).await?
+    };
+    let mut failed = Vec::new();
+    for (pod, node) in targets(&listed.items, host, &serving)? {
+        eprintln!("l8s: on {node}: {}", command.join(" "));
+        if let Err(e) = exec(&pods, &pod, &command).await {
+            eprintln!("l8s: on {node}: {e}");
+            failed.push(node);
+        }
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} failed on {}",
+            command.join(" "),
+            failed.join(", ")
+        ))
+    }
+}
+
+/// Runs `command` in `pod`'s Lemonade container, passing on what it prints.
+async fn exec(pods: &Api<Pod>, pod: &str, command: &[String]) -> Result<(), String> {
     let mut attached = pods
         .exec(
-            &pod,
-            command.clone(),
+            pod,
+            command.to_vec(),
             &AttachParams::default()
                 .container("lemonade")
                 .stdin(false)
@@ -272,6 +355,48 @@ mod tests {
         ];
         let names = ["Qwen3-0.6B", "Qwen3-30B-A3B-Instruct-2507"].map(str::to_owned);
         golden("models-add", &add(&settings, &current, &names).unwrap());
+    }
+
+    fn pod(name: &str, node: &str, phase: &str) -> Pod {
+        serde_json::from_value(serde_json::json!({
+            "metadata": {"name": name},
+            "spec": {"nodeName": node, "containers": []},
+            "status": {"phase": phase}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_model_loads_on_the_host_asked_for_else_where_its_engines_run() {
+        let pods = [
+            pod("lemonade-a", "node-a", "Running"),
+            pod("lemonade-b", "node-b", "Running"),
+            pod("lemonade-c", "node-c", "Pending"),
+        ];
+        let serving: BTreeSet<String> = ["node-b".to_owned()].into();
+        let none = BTreeSet::new();
+        let pair = |p: &str, n: &str| (p.to_owned(), n.to_owned());
+        assert_eq!(
+            targets(&pods, Some("node-a"), &serving).unwrap(),
+            [pair("lemonade-a", "node-a")]
+        );
+        assert_eq!(
+            targets(&pods, None, &serving).unwrap(),
+            [pair("lemonade-b", "node-b")]
+        );
+        assert_eq!(
+            targets(&pods, None, &none).unwrap(),
+            [pair("lemonade-a", "node-a"), pair("lemonade-b", "node-b")]
+        );
+        assert_eq!(
+            targets(&pods, Some("node-c"), &none).unwrap_err(),
+            "no Lemonade runs on node-c; l8s status lists each host's"
+        );
+        let elsewhere: BTreeSet<String> = ["node-c".to_owned()].into();
+        assert_eq!(
+            targets(&pods, None, &elsewhere).unwrap_err(),
+            "no Lemonade runs on node-c, whose engines serve the model; l8s status says why"
+        );
     }
 
     #[test]

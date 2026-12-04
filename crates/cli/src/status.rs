@@ -15,10 +15,14 @@ use kube::api::{ListParams, LogParams};
 use kube::{Api, Client, ResourceExt};
 use tokio::net::TcpListener;
 
+use rustls_pki_types::pem::PemObject;
+use rustls_pki_types::{CertificateDer, ServerName};
+use webpki::EndEntityCert;
+
 use crate::config::Settings;
 use crate::install::Os;
 use crate::people::table;
-use crate::plan::is_ready;
+use crate::plan::{is_ready, is_rolled_out, write_private};
 
 /// The `Ready` condition's message when it isn't `True`.
 pub fn condition(status: Option<&ResourceStatus>, kind: &str) -> Result<(), String> {
@@ -31,13 +35,6 @@ pub fn condition(status: Option<&ResourceStatus>, kind: &str) -> Result<(), Stri
         Some(c) => Err(c.message.clone()),
         None => Err("not yet seen by the gateway".to_owned()),
     }
-}
-
-fn selector(settings: &Settings, component: &str) -> String {
-    format!(
-        "app.kubernetes.io/name=l8s,app.kubernetes.io/instance={},app.kubernetes.io/component={component}",
-        settings.release
-    )
 }
 
 /// Why `pod` isn't ready: its scheduling, or a container's waiting or last ending.
@@ -82,11 +79,16 @@ pub fn why_not_ready(pod: &Pod) -> Option<String> {
     None
 }
 
+/// Whether `deployment` asks for a replica and has rolled out to all it asks for.
+pub fn is_serving(deployment: &Deployment) -> bool {
+    deployment.spec.replicas.unwrap_or(1) > 0 && is_rolled_out(deployment)
+}
+
 /// Each part's table, and whether every part is ready.
 pub async fn status(client: Client, settings: &Settings) -> Result<(String, bool), String> {
     let (hosts, hosts_ready) = hosts(client.clone()).await?;
     let (parts, parts_ready) = parts(client.clone(), settings).await?;
-    let (engines, engines_ready) = engines(client, settings).await;
+    let (engines, engines_ready) = engines(client, settings).await?;
     Ok((
         [hosts, parts, engines]
             .into_iter()
@@ -132,7 +134,7 @@ async fn parts(client: Client, settings: &Settings) -> Result<(String, bool), St
     let pods: Api<Pod> = Api::namespaced(client.clone(), namespace);
     let mut rows = vec![["PART", "READY", "WHY NOT"].map(str::to_owned)];
     // One Lemonade, or with several hosts, one per host, each selecting its pods by its host.
-    let lemonade = selector(settings, "lemonade");
+    let lemonade = settings.selector("lemonade");
     let mut parts: Vec<(String, Deployment, String)> = deployments
         .list(&ListParams::default().labels(&lemonade))
         .await
@@ -168,7 +170,7 @@ async fn parts(client: Client, settings: &Settings) -> Result<(String, bool), St
         parts.push((
             "Gateway".to_owned(),
             deployment,
-            selector(settings, "gateway"),
+            settings.selector("gateway"),
         ));
     }
     for (part, deployment, pods_selector) in parts {
@@ -179,7 +181,7 @@ async fn parts(client: Client, settings: &Settings) -> Result<(String, bool), St
             .and_then(|s| s.ready_replicas)
             .unwrap_or(0);
         let mut why = String::new();
-        if have < want {
+        if !is_serving(&deployment) {
             ready = false;
             let listed = pods
                 .list(&ListParams::default().labels(&pods_selector))
@@ -187,9 +189,9 @@ async fn parts(client: Client, settings: &Settings) -> Result<(String, bool), St
                 .map_err(|e| format!("listing pods: {e}"))?;
             why = listed.iter().find_map(why_not_ready).unwrap_or_else(|| {
                 if want == 0 {
-                    "stopped while models download".to_owned()
+                    "scaled to 0, as while models download".to_owned()
                 } else {
-                    "starting".to_owned()
+                    "rolling out".to_owned()
                 }
             });
         }
@@ -219,25 +221,36 @@ async fn parts(client: Client, settings: &Settings) -> Result<(String, bool), St
     Ok((table(&rows), ready))
 }
 
-async fn engines(client: Client, settings: &Settings) -> (String, bool) {
+/// The objects `api` lists, none when the cluster has no such kind, as without Lemonnetes's
+/// custom resource definitions; any other failure, such as a refusal, is an error.
+pub async fn list_kind<K>(api: &Api<K>, kinds: &str) -> Result<Vec<K>, String>
+where
+    K: Clone + serde::de::DeserializeOwned + std::fmt::Debug,
+{
+    match api.list(&ListParams::default()).await {
+        Ok(listed) => Ok(listed.items),
+        Err(kube::Error::Api(status)) if status.is_not_found() => Ok(Vec::new()),
+        Err(e) => Err(format!("listing {kinds}: {e}")),
+    }
+}
+
+async fn engines(client: Client, settings: &Settings) -> Result<(String, bool), String> {
     let mut ready = true;
-    let served: BTreeMap<String, String> =
-        Api::<Model>::namespaced(client.clone(), &settings.namespace)
-            .list(&ListParams::default())
-            .await
-            .into_iter()
-            .flatten()
-            .filter_map(|m| Some((m.metadata.name?, m.spec.name)))
-            .collect();
-    let engines: Vec<ModelDeployment> =
-        Api::<ModelDeployment>::namespaced(client, &settings.namespace)
-            .list(&ListParams::default())
-            .await
-            .into_iter()
-            .flatten()
-            .collect();
+    let served: BTreeMap<String, String> = list_kind(
+        &Api::<Model>::namespaced(client.clone(), &settings.namespace),
+        "Models",
+    )
+    .await?
+    .into_iter()
+    .filter_map(|m| Some((m.metadata.name?, m.spec.name)))
+    .collect();
+    let engines = list_kind(
+        &Api::<ModelDeployment>::namespaced(client, &settings.namespace),
+        "ModelDeployments",
+    )
+    .await?;
     if engines.is_empty() {
-        return (String::new(), ready);
+        return Ok((String::new(), ready));
     }
     let mut rows = vec![["ENGINE", "MODEL", "TAGS", "READY", "WHY NOT"].map(str::to_owned)];
     for engine in engines {
@@ -258,7 +271,7 @@ async fn engines(client: Client, settings: &Settings) -> (String, bool) {
             why.err().unwrap_or_default(),
         ]);
     }
-    (table(&rows), ready)
+    Ok((table(&rows), ready))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -294,33 +307,82 @@ impl Shell {
     }
 }
 
-/// The gateway's URL: the load balancer's address where the cluster gives one, else localhost,
-/// where `l8s forward` serves it.
-pub fn gateway_url(service: &Service, os: Os) -> String {
-    let port = service
+/// The port the gateway's Service serves on, where `l8s forward` listens too.
+pub fn service_port(service: &Service) -> u16 {
+    service
         .spec
         .as_ref()
         .and_then(|s| s.ports.as_ref())
         .and_then(|p| p.first())
-        .map_or(13308, |p| p.port);
-    let address = service
+        .and_then(|p| u16::try_from(p.port).ok())
+        .unwrap_or(13308)
+}
+
+/// The addresses the gateway's load balancer gives, as the Service's status lists them.
+pub fn ingress_addresses(service: &Service) -> Vec<String> {
+    service
         .status
         .as_ref()
         .and_then(|s| s.load_balancer.as_ref())
         .and_then(|lb| lb.ingress.as_ref())
-        .and_then(|i| i.first())
-        .and_then(|i| i.ip.clone().or_else(|| i.hostname.clone()))
-        .filter(|_| os != Os::Windows)
-        .unwrap_or_else(|| "localhost".to_owned());
+        .into_iter()
+        .flatten()
+        .filter_map(|i| i.ip.clone().or_else(|| i.hostname.clone()))
+        .collect()
+}
+
+/// The first of `addresses` that the certificate `leaf`, in PEM, names.
+pub fn certified_address(leaf: &[u8], addresses: &[String]) -> Result<String, String> {
+    let der = CertificateDer::pem_slice_iter(leaf)
+        .next()
+        .ok_or("the gateway's Secret holds no certificate")?
+        .map_err(|e| format!("the gateway's certificate: {e:?}"))?;
+    let certificate =
+        EndEntityCert::try_from(&der).map_err(|e| format!("the gateway's certificate: {e}"))?;
+    let mut named = Vec::new();
+    for address in addresses {
+        let Ok(name) = ServerName::try_from(address.as_str()) else {
+            continue;
+        };
+        match certificate.verify_is_valid_for_subject_name(&name) {
+            Ok(()) => return Ok(address.clone()),
+            Err(webpki::Error::CertNotValidForName(context)) => {
+                // webpki presents each name as its Debug form, such as DnsName("localhost").
+                named = context
+                    .presented
+                    .iter()
+                    .map(|n| {
+                        n.strip_prefix("DnsName(\"")
+                            .and_then(|n| n.strip_suffix("\")"))
+                            .or_else(|| n.strip_prefix("IpAddress(")?.strip_suffix(')'))
+                            .unwrap_or(n)
+                            .to_owned()
+                    })
+                    .collect();
+            }
+            Err(e) => return Err(format!("the gateway's certificate: {e}")),
+        }
+    }
+    Err(format!(
+        "the gateway's certificate names {}, but none of its load balancer's addresses, {}; pass --gateway-url with an address it names",
+        named.join(", "),
+        addresses.join(", ")
+    ))
+}
+
+/// The gateway's URL at `address`, an IP address or host name, and `port`.
+pub fn gateway_url(address: &str, port: u16) -> String {
     match address.parse::<IpAddr>() {
         Ok(IpAddr::V6(v6)) => format!("https://[{v6}]:{port}/v1"),
         _ => format!("https://{address}:{port}/v1"),
     }
 }
 
-/// The certificate apps trust, the gateway's `ca.crt`, saved in l8s's directory unless
-/// `dry_run`.
-async fn save_ca(client: Client, settings: &Settings, dry_run: bool) -> Result<PathBuf, String> {
+/// The gateway's Secret's `ca.crt`, the certificate apps trust, and `tls.crt`, the gateway's own.
+async fn gateway_certificates(
+    client: Client,
+    settings: &Settings,
+) -> Result<(Vec<u8>, Vec<u8>), String> {
     let namespace = &settings.namespace;
     let gateway = format!("{}-gateway", settings.release);
     let deployment = Api::<Deployment>::namespaced(client.clone(), namespace)
@@ -340,23 +402,28 @@ async fn save_ca(client: Client, settings: &Settings, dry_run: bool) -> Result<P
         .get(&secret_name)
         .await
         .map_err(|e| format!("reading the gateway's certificate from Secret {secret_name}: {e}; ask your admin for it, and pass it with --ca"))?;
-    let ca = secret
-        .data
-        .as_ref()
-        .and_then(|d| d.get("ca.crt"))
-        .ok_or_else(|| format!("Secret {secret_name} has no ca.crt"))?;
-    let path = settings
-        .dirs
-        .config
-        .join(format!("ca-{namespace}-{}.pem", settings.release));
+    let data = secret.data.unwrap_or_default();
+    let field = |name: &str| {
+        data.get(name)
+            .map(|b| b.0.clone())
+            .ok_or_else(|| format!("Secret {secret_name} has no {name}"))
+    };
+    Ok((field("ca.crt")?, field("tls.crt")?))
+}
+
+/// The certificate apps trust, the gateway's `ca.crt`, saved in l8s's directory unless
+/// `dry_run`.
+async fn save_ca(client: Client, settings: &Settings, dry_run: bool) -> Result<PathBuf, String> {
+    let (ca, _) = gateway_certificates(client, settings).await?;
+    let path = settings.dirs.config.join(format!(
+        "ca-{}-{}.pem",
+        settings.namespace, settings.release
+    ));
     if dry_run {
         eprintln!("l8s: would save the certificate in {}", path.display());
         return Ok(path);
     }
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    }
-    fs::write(&path, &ca.0).map_err(|e| format!("{}: {e}", path.display()))?;
+    write_private(&path, &ca)?;
     Ok(path)
 }
 
@@ -370,12 +437,19 @@ pub async fn env(
     let url = if let Some(url) = &settings.gateway_url {
         url.clone()
     } else {
-        let service =
-            Api::<Service>::namespaced(settings.client(false).await?, &settings.namespace)
-                .get(&settings.release)
-                .await
-                .map_err(|e| format!("reading Service {}: {e}", settings.release))?;
-        gateway_url(&service, Os::this())
+        let client = settings.client(false).await?;
+        let service = Api::<Service>::namespaced(client.clone(), &settings.namespace)
+            .get(&settings.release)
+            .await
+            .map_err(|e| format!("reading Service {}: {e}", settings.release))?;
+        let addresses = ingress_addresses(&service);
+        let address = if addresses.is_empty() || Os::this() == Os::Windows {
+            "localhost".to_owned()
+        } else {
+            let (_, leaf) = gateway_certificates(client, settings).await?;
+            certified_address(&leaf, &addresses)?
+        };
+        gateway_url(&address, service_port(&service))
     };
     let ca = match &settings.ca {
         Some(ca) => ca.clone(),
@@ -411,33 +485,57 @@ pub enum Part {
     Download,
 }
 
+impl Part {
+    /// The labels of this part's pods, and the container whose log is its own. Each GPU family's
+    /// build Job shares the download Job's labels, so the download's pods are picked by their
+    /// Job's name.
+    pub fn pods(self, settings: &Settings) -> (String, &'static str) {
+        match self {
+            Part::Lemonade => (settings.selector("lemonade"), "lemonade"),
+            Part::Gateway => (settings.selector("gateway"), "gateway"),
+            Part::Download => (
+                format!("batch.kubernetes.io/job-name={}-download", settings.release),
+                "download",
+            ),
+        }
+    }
+}
+
+/// The newest of `pods`, on the Node `host` if given.
+pub fn newest(pods: &[Pod], host: Option<&str>) -> Option<String> {
+    pods.iter()
+        .filter(|p| {
+            host.is_none_or(|host| {
+                p.spec.as_ref().and_then(|s| s.node_name.as_deref()) == Some(host)
+            })
+        })
+        .max_by(|a, b| {
+            a.metadata
+                .creation_timestamp
+                .cmp(&b.metadata.creation_timestamp)
+        })
+        .and_then(|p| p.metadata.name.clone())
+}
+
 pub async fn logs(
     client: Client,
     settings: &Settings,
     part: Part,
     follow: bool,
     tail: Option<i64>,
+    host: Option<&str>,
 ) -> Result<(), String> {
-    let (component, container) = match part {
-        Part::Lemonade => ("lemonade", "lemonade"),
-        Part::Gateway => ("gateway", "gateway"),
-        Part::Download => ("download", "download"),
-    };
+    let (selector, container) = part.pods(settings);
     let pods: Api<Pod> = Api::namespaced(client, &settings.namespace);
-    let mut listed = pods
-        .list(&ListParams::default().labels(&selector(settings, component)))
+    let listed = pods
+        .list(&ListParams::default().labels(&selector))
         .await
         .map_err(|e| format!("listing pods: {e}"))?
         .items;
-    listed.sort_by(|a, b| {
-        a.metadata
-            .creation_timestamp
-            .cmp(&b.metadata.creation_timestamp)
-    });
-    let pod = listed
-        .last()
-        .and_then(|p| p.metadata.name.clone())
-        .ok_or_else(|| format!("no {component} pod in {}", settings.namespace))?;
+    let pod = newest(&listed, host).ok_or_else(|| match host {
+        Some(host) => format!("no {container} pod on {host} in {}", settings.namespace),
+        None => format!("no {container} pod in {}", settings.namespace),
+    })?;
     let params = LogParams {
         container: Some(container.to_owned()),
         follow,
@@ -456,13 +554,54 @@ pub async fn logs(
 }
 
 /// Serves the gateway on localhost's `port`, through the API server, until interrupted.
-pub async fn forward(client: Client, settings: &Settings, port: u16) -> Result<(), String> {
+pub async fn forward(
+    client: Client,
+    settings: &Settings,
+    port: Option<u16>,
+    dry_run: bool,
+) -> Result<(), String> {
+    let port = match port {
+        Some(port) => port,
+        None => service_port(
+            &Api::<Service>::namespaced(client.clone(), &settings.namespace)
+                .get(&settings.release)
+                .await
+                .map_err(|e| format!("reading Service {}: {e}", settings.release))?,
+        ),
+    };
+    if dry_run {
+        println!(
+            "would forward https://localhost:{port} to the gateway in {}",
+            settings.namespace
+        );
+        return Ok(());
+    }
     let listener = TcpListener::bind(("127.0.0.1", port))
         .await
         .map_err(|e| format!("listening on localhost:{port}: {e}"))?;
+    let pods: Api<Pod> = Api::namespaced(client.clone(), &settings.namespace);
+    let serving = tokio::spawn(serve(listener, pods, settings.selector("gateway")));
+    match gateway_certificates(client, settings).await {
+        Ok((ca, _)) => match probe(port, &ca).await {
+            Ok(()) => {}
+            Err(Answer::Elsewhere) => {
+                serving.abort();
+                return Err(format!(
+                    "another service answers on 127.0.0.1:{port}; pass --port"
+                ));
+            }
+            Err(Answer::Nothing(e)) => {
+                eprintln!("l8s: the gateway didn't answer through the forward yet: {e}");
+            }
+        },
+        Err(e) => eprintln!("l8s: can't check who answers on 127.0.0.1:{port}: {e}"),
+    }
     eprintln!("l8s: forwarding https://localhost:{port} to the gateway; Ctrl-C stops");
-    let pods: Api<Pod> = Api::namespaced(client, &settings.namespace);
-    let selector = selector(settings, "gateway");
+    serving.await.map_err(|e| e.to_string())?
+}
+
+/// Sends each connection to `listener` to a running gateway pod, through the API server.
+async fn serve(listener: TcpListener, pods: Api<Pod>, selector: String) -> Result<(), String> {
     loop {
         let (mut connection, _) = listener.accept().await.map_err(|e| e.to_string())?;
         let pods = pods.clone();
@@ -500,6 +639,57 @@ pub async fn forward(client: Client, settings: &Settings, port: u16) -> Result<(
     }
 }
 
+/// Who answers TLS on a port, when it isn't the gateway `ca` vouches for.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// A server whose certificate `ca` doesn't vouch for.
+    Elsewhere,
+    /// No TLS server, or none yet.
+    Nothing(String),
+}
+
+/// Whether the server on 127.0.0.1:`port` presents a certificate that `ca`, in PEM, vouches for,
+/// whatever names it holds.
+pub async fn probe(port: u16, ca: &[u8]) -> Result<(), Answer> {
+    let mut roots = rustls::RootCertStore::empty();
+    for certificate in CertificateDer::pem_slice_iter(ca) {
+        let certificate = certificate.map_err(|e| Answer::Nothing(format!("{e:?}")))?;
+        roots
+            .add(certificate)
+            .map_err(|e| Answer::Nothing(e.to_string()))?;
+    }
+    let config = rustls::ClientConfig::builder_with_provider(
+        rustls::crypto::aws_lc_rs::default_provider().into(),
+    )
+    .with_safe_default_protocol_versions()
+    .map_err(|e| Answer::Nothing(e.to_string()))?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    let connected = async {
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
+        tokio_rustls::TlsConnector::from(std::sync::Arc::new(config))
+            .connect(
+                ServerName::try_from("localhost").map_err(std::io::Error::other)?,
+                tcp,
+            )
+            .await
+    };
+    let handshake = tokio::time::timeout(std::time::Duration::from_secs(15), connected)
+        .await
+        .map_err(|_| Answer::Nothing("no answer in 15 s".to_owned()))?;
+    let Err(e) = handshake else {
+        return Ok(());
+    };
+    match e.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>()) {
+        Some(rustls::Error::InvalidCertificate(
+            rustls::CertificateError::NotValidForName
+            | rustls::CertificateError::NotValidForNameContext { .. },
+        )) => Ok(()),
+        Some(rustls::Error::InvalidCertificate(_)) => Err(Answer::Elsewhere),
+        _ => Err(Answer::Nothing(e.to_string())),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -509,47 +699,171 @@ mod tests {
     }
 
     #[test]
-    fn apps_reach_the_load_balancer_or_else_localhost() {
+    fn apps_reach_each_address_the_load_balancer_gives_on_the_service_s_port() {
         let balanced = service(serde_json::json!({
             "metadata": {"name": "lemonade"},
-            "spec": {"type": "LoadBalancer", "ports": [{"name": "https", "port": 13308}]},
-            "status": {"loadBalancer": {"ingress": [{"ip": "192.0.2.10", "ipMode": "VIP"}]}}
+            "spec": {"type": "LoadBalancer", "ports": [{"name": "https", "port": 13310}]},
+            "status": {"loadBalancer": {"ingress": [
+                {"ip": "192.0.2.11", "ipMode": "VIP"}, {"ip": "2001:db8::10"}, {"hostname": "ai.example.com"}
+            ]}}
         }));
+        assert_eq!(service_port(&balanced), 13310);
         assert_eq!(
-            gateway_url(&balanced, Os::Linux),
-            "https://192.0.2.10:13308/v1"
-        );
-        assert_eq!(
-            gateway_url(&balanced, Os::Windows),
-            "https://localhost:13308/v1"
+            ingress_addresses(&balanced),
+            ["192.0.2.11", "2001:db8::10", "ai.example.com"]
         );
         let pending = service(serde_json::json!({
             "metadata": {"name": "lemonade"},
-            "spec": {"type": "ClusterIP", "ports": [{"port": 13310}]},
+            "spec": {"type": "LoadBalancer", "ports": [{"port": 13308}]},
             "status": {"loadBalancer": {}}
         }));
+        assert_eq!(ingress_addresses(&pending), Vec::<String>::new());
         assert_eq!(
-            gateway_url(&pending, Os::Linux),
-            "https://localhost:13310/v1"
+            gateway_url("192.0.2.10", 13308),
+            "https://192.0.2.10:13308/v1"
         );
-        let ipv6 = service(serde_json::json!({
-            "metadata": {"name": "lemonade"},
-            "spec": {"type": "LoadBalancer", "ports": [{"port": 13308}]},
-            "status": {"loadBalancer": {"ingress": [{"ip": "2001:db8::10"}]}}
-        }));
         assert_eq!(
-            gateway_url(&ipv6, Os::Linux),
+            gateway_url("2001:db8::10", 13308),
             "https://[2001:db8::10]:13308/v1"
         );
-        let named = service(serde_json::json!({
-            "metadata": {"name": "lemonade"},
-            "spec": {"type": "LoadBalancer", "ports": [{"port": 13308}]},
-            "status": {"loadBalancer": {"ingress": [{"hostname": "ai.example.com"}]}}
-        }));
         assert_eq!(
-            gateway_url(&named, Os::Linux),
+            gateway_url("ai.example.com", 13308),
             "https://ai.example.com:13308/v1"
         );
+    }
+
+    /// A TLS server on a free port of 127.0.0.1, with the gateway's test certificate.
+    async fn gateway_on_a_free_port() -> u16 {
+        use rustls_pki_types::PrivateKeyDer;
+
+        let certificate =
+            CertificateDer::from_pem_slice(include_bytes!("../tests/fixtures/gateway.pem"))
+                .unwrap();
+        let key =
+            PrivateKeyDer::from_pem_slice(include_bytes!("../tests/fixtures/gateway.key")).unwrap();
+        let config = rustls::ServerConfig::builder_with_provider(
+            rustls::crypto::aws_lc_rs::default_provider().into(),
+        )
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![certificate], key)
+        .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let _ = acceptor.accept(tcp).await;
+            }
+        });
+        port
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_probe_tells_the_gateway_from_another_server() {
+        let port = gateway_on_a_free_port().await;
+        assert_eq!(
+            probe(port, include_bytes!("../tests/fixtures/gateway.pem")).await,
+            Ok(())
+        );
+        assert_eq!(
+            probe(port, include_bytes!("../tests/fixtures/other.pem")).await,
+            Err(Answer::Elsewhere)
+        );
+        let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let free = closed.local_addr().unwrap().port();
+        drop(closed);
+        assert!(matches!(
+            probe(free, include_bytes!("../tests/fixtures/gateway.pem")).await,
+            Err(Answer::Nothing(_))
+        ));
+    }
+
+    #[test]
+    fn apps_reach_an_address_the_gateway_s_certificate_names() {
+        let leaf = include_bytes!("../tests/fixtures/gateway.pem");
+        let given = |a: &[&str]| a.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            certified_address(leaf, &given(&["192.0.2.11", "192.0.2.10"])).unwrap(),
+            "192.0.2.10"
+        );
+        assert_eq!(
+            certified_address(leaf, &given(&["lemonade"])).unwrap(),
+            "lemonade"
+        );
+        assert_eq!(
+            certified_address(leaf, &given(&["192.0.2.11", "198.51.100.7"])).unwrap_err(),
+            "the gateway's certificate names lemonade, localhost, 127.0.0.1, 192.0.2.10, but none of its load balancer's addresses, 192.0.2.11, 198.51.100.7; pass --gateway-url with an address it names"
+        );
+    }
+
+    #[test]
+    fn a_part_scaled_to_0_or_not_yet_rolled_out_isnt_ready() {
+        let deployment = |replicas: i32, observed: i64| -> Deployment {
+            serde_json::from_value(serde_json::json!({
+                "metadata": {"name": "lemonade", "generation": 4},
+                "spec": {"replicas": replicas, "selector": {}, "template": {}},
+                "status": {"observedGeneration": observed, "replicas": replicas,
+                           "updatedReplicas": replicas, "readyReplicas": replicas,
+                           "availableReplicas": replicas}
+            }))
+            .unwrap()
+        };
+        assert!(is_serving(&deployment(1, 4)));
+        assert!(!is_serving(&deployment(0, 4)));
+        assert!(!is_serving(&deployment(1, 3)));
+    }
+
+    fn pod(name: &str, node: &str, created: &str) -> Pod {
+        serde_json::from_value(serde_json::json!({
+            "metadata": {"name": name, "creationTimestamp": created},
+            "spec": {"nodeName": node, "containers": []},
+            "status": {"phase": "Running"}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_download_s_log_is_its_job_s_own_pod_s_not_a_rocm_build_s() {
+        let settings = Settings::resolve(
+            crate::config::Flags::default(),
+            crate::config::File::default(),
+            crate::config::Dirs {
+                config: PathBuf::new(),
+                cache: PathBuf::new(),
+            },
+        );
+        assert_eq!(
+            Part::Download.pods(&settings),
+            (
+                "batch.kubernetes.io/job-name=lemonade-download".to_owned(),
+                "download"
+            )
+        );
+        assert_eq!(
+            Part::Lemonade.pods(&settings),
+            (
+                "app.kubernetes.io/name=l8s,app.kubernetes.io/instance=lemonade,app.kubernetes.io/component=lemonade".to_owned(),
+                "lemonade"
+            )
+        );
+    }
+
+    #[test]
+    fn a_log_comes_from_the_newest_pod_on_the_host_asked_for() {
+        let pods = [
+            pod("lemonade-a-1", "node-a", "2026-12-03T10:00:00Z"),
+            pod("lemonade-b-1", "node-b", "2026-12-03T11:00:00Z"),
+            pod("lemonade-a-2", "node-a", "2026-12-03T12:00:00Z"),
+        ];
+        assert_eq!(newest(&pods, None).as_deref(), Some("lemonade-a-2"));
+        assert_eq!(
+            newest(&pods, Some("node-b")).as_deref(),
+            Some("lemonade-b-1")
+        );
+        assert_eq!(newest(&pods, Some("node-c")), None);
     }
 
     #[test]

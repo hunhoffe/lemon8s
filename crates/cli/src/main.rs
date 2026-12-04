@@ -48,7 +48,7 @@ struct Cli {
 
 #[derive(Args)]
 struct Global {
-    /// The install's namespace [default: lemonade].
+    /// The install's namespace [default: config.json's, or lemonade].
     #[arg(
         long,
         short = 'n',
@@ -57,13 +57,13 @@ struct Global {
         env = "L8S_NAMESPACE"
     )]
     namespace: Option<String>,
-    /// The install's Helm release [default: lemonade].
+    /// The install's Helm release [default: config.json's, or lemonade].
     #[arg(long, global = true, display_order = 100, env = "L8S_RELEASE")]
     release: Option<String>,
-    /// The kubeconfig [default: KUBECONFIG's, or ~/.kube/config].
+    /// The kubeconfig [default: config.json's, or KUBECONFIG's, or ~/.kube/config].
     #[arg(long, global = true, display_order = 100, env = "L8S_KUBECONFIG")]
     kubeconfig: Option<PathBuf>,
-    /// The kubeconfig's context [default: its current one].
+    /// The kubeconfig's context [default: config.json's, or its current one].
     #[arg(long, global = true, display_order = 100, env = "L8S_CONTEXT")]
     context: Option<String>,
     /// Print what would change, and change nothing.
@@ -73,13 +73,14 @@ struct Global {
 
 #[derive(Args)]
 struct ChartArgs {
-    /// The chart: deploy/chart/lemonnetes in a clone of the repository, or a released one.
+    /// The chart: deploy/chart/lemonnetes in a clone of the repository, or a released one
+    /// [default: config.json's].
     #[arg(long, env = "L8S_CHART")]
     chart: Option<String>,
-    /// The chart's version, for a released one.
+    /// The chart's version, for a released one [default: config.json's].
     #[arg(long, env = "L8S_CHART_VERSION")]
     version: Option<String>,
-    /// Helm [default: helm].
+    /// Helm [default: config.json's, or helm].
     #[arg(long, env = "L8S_HELM")]
     helm: Option<PathBuf>,
 }
@@ -132,18 +133,20 @@ enum Command {
         shell: Option<Shell>,
         #[arg(long, help = "A file holding the key [default: the key in L8S_KEY]")]
         key_file: Option<PathBuf>,
-        /// The gateway's URL [default: its Service's].
+        /// The gateway's URL [default: config.json's, or its Service's].
         #[arg(long, env = "L8S_GATEWAY_URL")]
         gateway_url: Option<String>,
-        /// The certificate apps trust [default: the gateway's, saved in l8s's directory].
-        #[arg(long, env = "L8S_CA")]
+        #[arg(
+            long,
+            help = "The certificate apps trust [default: the gateway's, saved in l8s's directory]. l8s prints its path as L8S_CA, and never reads that variable, so each run saves the gateway's current one"
+        )]
         ca: Option<PathBuf>,
     },
     /// Serve the gateway at localhost, through the API server, until interrupted.
     Forward {
-        /// The local port.
-        #[arg(long, default_value_t = 13308)]
-        port: u16,
+        /// The local port [default: the gateway's Service's, which l8s env names].
+        #[arg(long)]
+        port: Option<u16>,
     },
     /// Print a log: Lemonade's, the gateway's, or the model download's.
     Logs {
@@ -155,6 +158,9 @@ enum Command {
         /// Only the last lines.
         #[arg(long)]
         tail: Option<i64>,
+        /// With several hosts, the pod on this Node [default: the newest].
+        #[arg(long, value_name = "NODE")]
+        host: Option<String>,
     },
     /// Print the custom resource definitions.
     Crds,
@@ -174,14 +180,24 @@ enum ModelsCommand {
         #[arg(required = true)]
         names: Vec<String>,
     },
-    /// Load a model in Lemonade, with Lemonade's own options after its name.
+    /// Load a model in Lemonade, with Lemonade's own options after its name: on each host whose
+    /// engines serve it, or every host if none does.
     Load {
+        /// Only on the Lemonade on this Node; give it before the model's name.
+        #[arg(long, value_name = "NODE")]
+        host: Option<String>,
         name: String,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         options: Vec<String>,
     },
-    /// Unload a model from Lemonade.
-    Unload { name: String },
+    /// Unload a model from Lemonade: on each host whose engines serve it, or every host if none
+    /// does.
+    Unload {
+        /// Only on the Lemonade on this Node.
+        #[arg(long, value_name = "NODE")]
+        host: Option<String>,
+        name: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -193,19 +209,19 @@ enum UserCommand {
         #[arg(long, value_delimiter = ',')]
         clearance: Vec<String>,
     },
+    /// List the people who get keys, with their clearance.
     List,
     /// Remove a person, closing all their keys.
-    Remove {
-        name: String,
-    },
+    Remove { name: String },
 }
 
 #[derive(Args)]
 struct Key {
-    /// The user to act as [default: the one l8s install recorded].
+    /// The user to act as [default: config.json's, which l8s install records].
     #[arg(long = "as", global = true, value_name = "USER", env = "L8S_AS")]
     as_user: Option<String>,
-    /// A group to act in, such as l8s:operators; give it again for more.
+    /// A group to act in, such as l8s:operators; give it again for more [default:
+    /// config.json's, which l8s install records].
     #[arg(
         long = "as-group",
         global = true,
@@ -324,10 +340,16 @@ async fn run(cli: Cli) -> Result<ExitCode, String> {
             );
         }
         Command::Forward { port } => {
-            status::forward(settings.client(false).await?, &settings, port).await?;
+            status::forward(settings.client(false).await?, &settings, port, dry_run).await?;
         }
-        Command::Logs { part, follow, tail } => {
-            status::logs(settings.client(false).await?, &settings, part, follow, tail).await?;
+        Command::Logs {
+            part,
+            follow,
+            tail,
+            host,
+        } => {
+            let client = settings.client(false).await?;
+            status::logs(client, &settings, part, follow, tail, host.as_deref()).await?;
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -371,15 +393,20 @@ impl ModelsCommand {
                     plan.run(settings).await?;
                 }
             }
-            ModelsCommand::Load { name, options } => {
-                let args = ["load".to_owned(), name]
+            ModelsCommand::Load {
+                host,
+                name,
+                options,
+            } => {
+                let args = ["load".to_owned(), name.clone()]
                     .into_iter()
                     .chain(options)
                     .collect();
-                models::lemonade(settings, args, dry_run).await?;
+                models::lemonade(settings, &name, args, host.as_deref(), dry_run).await?;
             }
-            ModelsCommand::Unload { name } => {
-                models::lemonade(settings, vec!["unload".to_owned(), name], dry_run).await?;
+            ModelsCommand::Unload { host, name } => {
+                let args = vec!["unload".to_owned(), name.clone()];
+                models::lemonade(settings, &name, args, host.as_deref(), dry_run).await?;
             }
         }
         Ok(())

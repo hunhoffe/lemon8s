@@ -7,7 +7,7 @@ use std::io::ErrorKind;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use aws_lc_rs::digest::{SHA256, digest};
 use k8s_openapi::api::apps::v1::Deployment;
@@ -34,6 +34,8 @@ pub struct Run {
     pub stdin_sha256: Option<&'static str>,
     /// Replaced only once the command succeeds, by a file only you may read.
     pub stdout: Option<PathBuf>,
+    /// How long the command may run before l8s stops it, and says `stuck` of it.
+    pub deadline: Option<(Duration, &'static str)>,
 }
 
 impl Run {
@@ -44,6 +46,7 @@ impl Run {
             stdin: None,
             stdin_sha256: None,
             stdout: None,
+            deadline: None,
         }
     }
 
@@ -100,7 +103,24 @@ impl Run {
                         .write_all(bytes)
                         .map_err(|e| format!("{program}: {e}"))?;
                 }
-                child.wait().map_err(|e| format!("{program}: {e}"))
+                let Some((limit, stuck)) = self.deadline else {
+                    return child.wait().map_err(|e| format!("{program}: {e}"));
+                };
+                let started = Instant::now();
+                loop {
+                    if let Some(status) = child.try_wait().map_err(|e| format!("{program}: {e}"))? {
+                        return Ok(status);
+                    }
+                    if started.elapsed() >= limit {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err(format!(
+                            "{program} didn't return within {}; {stuck}",
+                            spoken(limit)
+                        ));
+                    }
+                    std::thread::sleep(Duration::from_millis(200));
+                }
             });
         match (ran, &self.stdout, partial) {
             (Ok(status), Some(path), Some(partial)) if status.success() => {
@@ -118,6 +138,20 @@ impl Run {
             }
         }
     }
+}
+
+/// Writes `bytes` to `path` in a new file only you may read, which takes its place only once
+/// it's whole.
+pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let (mut file, partial) = partial(path)?;
+    let written = file
+        .write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| fs::rename(&partial, path));
+    written.map_err(|e| {
+        let _ = fs::remove_file(&partial);
+        format!("{}: {e}", path.display())
+    })
 }
 
 /// A new file beside `path`, only you may read, to take its place once it's whole.
@@ -188,6 +222,11 @@ pub enum Kube {
         namespace: String,
         deployment: String,
     },
+    /// Every Deployment of Lemonade the release has: one, or with several hosts, one per host.
+    Lemonades {
+        namespace: String,
+        selector: String,
+    },
 }
 
 impl fmt::Display for Kube {
@@ -196,7 +235,7 @@ impl fmt::Display for Kube {
             Kube::WaitNode => write!(
                 f,
                 "wait for a Node to be Ready, for at most {}",
-                minutes(NODE_TIMEOUT)
+                spoken(NODE_TIMEOUT)
             ),
             Kube::Namespace(name) => write!(
                 f,
@@ -208,14 +247,22 @@ impl fmt::Display for Kube {
             } => write!(
                 f,
                 "wait for Deployment {namespace}/{deployment} to roll out, for at most {}",
-                minutes(ROLLOUT_TIMEOUT)
+                spoken(ROLLOUT_TIMEOUT)
+            ),
+            Kube::Lemonades { namespace, .. } => write!(
+                f,
+                "wait for each host's Lemonade Deployment in {namespace} to roll out, for at most {}",
+                spoken(ROLLOUT_TIMEOUT)
             ),
         }
     }
 }
 
-fn minutes(duration: Duration) -> String {
-    format!("{} min", duration.as_secs() / 60)
+fn spoken(duration: Duration) -> String {
+    match duration.as_secs() {
+        seconds if seconds % 60 == 0 => format!("{} min", seconds / 60),
+        seconds => format!("{seconds} s"),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -241,7 +288,10 @@ impl Step {
 impl fmt::Display for Step {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Step::Run(run) | Step::Helm(run) => write!(f, "{run}"),
+            Step::Run(run) | Step::Helm(run) => match run.deadline {
+                Some((limit, _)) => write!(f, "{run}, stopped after {}", spoken(limit)),
+                None => write!(f, "{run}"),
+            },
             Step::Write { path, file } => write!(
                 f,
                 "{}: {}",
@@ -325,7 +375,7 @@ impl Kube {
                 };
                 tokio::time::timeout(NODE_TIMEOUT, ready)
                     .await
-                    .map_err(|_| format!("no Node was Ready after {}", minutes(NODE_TIMEOUT)))
+                    .map_err(|_| format!("no Node was Ready after {}", spoken(NODE_TIMEOUT)))
             }
             Kube::Namespace(name) => {
                 let namespace = Namespace {
@@ -357,20 +407,51 @@ impl Kube {
                 deployment,
             } => {
                 let api: Api<Deployment> = Api::namespaced(client, namespace);
-                let done = await_condition(api, deployment, |d: Option<&Deployment>| {
-                    d.is_some_and(is_rolled_out)
-                });
-                match tokio::time::timeout(ROLLOUT_TIMEOUT, done).await {
-                    Ok(Ok(_)) => Ok(()),
-                    Ok(Err(e)) => Err(format!("watching Deployment {deployment}: {e}")),
-                    Err(_) => Err(format!(
-                        "Deployment {deployment} didn't roll out in {}; l8s status says why",
-                        minutes(ROLLOUT_TIMEOUT)
-                    )),
+                rollout(&api, std::slice::from_ref(deployment)).await
+            }
+            Kube::Lemonades {
+                namespace,
+                selector,
+            } => {
+                let api: Api<Deployment> = Api::namespaced(client, namespace);
+                let names: Vec<String> = api
+                    .list(&ListParams::default().labels(selector))
+                    .await
+                    .map_err(|e| format!("listing Lemonade's Deployments: {e}"))?
+                    .items
+                    .into_iter()
+                    .filter_map(|d| d.metadata.name)
+                    .collect();
+                if names.is_empty() {
+                    return Err(format!("{namespace} has no Deployment of Lemonade"));
                 }
+                rollout(&api, &names).await
             }
         }
     }
+}
+
+/// Waits for each of `deployments` to roll out, for at most `ROLLOUT_TIMEOUT` in all.
+async fn rollout(api: &Api<Deployment>, deployments: &[String]) -> Result<(), String> {
+    let all = async {
+        for deployment in deployments {
+            await_condition(api.clone(), deployment, |d: Option<&Deployment>| {
+                d.is_some_and(is_rolled_out)
+            })
+            .await
+            .map_err(|e| format!("watching Deployment {deployment}: {e}"))?;
+        }
+        Ok(())
+    };
+    tokio::time::timeout(ROLLOUT_TIMEOUT, all)
+        .await
+        .unwrap_or_else(|_| {
+            Err(format!(
+                "{} didn't roll out in {}; l8s status says why",
+                deployments.join(", "),
+                spoken(ROLLOUT_TIMEOUT)
+            ))
+        })
 }
 
 /// Whether every replica `deployment` asks for runs its newest template and is ready, as
@@ -458,6 +539,42 @@ mod tests {
             0o600
         );
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_write_replaces_a_looser_file_whole() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = scratch("private");
+        let path = dir.join("l8s/config.json");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "old").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        write_private(&path, b"{}\n").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{}\n");
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_past_its_deadline_is_stopped_and_says_what_to_do() {
+        let mut hangs = Run::new(["sleep", "30"]);
+        hangs.deadline = Some((Duration::from_secs(1), "quit it, and try again"));
+        let started = Instant::now();
+        assert_eq!(
+            hangs.run().unwrap_err(),
+            "sleep didn't return within 1 s; quit it, and try again"
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let mut quick = Run::new(["true"]);
+        quick.deadline = Some((Duration::from_secs(10), "quit it, and try again"));
+        quick.run().unwrap();
     }
 
     #[cfg(unix)]
