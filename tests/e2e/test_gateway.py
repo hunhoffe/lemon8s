@@ -89,11 +89,11 @@ def model(pytestconfig: pytest.Config) -> str:
 
 
 @pytest.fixture(scope="module")
-def tellers() -> list[str]:
+def people() -> list[str]:
     """Keys issued by the workflow to several people at label finance."""
-    issued = os.environ.get("KEYS_TELLERS", "").split()
+    issued = os.environ.get("KEYS_PEOPLE", "").split()
     if not issued:
-        raise pytest.UsageError("set KEYS_TELLERS to finance keys of several people")
+        raise pytest.UsageError("set KEYS_PEOPLE to finance keys of several people")
     return issued
 
 
@@ -867,7 +867,7 @@ def test_a_label_shares_its_prompt_cache_and_no_other_label_reads_it(
 
 
 def test_people_sharing_an_engine_at_once_each_hear_only_their_own_secret(
-    gateway, model, keys, tellers
+    gateway, model, keys, people
 ):
     parallel = int(gateway_setting("L8S_ENGINE_PARALLEL"))
     shapes = [
@@ -875,10 +875,10 @@ def test_people_sharing_an_engine_at_once_each_hear_only_their_own_secret(
         for path in ["/v1/chat/completions", "/v1/messages"]
         for streamed in [False, True]
     ]
-    at_finance = len(tellers) * len(shapes)
+    at_finance = len(people) * len(shapes)
     # More requests at finance than its engine has slots, so each slot serves one person after another.
     assert at_finance > parallel, (at_finance, parallel)
-    holders = [(key, ["finance"]) for key in tellers]
+    holders = [(key, ["finance"]) for key in people]
     # A key at another label, as a control: its engine is another, so no secret crosses.
     holders.append((keys["finance_legal"], ["finance", "legal"]))
     asked = [

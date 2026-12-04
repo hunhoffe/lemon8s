@@ -290,7 +290,7 @@ runs:
         l8s user add ana --clearance finance,legal
         l8s user add lee --clearance legal
         # Four people at one label, who share its engine's slots. On a runner's CPU, eight can wait past the gateway's 30 s for a slot.
-        for n in $(seq 4); do l8s user add "teller-$n" --clearance finance; done
+        for n in $(seq 4); do l8s user add "person-$n" --clearance finance; done
         l8s user list
         # Keys are issued as a member of l8s:operators, as the admission policy requires.
         export L8S_AS=ci-operator L8S_AS_GROUPS=l8s:operators
@@ -300,7 +300,7 @@ runs:
         KEY_LEGAL=$(l8s key create --user lee --label legal --expires 1h)
         KEY_CLOSED=$(l8s key create --user lee --label legal --expires 1h)
         printf '%s' "$KEY_CLOSED" | l8s key close
-        KEYS_TELLERS=$(for n in $(seq 4); do l8s key create --user "teller-$n" --label finance --expires 1h; done)
+        KEYS_PEOPLE=$(for n in $(seq 4); do l8s key create --user "person-$n" --label finance --expires 1h; done)
         if [ "$HOSTS" = true ]; then
           # Two keys of one person with no tags, for the label served on both hosts.
           l8s user add pat
@@ -332,7 +332,7 @@ runs:
           exit 1
         fi
         grep -F 'no User nobody in lemonade: l8s user add nobody makes one' <<< "$missing"
-        export KEY_PUBLIC KEY_FINANCE KEY_FINANCE_LEGAL KEY_LEGAL KEY_CLOSED KEY_EXPIRED KEYS_TELLERS
+        export KEY_PUBLIC KEY_FINANCE KEY_FINANCE_LEGAL KEY_LEGAL KEY_CLOSED KEY_EXPIRED KEYS_PEOPLE
         if [ "$LOAD_BALANCER" = true ]; then
           kubectl -n lemonade wait --for=jsonpath='{.status.loadBalancer.ingress}' svc/lemonade --timeout=2m
           if [ "$HOSTS" = true ]; then
