@@ -14,7 +14,7 @@ helm install perses perses --repo https://perses.github.io/helm-charts --version
 Then let the namespace's Prometheus read the gateway's metrics, and add the dashboard, with the `release` label kube-prometheus-stack picks monitors by:
 
 ```bash
-helm -n lemonade upgrade lemonade deploy/chart/lemonnetes --reset-then-reuse-values --set metrics.namespace=monitoring --set metrics.gatewayPodMonitor=true --set metrics.dashboard=true --set metrics.podMonitor.labels.release=kube-prometheus-stack
+helm -n lemonade upgrade lemonade oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version 0.1.0-alpha --reset-then-reuse-values --set metrics.namespace=monitoring --set metrics.gatewayPodMonitor=true --set metrics.dashboard=true --set metrics.podMonitor.labels.release=kube-prometheus-stack
 ```
 
 Perses loads the dashboard within two minutes. Prometheus keeps 7 days of data, on its pod's own disk, so a restart of its pod starts the graphs over. On a two-node kind cluster, the stack took 195 MiB of memory without kube-state-metrics or cAdvisor, 8 MiB of it per node for node-exporter; on a four-node cluster, kube-state-metrics took 33 MiB more. Of the 7,799 samples the four kubelets' cAdvisor sent at each scrape, relabeling kept 20, two for each pod in those namespaces.
@@ -98,7 +98,7 @@ The PodMonitor that [Collect its metrics](lemonade-on-kubernetes.md#collect-its-
 Turn the monitor, its alert, and the dashboard off, and close the gateway's metrics to the namespace, before you remove the Prometheus Operator, whose CRDs they need:
 
 ```bash
-helm -n lemonade upgrade lemonade deploy/chart/lemonnetes --reset-then-reuse-values --set metrics.gatewayPodMonitor=false --set metrics.dashboard=false --set metrics.namespace=
+helm -n lemonade upgrade lemonade oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version 0.1.0-alpha --reset-then-reuse-values --set metrics.gatewayPodMonitor=false --set metrics.dashboard=false --set metrics.namespace=
 helm -n monitoring uninstall perses kube-prometheus-stack
 kubectl delete namespace monitoring
 ```

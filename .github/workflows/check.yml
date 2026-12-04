@@ -804,7 +804,9 @@ jobs:
             step "$demo" "## Set it up" 3
             step docs/playbooks/connect-apps.md "## Open WebUI" all
           } > "$script"
-          install='./l8s install --chart deploy/chart/lemonnetes --model Qwen3.6-35B-A3B --gateway-image l8s-gateway:dev --image-archive gateway.tar'
+          version=$(sed -n 's/^version: //p' deploy/chart/lemonnetes/Chart.yaml)
+          released="oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version $version"
+          install="./l8s install --chart $released --model Qwen3.6-35B-A3B"
           agents='deploy/coder/demo.sh --distribution k3s --release lemonade'
           for line in "$install" "$agents"; do
             grep -qxF "$line" "$script" || { echo "::error::The demo's steps no longer run \"$line\" as this job expects; update the job with them"; exit 1; }
@@ -812,11 +814,11 @@ jobs:
           for part in 'kubectl apply --server-side -f agent-sandbox.yaml' 'tools.enabled=true' 'helm install open-webui '; do
             grep -qF "$part" "$script" || { echo "::error::The demo's steps no longer run \"$part\" as this job expects; update the job with them"; exit 1; }
           done
-          # On the CPU, as the playbook's On the CPU says; kind takes the gateway's image from the job, not from K3s's archive.
+          # On the CPU, as the playbook's On the CPU says, with this pull request's chart and the gateway's image the job builds in place of the release's.
           awk -v install="$install" -v agents="$agents" '
             $0 == install {$0 = "./l8s install --chart deploy/chart/lemonnetes --cpu --model Qwen3-0.6B --no-k3s --gateway-image l8s-gateway:dev"}
             $0 == agents {$0 = "deploy/coder/demo.sh --distribution kind --workspace tests/e2e/workspace --release lemonade"}
-            {print}' "$script" > "$script.ci"
+            {print}' "$script" | sed "s#$released#deploy/chart/lemonnetes#g" > "$script.ci"
           docker build --target cli --output . crates
           docker build -t l8s-gateway:dev crates
           kind load docker-image l8s-gateway:dev --name "$KIND_CLUSTER_NAME"
