@@ -107,7 +107,7 @@ Lemonade sits in front of every engine. Lemonnetes supports every engine and rec
 
 ### An engine per label (on main)
 
-The chart registers each model in Lemonade once per label that uses it, under a name of its own, so each label's conversations run in their own process: for a llama.cpp model, a `llama-server` of their own. The gateway routes by exact label: a key labeled `{finance, legal}` reaches only the `{finance, legal}` engine, never the `{finance}` one.
+The chart registers each model in Lemonade once per label that uses it, under a name of its own, so each label's conversations run in their own process: for a llama.cpp model, a `llama-server` of their own. The gateway routes by exact label: a key labeled `{finance, legal}` reaches only the `{finance, legal}` engine, never the `{finance}` one. Engines share one pod and one uid, so Lemonade's pod starts only when the host's `kernel.yama.ptrace_scope` is 1 or more, which keeps one engine from reading another's memory, and turns core dumps off, so a crashed engine leaves no copy of its conversations on the disk.
 
 The reason is the prompt cache. llama.cpp keeps each conversation's processed prompt, its KV cache, and skips that work when a new request starts with the same text. So an engine serving two people answers one person's correct guess at the other's prompt much sooner than a wrong guess. On a Strix Halo, with a shared `llama-server`, a correct guess at another person's 2,130–2,142-token prompt was read in 28.0–41.1 ms, against 931–1,152 ms for a wrong guess, on four llama.cpp builds ([findings](findings.md#a-shared-engine-tells-one-person-whether-another-person-sent-a-given-prompt)). llama-server's `--cache-ram 0` and `--no-cache-idle-slots` didn't close it. A process per label closes it between labels by construction.
 
@@ -199,7 +199,7 @@ Each install has two Lemonade keys, in their own Secret: `api-key`, for calling 
 
 ### Lemonade never reaches the internet (on main)
 
-A download Job, which has egress, fetches the declared models, and the engine builds their recipes need, into Lemonade's volume, checks them against their pins, and exits. Lemonade then starts offline, with a NetworkPolicy denying it all egress. Only the Job reaches the internet, and every install, upgrade, and rollback runs it again.
+A download Job, which has egress, fetches the declared models, and the engine builds their recipes need, into Lemonade's volume, checks them against their pins, and exits. Lemonade then starts offline, with a NetworkPolicy denying it all egress. Only the Job reaches the internet, and every install, upgrade, and rollback runs it again. On one host, Lemonade and the Job take turns, since the Job holds the pod's devices to install a GPU build: every upgrade and rollback stops Lemonade, ending what it serves, until the Job exits. With several hosts, the Job needs no host's devices, and only a host that builds its family's ROCm build stops.
 
 Lemonade's pod holds every label's conversations in flight and runs engine builds it didn't build itself, so it should have no way out. Only downloads need the internet, and a Job that exits holds no conversation.
 
@@ -207,7 +207,7 @@ Lemonade's pod holds every label's conversations in flight and runs engine build
 
 The gateway is Lemonnetes's own Rust program, and the only way in. It terminates TLS, checks each request's key, picks the engine by the key's label, checks the request's fields, and streams the answer back. Control runs in the same process: a library that reads people, keys, models, and engines from the Kubernetes API and decides each request. It sees metadata, never prompts. The gateway runs as one Deployment, with one replica and a `Recreate` rollout, so a restart is a short outage of the front door. Two replicas would each admit an engine's full `engineParallel`, so Lemonade would get twice that and queue the excess where the gateway can't see it. Kubernetes restarts it when it stops answering its liveness probe, which it answers in plain HTTP on a port of its own that only its node reaches, so neither a stalled API server nor a TLS port whose every connection is taken restarts it.
 
-The gateway is on by default, and `gateway.enabled=false` keeps Lemonade's own Service instead. An install names its models from the chart's pinned catalog, or declares them in full. When values don't set them, the node is the cluster's only Node, the certificate names that node's InternalIP and ExternalIP, and each chat model gets one engine, for keys with no tags, at a `ctxSize` of 4,096. A model's first request loads it.
+The gateway is on by default, and `gateway.enabled=false` keeps Lemonade's own Service instead. An install names its models from the chart's pinned catalog, or declares them in full. When values don't set them, the node is the cluster's only Node, the certificate names that node's InternalIP and ExternalIP, and each chat model gets one engine, for keys with no tags, at a `ctxSize` of 4,096. A model's first request loads it. The chart's certificate also always names the gateway's Service names inside the cluster, and `localhost` and 127.0.0.1, where `l8s forward` serves it.
 
 Control defines five custom resources:
 
@@ -237,7 +237,7 @@ On a Strix Halo's GPU, the gateway added 0.7 ms at the median to a streamed requ
 
 The gateway serves HTTPS on port 13308. What a client that trusts Lemonnetes's certificate also trusts depends on where the certificate comes from:
 
-- **With cert-manager installed,** a CA of the install's own signs the gateway's certificate. The CA carries `nameConstraints` built from the certificate's names and addresses, so it can vouch only for those addresses and those names, subdomains included. cert-manager doesn't check a certificate's names against its CA's constraints, so the chart builds both from one list. Helm's `genCA` can't add `nameConstraints`, so a constrained CA needs cert-manager.
+- **With cert-manager installed,** a CA of the install's own signs the gateway's certificate. The CA carries `nameConstraints` built from the certificate's names and addresses, so it can vouch only for those addresses and those names, `localhost` among them, subdomains included. cert-manager doesn't check a certificate's names against its CA's constraints, so the chart builds both from one list. Helm's `genCA` can't add `nameConstraints`, so a constrained CA needs cert-manager.
 - **Without cert-manager,** the chart makes a self-signed certificate, with no CA, valid for 825 days, the longest Apple's platforms accept, and keeps it across upgrades, so trusting it trusts that one certificate.
 - **With `tls.existingSecret`,** the operator brings the certificate and its CA, and Lemonnetes doesn't constrain what that CA may vouch for.
 
@@ -253,7 +253,9 @@ A key is `l8s-` followed by 32 random bytes in hex. An operator runs `l8s key cr
 
 The CLI is a Rust binary, so it runs on Windows too, where a kubectl plugin script would lack bash and `sha256sum`.
 
-Open WebUI's server-side connection sends one key for all of its users, so they share one person and label.
+### Open WebUI in the cluster (on main)
+
+Open WebUI runs from its own chart, with values Lemonnetes ships and tests, in a namespace of its own under restricted Pod Security. Its server sends one key to the gateway for all of its users, so they share one person and label: a key per person would need its direct connections from each browser, which need CORS ([roadmap](../ROADMAP.md#more-routes)). So a team runs one Open WebUI per person, or per group that may share a key. A NetworkPolicy lets it reach cluster DNS and the gateway only, it trusts the gateway's CA for its model and tool connections, and offline mode turns off its update checks and downloads. It keeps accounts and chats on a volume of its own, a risk [security.md](security.md) states.
 
 Checked instead:
 
