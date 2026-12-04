@@ -11,15 +11,32 @@ $K3sBin = Join-Path (Split-Path -Qualifier $env:GITHUB_WORKSPACE) 'var\lib\ranch
 $Kubeconfig = Join-Path (Split-Path -Qualifier $env:GITHUB_WORKSPACE) 'etc\rancher\k3s\k3s.yaml'
 $Distro = 'l8s'
 
+# A line that could carry a credential: a Docker config's auths, as Rancher Desktop's logs hold, a header, a token,
+# a key, or a PEM block. Such lines never reach the summary or the annotations, which anyone can read.
+$CredentialLine = '(?i)"auths"|"auth"\s*:|docker config|authorization|bearer\s|password|passwd|secret|token|api[-_]?key|private key|-----BEGIN'
+# A line worth reading first when something failed.
+$DiagnosticLine = '(?i)error|fail|denied|refused|unable|cannot|can''t|couldn''t|not found|no such|timed? ?out|deadline|backoff|crashloop|invalid|forbidden|unauthorized|panic|fatal|exited|warning|not ready|pending'
+
+function Protect-SpikeText {
+    param([AllowEmptyString()][string]$Text)
+    $kept = foreach ($line in $Text -split '\r?\n') {
+        if ($line -match $CredentialLine) { '[a line that could hold a credential, withheld]' } else { $line }
+    }
+    $kept -join "`n"
+}
+
 function Add-SpikeResult {
     param(
         [Parameter(Mandatory)][string]$Check,
         [Parameter(Mandatory)][string]$Result,
         [string]$Detail
     )
+    $Detail = Protect-SpikeText $Detail
     $cell = ($Detail -replace '\|', '\|' -replace '\s*\r?\n\s*', ' ').Trim()
     if ($cell.Length -gt 400) { $cell = $cell.Substring(0, 400) + '...' }
     "| $Check | $Result | $cell |" | Add-Content -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'results.md')
+    @{ check = $Check; result = $Result; detail = $Detail } | ConvertTo-Json -Compress |
+        Add-Content -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'results.jsonl')
 }
 
 function Add-SpikeEvidence {
@@ -27,13 +44,60 @@ function Add-SpikeEvidence {
         [Parameter(Mandatory)][string]$Title,
         [Parameter(Mandatory)][scriptblock]$Script
     )
-    $text = try { . $Script 2>&1 | Out-String } catch { "$_" }
+    $raw = try { . $Script 2>&1 | Out-String } catch { "$_" }
+    $text = (Protect-SpikeText $raw).TrimEnd()
     $global:LASTEXITCODE = 0
-    @("<details><summary>$Title</summary>", '', '```text', $text.TrimEnd(), '```', '', '</details>', '') |
+    @("<details><summary>$Title</summary>", '', '```text', $text, '```', '', '</details>', '') |
         Add-Content -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'evidence.md')
+    @{ title = $Title; text = $text } | ConvertTo-Json -Compress |
+        Add-Content -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'evidence.jsonl')
+}
+
+function Write-SpikeAnnotation {
+    <#
+    .SYNOPSIS
+    Prints a workflow command that annotates the run, which the run's page shows to anyone, signed in or not.
+    #>
+    param(
+        [Parameter(Mandatory)][ValidateSet('error', 'warning', 'notice')][string]$Kind,
+        [Parameter(Mandatory)][string]$Title,
+        [AllowEmptyString()][string]$Message
+    )
+    if ($Title.Length -gt 200) { $Title = $Title.Substring(0, 200) }
+    if ($Message.Length -gt 3500) { $Message = $Message.Substring(0, 3500) + "`n[cut]" }
+    $data = $Message.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+    $property = $Title.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A').Replace(':', '%3A').Replace(',', '%2C')
+    [Console]::Out.WriteLine("::$Kind title=$property::$data")
+}
+
+function Format-Diagnostic {
+    <#
+    .SYNOPSIS
+    Shortens a log to about $Budget characters: its last lines that look like a failure first, then its last lines.
+    #>
+    param(
+        [AllowEmptyString()][string]$Text,
+        [int]$Budget = 3000
+    )
+    $lines = @($Text -split '\r?\n' | Where-Object { $_.Trim() } | ForEach-Object { if ($_.Length -gt 300) { $_.Substring(0, 300) + '...' } else { $_ } })
+    $diagnostic = @($lines | Where-Object { $_ -match $DiagnosticLine } | Select-Object -Unique | Select-Object -Last 20)
+    $head = if ($diagnostic) { @('Lines that look like a failure:') + $diagnostic + @('', 'Last lines:') } else { @() }
+    $left = $Budget - ($head -join "`n").Length
+    $tail = [Collections.Generic.List[string]]::new()
+    for ($i = $lines.Count - 1; $i -ge 0 -and $left -gt $lines[$i].Length; $i--) {
+        $tail.Insert(0, $lines[$i])
+        $left -= $lines[$i].Length + 1
+    }
+    (@($head) + $tail) -join "`n"
 }
 
 function Write-SpikeSummary {
+    <#
+    .SYNOPSIS
+    Writes the job's checks and evidence to its summary, and as annotations: each failed check as an error, the
+    evidence with failure-like lines as warnings, most of them first, the rest as notices, and the passed checks as
+    one notice. GitHub keeps 10 of each kind per step.
+    #>
     param([Parameter(Mandatory)][string]$Title)
     $lines = @(
         "### $Title", '',
@@ -46,6 +110,26 @@ function Write-SpikeSummary {
         $lines += ''
     }
     $lines | Add-Content -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+
+    $short = ($Title -split ',')[0]
+    $results = @(Get-Content -ErrorAction SilentlyContinue (Join-Path $env:RUNNER_TEMP 'results.jsonl') | ForEach-Object { $_ | ConvertFrom-Json })
+    foreach ($failed in @($results | Where-Object result -Like 'FAIL*') | Select-Object -First 10) {
+        Write-SpikeAnnotation -Kind error -Title "$short [$env:RUNNER_LABEL] $($failed.result): $($failed.check)" -Message (Format-Diagnostic $failed.detail)
+    }
+    $evidence = @(Get-Content -ErrorAction SilentlyContinue (Join-Path $env:RUNNER_TEMP 'evidence.jsonl') | ForEach-Object { $_ | ConvertFrom-Json }) |
+        ForEach-Object { [pscustomobject]@{ Title = $_.title; Text = $_.text; Failures = @($_.text -split '\r?\n' | Where-Object { $_ -match $DiagnosticLine }).Count } } |
+        Sort-Object -Property Failures -Descending -Stable
+    foreach ($kind in 'warning', 'notice') {
+        $chosen = @($evidence | Where-Object { ($_.Failures -gt 0) -eq ($kind -eq 'warning') }) | Select-Object -First ($kind -eq 'notice' ? 9 : 10)
+        foreach ($block in $chosen) {
+            Write-SpikeAnnotation -Kind $kind -Title "$short [$env:RUNNER_LABEL]: $($block.Title)" -Message (Format-Diagnostic $block.Text)
+        }
+    }
+    $passed = @($results | Where-Object result -EQ PASS)
+    if ($passed) {
+        Write-SpikeAnnotation -Kind notice -Title "$short [$env:RUNNER_LABEL]: $($passed.Count) of $($results.Count) checks passed" `
+            -Message (($passed | ForEach-Object { "PASS $($_.check): $(($_.detail -replace '\s+', ' ').Trim())" }) -join "`n")
+    }
 }
 
 function Invoke-SpikeCheck {
@@ -64,8 +148,8 @@ function Invoke-SpikeCheck {
         Add-SpikeResult -Check $Check -Result PASS -Detail ($output | Select-Object -Last 1 | Out-String)
     } catch {
         Add-SpikeResult -Check $Check -Result ($NonFatal ? 'FAIL, recorded' : 'FAIL') -Detail "$_"
-        if (-not $NonFatal) { throw }
-        Write-Warning "$Check`: $_"
+        if (-not $NonFatal) { throw (Protect-SpikeText "$_") }
+        Write-Warning "$Check`: $(Protect-SpikeText "$_")"
     }
     # The runner fails a pwsh step whose last native command failed, and the check has already judged it.
     $global:LASTEXITCODE = 0

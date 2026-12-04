@@ -216,6 +216,7 @@ jobs:
           Import-Module ./.github/windows-node-spike/spike.psm1
           Add-SpikeEvidence 'The Lemonade pod' { & $K3sBin kubectl describe pod -l app=lemonade-windows }
           Add-SpikeEvidence 'lemond.exe, last 100 lines' { & $K3sBin kubectl logs ds/lemonade-windows -c lemonade --tail=100 }
+          Add-SpikeEvidence 'The model init container, last 50 lines' { & $K3sBin kubectl logs ds/lemonade-windows -c model --tail=50 }
           Add-SpikeEvidence 'Events' { & $K3sBin kubectl get events -A --sort-by=.lastTimestamp }
           Add-SpikeEvidence 'HNS networks' { hnsdiag list networks }
           Add-SpikeEvidence 'k3s.exe server, last 150 lines' { Get-Content -Tail 150 "$env:RUNNER_TEMP\k3s.log" }
@@ -313,6 +314,9 @@ jobs:
             Invoke-Checked $K3sBin kubectl create namespace lemonade
             $api = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLower()
             $admin = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLower()
+            # The runner masks these in every log and annotation from here on.
+            [Console]::Out.WriteLine("::add-mask::$api")
+            [Console]::Out.WriteLine("::add-mask::$admin")
             Set-Content -NoNewline -Path "$secrets\admin-api-key" -Value $admin
             Invoke-Checked $K3sBin kubectl -n lemonade create secret generic lemonade-api-key `
               "--from-literal=api-key=$api" "--from-literal=admin-api-key=$admin"
@@ -385,6 +389,7 @@ jobs:
           }
           Invoke-SpikeCheck 'l8s key create issues alice a key' {
             $key = Invoke-Checked $l8s key create --user alice --expires 1d | Select-Object -Last 1
+            [Console]::Out.WriteLine("::add-mask::$key")
             if ($key -notmatch '^\S{20,}$') { throw "no key in l8s's output: $key" }
             "a key of $($key.Length) characters"
           }
@@ -426,6 +431,8 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 60
     continue-on-error: true
+    env:
+      RUNNER_LABEL: windows-2025
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -526,6 +533,8 @@ jobs:
 
   wsl-node:
     name: 4. Architecture D, K3s in WSL2 with a Lemonade pod on /dev/dxg
+    env:
+      RUNNER_LABEL: windows-2025
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
