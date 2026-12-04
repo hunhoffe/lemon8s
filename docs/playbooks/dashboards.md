@@ -43,7 +43,7 @@ Then let the namespace's Prometheus read the gateway's metrics, and add the dash
 helm -n lemonade upgrade lemonade oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version 0.1.0-alpha --reset-then-reuse-values --set metrics.namespace=monitoring --set metrics.gatewayPodMonitor=true --set metrics.dashboard=true --set metrics.podMonitor.labels.release=kube-prometheus-stack
 ```
 
-Perses loads the dashboard within two minutes. Prometheus keeps 7 days of data, on its pod's own disk, so a restart of its pod starts the graphs over. On a two-node kind cluster, the stack took 195 MiB of memory without kube-state-metrics or cAdvisor, 8 MiB of it per node for node-exporter; on a four-node cluster, kube-state-metrics took 33 MiB more. Of the 7,799 samples the four kubelets' cAdvisor sent at each scrape, relabeling kept 20, two for each pod in those namespaces.
+Perses loads the dashboard within two minutes. Prometheus keeps 7 days of data, and at most 2 GB of it, dropping the oldest first, on its pod's own disk, which is the node's, so a restart of its pod starts the graphs over. A few hosts' metrics take far less: at 1 to 2 bytes a sample, 5,000 series scraped every 15 s fill about 0.2 to 0.4 GB in 7 days (derived). On a two-node kind cluster, the stack took 195 MiB of memory without kube-state-metrics or cAdvisor, 8 MiB of it per node for node-exporter; on a four-node cluster, kube-state-metrics took 33 MiB more. Of the 7,799 samples the four kubelets' cAdvisor sent at each scrape, relabeling kept 20, two for each pod in those namespaces.
 
 ## Open it
 

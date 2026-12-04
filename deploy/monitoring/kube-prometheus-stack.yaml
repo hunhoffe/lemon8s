@@ -107,6 +107,8 @@ prometheus:
       sha: 9764044e09eb2c9e1abdb12d0f0188d4efb7384b0262d3c080f0fc59045c89ba
     scrapeInterval: 15s
     retention: 7d
+    # On the node's own disk, which the pod's emptyDir shares; the oldest data goes first past it.
+    retentionSize: 2GB
 prometheus-node-exporter:
   # CPU and memory, each AMD GPU's busy % and memory, and the sensors' temperatures and power, from
   # the host's /proc and /sys alone.
