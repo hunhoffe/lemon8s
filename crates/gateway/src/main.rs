@@ -162,6 +162,7 @@ async fn run() -> Result<(), String> {
         .with_tools(std::env::var("L8S_AGENTGATEWAY_URL").ok()),
     );
     tokio::spawn(certificate.clone().watch());
+    tokio::spawn(gateway.clone().preload());
     let listener = TcpListener::bind(LISTEN)
         .await
         .map_err(|e| format!("{LISTEN}: {e}"))?;

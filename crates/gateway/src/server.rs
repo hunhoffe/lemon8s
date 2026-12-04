@@ -1,7 +1,7 @@
 //! The routes the gateway serves, and how a request reaches its engine: the key decides, control
 //! places the request, and the answer comes back carrying its label.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::convert::Infallible;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -35,6 +35,7 @@ use crate::metrics::{self, EngineLoad, MODELS, Metrics, Scrape, TOOLS};
 use crate::refusal::Refusal;
 
 mod mcp;
+mod preload;
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 pub type Body = BoxBody<Bytes, BoxError>;
@@ -178,6 +179,8 @@ pub struct Gateway {
     engines: Mutex<HashMap<String, Admission>>,
     /// Each session's last engine, so its prompt cache stays warm.
     sticky: Mutex<Sticky>,
+    /// Which engines Lemonade has loaded.
+    loaded: Mutex<preload::Loaded>,
     metrics: Arc<Metrics>,
     /// agentgateway, if this install serves tools.
     tools: Option<mcp::Tools>,
@@ -387,6 +390,7 @@ impl Gateway {
                 .build(connector),
             engines: Mutex::default(),
             sticky: Mutex::default(),
+            loaded: Mutex::default(),
             metrics: Arc::default(),
             tools: None,
         }
@@ -409,9 +413,10 @@ impl Gateway {
     }
 
     /// The session's last engine while it has a free slot, since it holds the session's prompt
-    /// cache, or while no engine has one and it admits more; otherwise the one with the most free
-    /// slots, then the most free waiting places, then the fewest sessions whose last engine it is,
-    /// so sessions that start one at a time spread across idle engines, then the first by name.
+    /// cache, or while no engine has one and it admits more; otherwise one with a free slot,
+    /// loaded before one still to load, then the most free slots, then the most free waiting
+    /// places, then the fewest sessions whose last engine it is, so sessions that start one at a
+    /// time spread across idle engines, then the first by name.
     fn choose(&self, session: &str, candidates: &[Candidate]) -> Option<Candidate> {
         let (stuck, sessions): (_, HashMap<&str, usize>) = {
             let sticky = self.sticky.lock();
@@ -424,6 +429,14 @@ impl Gateway {
                     })
                     .collect(),
             )
+        };
+        let loaded: HashSet<&str> = {
+            let loaded = self.loaded.lock();
+            candidates
+                .iter()
+                .map(|c| c.deployment.as_str())
+                .filter(|d| loaded.engines.contains(*d))
+                .collect()
         };
         let engines = self.engines.lock();
         let room = |deployment: &str| {
@@ -440,9 +453,18 @@ impl Gateway {
                 Some(&c.deployment) == stuck.as_ref() && places > 0 && (free > 0 || none_free)
             })
             .or_else(|| {
+                let rank = |c: &Candidate| {
+                    let (free, places) = room(&c.deployment);
+                    (
+                        free > 0,
+                        loaded.contains(c.deployment.as_str()),
+                        free,
+                        places,
+                    )
+                };
                 candidates.iter().max_by(|a, b| {
-                    room(&a.deployment)
-                        .cmp(&room(&b.deployment))
+                    rank(a)
+                        .cmp(&rank(b))
                         .then_with(|| {
                             let held = sessions.get(a.deployment.as_str()).unwrap_or(&0);
                             sessions.get(b.deployment.as_str()).unwrap_or(&0).cmp(held)
@@ -890,6 +912,7 @@ impl Gateway {
             );
             Refusal::new(StatusCode::BAD_GATEWAY, code, message)
         };
+        let cold = !self.loaded.lock().engines.contains(&engine.deployment);
         let response =
             match tokio::time::timeout(self.headers_timeout, self.client.request(upstream)).await {
                 Ok(Ok(response)) => response,
@@ -919,6 +942,9 @@ impl Gateway {
             ));
         }
         let succeeded = parts.status.is_success();
+        if succeeded {
+            self.loaded.lock().engines.insert(engine.deployment.clone());
+        }
         let media = parts
             .headers
             .get(CONTENT_TYPE)
@@ -1010,6 +1036,10 @@ impl Gateway {
                 out.headers_mut().insert(name, value.clone());
             }
         }
+        out.headers_mut().insert(
+            preload::COLD_START,
+            HeaderValue::from_static(if cold { "true" } else { "false" }),
+        );
         Ok(out)
     }
 }
@@ -1800,6 +1830,12 @@ mod tests {
             .into_iter()
             .map(|e| tokio::net::TcpListener::from_std(e).unwrap())
             .collect();
+        // Both loaded, as their preloads leave them.
+        gateway
+            .loaded
+            .lock()
+            .engines
+            .extend(["engine-finance".to_owned(), "engine-finance-1".to_owned()]);
 
         let (call, first, socket) = chat_on(&gateway, &engines, KEY).await;
         answer(call, socket).await;
@@ -1809,6 +1845,163 @@ mod tests {
         let (call, on, socket) = chat_on(&gateway, &engines, KEY).await;
         answer(call, socket).await;
         assert_eq!(on, first, "each session keeps its own");
+    }
+
+    /// A Lemonade at `engine` that lists the models it has loaded, loads one when asked, and
+    /// answers chat; returns the loads it was asked for.
+    fn lemonade(engine: tokio::net::TcpListener) -> Arc<StdMutex<Vec<String>>> {
+        let asked = Arc::new(StdMutex::new(Vec::new()));
+        let loaded = Arc::new(StdMutex::new(Vec::<String>::new()));
+        let seen = Arc::clone(&asked);
+        tokio::spawn(async move {
+            loop {
+                let (socket, _) = engine.accept().await.unwrap();
+                let (asked, loaded) = (Arc::clone(&seen), Arc::clone(&loaded));
+                let service = hyper::service::service_fn(
+                    move |request: Request<hyper::body::Incoming>| {
+                        let (asked, loaded) = (Arc::clone(&asked), Arc::clone(&loaded));
+                        async move {
+                            let path = request.uri().path().to_owned();
+                            let body = request.into_body().collect().await.unwrap().to_bytes();
+                            let answer = match path.as_str() {
+                                "/api/v1/health" => json!({"all_models_loaded": loaded
+                                .lock()
+                                .unwrap()
+                                .iter()
+                                .map(|name| json!({"model_name": name}))
+                                .collect::<Vec<_>>()}),
+                                "/api/v1/load" => {
+                                    let name = serde_json::from_slice::<Value>(&body).unwrap()["model_name"]
+                                    .as_str()
+                                    .unwrap()
+                                    .to_owned();
+                                    loaded
+                                        .lock()
+                                        .unwrap()
+                                        .push(name.trim_start_matches("user.").to_owned());
+                                    asked.lock().unwrap().push(name);
+                                    json!({"status": "success"})
+                                }
+                                _ => json!({"model": "x", "choices": []}),
+                            };
+                            let mut response =
+                                http::Response::new(Full::new(Bytes::from(answer.to_string())));
+                            response
+                                .headers_mut()
+                                .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+                            Ok::<_, Infallible>(response)
+                        }
+                    },
+                );
+                tokio::spawn(
+                    hyper::server::conn::http1::Builder::new()
+                        .serve_connection(hyper_util::rt::TokioIo::new(socket), service),
+                );
+            }
+        });
+        asked
+    }
+
+    #[tokio::test]
+    async fn each_ready_engine_is_loaded_once_ahead_and_an_answer_says_whether_it_waited_for_a_load()
+     {
+        let chat = || {
+            Request::post("/v1/chat/completions")
+                .header(AUTHORIZATION, format!("Bearer {KEY}"))
+                .body(Full::new(Bytes::from_static(
+                    br#"{"model": "Qwen3-0.6B", "messages": []}"#,
+                )))
+                .unwrap()
+        };
+        let (first, _first_sessions, engine) = control();
+        let (gateway, engine) = gateway_and_engine(first, engine);
+        let asked = lemonade(engine);
+        let answer = gateway.clone().handle(chat()).await.unwrap();
+        assert_eq!(
+            answer.headers()[preload::COLD_START],
+            "true",
+            "none loaded yet"
+        );
+        let answer = gateway.clone().handle(chat()).await.unwrap();
+        assert_eq!(
+            answer.headers()[preload::COLD_START],
+            "false",
+            "loaded by its first answer"
+        );
+
+        let (second, _second_sessions, engine) = control();
+        let (gateway, engine) = gateway_and_engine(second, engine);
+        let asked_again = lemonade(engine);
+        gateway.preload_once().await;
+        for _ in 0..50 {
+            if !asked_again.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        gateway.preload_once().await;
+        gateway.preload_once().await;
+        assert_eq!(
+            *asked_again.lock().unwrap(),
+            ["user.engine-finance"],
+            "once"
+        );
+        let answer = gateway.clone().handle(chat()).await.unwrap();
+        assert_eq!(answer.headers()[preload::COLD_START], "false");
+        assert!(asked.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_new_session_takes_a_loaded_engine_with_a_free_slot_over_one_still_to_load() {
+        let (control, _sessions, _engines) = hosts(2);
+        let gateway = Gateway::new(control, "lemonade-key".to_owned(), ROOMY, IDLE, PARALLEL);
+        let candidates = gateway
+            .control
+            .open_request(&KeyHash::of(KEY), None)
+            .unwrap()
+            .candidates;
+        let room = |running, waiting| {
+            (
+                Arc::new(Semaphore::new(running + waiting)),
+                Arc::new(Semaphore::new(running)),
+            )
+        };
+        let chosen = |gateway: &Gateway, session: &str| {
+            gateway.choose(session, &candidates).unwrap().deployment
+        };
+        gateway
+            .loaded
+            .lock()
+            .engines
+            .insert("engine-finance-1".to_owned());
+        gateway
+            .engines
+            .lock()
+            .insert("engine-finance-1".to_owned(), room(1, ENGINE_WAITING));
+        assert_eq!(
+            chosen(&gateway, "uid-new"),
+            "engine-finance-1",
+            "loaded with one free slot, over idle and still to load"
+        );
+        gateway
+            .engines
+            .lock()
+            .insert("engine-finance-1".to_owned(), room(0, ENGINE_WAITING));
+        assert_eq!(
+            chosen(&gateway, "uid-new"),
+            "engine-finance",
+            "a free slot still to load, over waiting"
+        );
+        gateway.remember("uid-stuck".to_owned(), "engine-finance".to_owned());
+        gateway.engines.lock().insert(
+            "engine-finance-1".to_owned(),
+            room(PARALLEL, ENGINE_WAITING),
+        );
+        assert_eq!(
+            chosen(&gateway, "uid-stuck"),
+            "engine-finance",
+            "a session's own engine with a free slot, over a loaded one"
+        );
     }
 
     #[tokio::test]

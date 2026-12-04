@@ -813,6 +813,19 @@ impl Control {
         )
     }
 
+    /// The ready engines, by name, each with the address and port of its endpoint, for the
+    /// gateway to load each ahead of its first request, or `None` while the caches can't be
+    /// decided from.
+    pub fn ready_engines(&self) -> Option<Vec<(String, String)>> {
+        self.current().ok()?;
+        Some(
+            self.engines(|_| true)
+                .into_iter()
+                .filter_map(|(engine, ready)| Some((engine.name, ready.ok()?)))
+                .collect(),
+        )
+    }
+
     /// The engine Services of the engines the caches accept, ready or not, each with the address
     /// and port of its ready endpoint if an engine of it is ready, for the gateway to relay
     /// Lemonade's own metrics from, or `None` while the caches can't be decided from.
