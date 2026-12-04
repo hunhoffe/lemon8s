@@ -22,6 +22,20 @@ function Invoke-WithDeadline {
     return $null
 }
 
+# WSL gives its VM half the runner's 16 GB by default, which the end-to-end engines and K3s outgrow.
+# WSL reads this file as its VM starts, so no VM may be running yet.
+$wslconfig = Join-Path $env:USERPROFILE '.wslconfig'
+Set-Content -Encoding ascii $wslconfig @('[wsl2]', 'memory=12GB')
+Write-Output "$($wslconfig):"
+Get-Content $wslconfig
+New-Item -ItemType Directory -Force $diagnostics | Out-Null
+try {
+    $exit = Invoke-WithDeadline wsl @('--shutdown') 60 (Join-Path $diagnostics 'wsl_shutdown_before_start.txt')
+    Write-Output "wsl --shutdown: $(if ($null -eq $exit) { 'timed out after 60 s' } else { "exit $exit" })"
+} catch {
+    Write-Output "wsl --shutdown: $_"
+}
+
 for ($attempt = 1; $attempt -le $Attempts; $attempt++) {
     $dir = Join-Path $diagnostics "attempt-$attempt"
     New-Item -ItemType Directory -Force $dir | Out-Null
@@ -44,6 +58,10 @@ for ($attempt = 1; $attempt -le $Attempts; $attempt++) {
             $ready = Invoke-WithDeadline kubectl @('wait', '--for=condition=Ready', 'node', '--all', '--timeout=10s') 20 (Join-Path $dir 'kubectl.log')
             if ($ready -eq 0) {
                 Get-Content (Join-Path $dir 'kubectl.log')
+                $free = Join-Path $dir 'free.log'
+                $exit = Invoke-WithDeadline rdctl @('shell', 'free', '-m') 30 $free
+                Write-Output "The VM's memory, from rdctl shell free -m: $(if ($null -eq $exit) { 'timed out after 30 s' } else { "exit $exit" })"
+                Get-Content $free, "$free.stderr" -ErrorAction SilentlyContinue
                 exit 0
             }
             Start-Sleep -Seconds 5
@@ -75,7 +93,12 @@ for ($attempt = 1; $attempt -le $Attempts; $attempt++) {
             Format-Table -AutoSize | Out-String -Width 300 | Out-File (Join-Path $dir 'processes.txt')
         if ($env:RD_LOGS_DIR -and (Test-Path $env:RD_LOGS_DIR)) {
             Copy-Item -Recurse $env:RD_LOGS_DIR (Join-Path $dir 'rd-logs')
-            Get-Content (Join-Path $env:RD_LOGS_DIR 'background.log') -Tail 50 | ForEach-Object { $_.Substring(0, [Math]::Min($_.Length, 500)) }
+            # Rancher Desktop logs the Docker config it writes, with the runner's Docker Hub credential in it.
+            Get-ChildItem -Recurse -File (Join-Path $dir 'rd-logs') | ForEach-Object {
+                $file = $_.FullName
+                @(Get-Content $file | Where-Object { $_ -notmatch '"auths"|docker config' }) | Set-Content $file
+            }
+            Get-Content (Join-Path $dir 'rd-logs' 'background.log') -Tail 50 -ErrorAction SilentlyContinue | ForEach-Object { $_.Substring(0, [Math]::Min($_.Length, 500)) }
         }
         Get-CimInstance Win32_OperatingSystem -OperationTimeoutSec 20 |
             Select-Object FreePhysicalMemory, TotalVisibleMemorySize, FreeVirtualMemory | Format-List | Out-String | Tee-Object (Join-Path $dir 'memory.txt')
