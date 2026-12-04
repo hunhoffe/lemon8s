@@ -141,7 +141,7 @@ pub fn plan(
     version: Option<&str>,
 ) -> Result<(Plan, Settings), String> {
     let mut chosen = settings.chart(version)?;
-    if is_local(&chosen.reference) {
+    if Path::new(&chosen.reference).exists() {
         chosen.reference = std::path::absolute(&chosen.reference)
             .map_err(|e| format!("{}: {e}", chosen.reference))?
             .display()
