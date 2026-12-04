@@ -252,8 +252,11 @@ pub fn plan(
         steps.extend(k3s_steps(
             settings,
             options.image_archive.as_deref(),
-            // A PID cap per pod, so a fork bomb in an agent or a sandbox can't take the host's PIDs.
-            &["INSTALL_K3S_EXEC=--disable=traefik --kubelet-arg=pod-max-pids=4096"],
+            // Secrets encrypted in the datastore, and a PID cap per pod, so a fork bomb in an agent
+            // or a sandbox can't take the host's PIDs.
+            &[
+                "INSTALL_K3S_EXEC=--disable=traefik --secrets-encryption --kubelet-arg=pod-max-pids=4096",
+            ],
         ));
         let kubeconfig = settings.dirs.config.join("kubeconfig");
         let mut copy = Run::root(["cat", K3S_KUBECONFIG]);
