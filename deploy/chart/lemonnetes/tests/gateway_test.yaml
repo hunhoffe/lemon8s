@@ -708,7 +708,34 @@ tests:
           pattern: '"labels": \[\n    "embeddings"\n  \],'
       - matchRegex:
           path: data["engine-1.json"]
-          pattern: '"ctx_size": 8192,\n    "llamacpp_args": "--cache-ram 0 --parallel 4"'
+          pattern: '"ctx_size": 8192,\n    "llamacpp_args": "-b 2048 -ub 2048 --cache-ram 0 --parallel 4"'
+
+  - it: batches a reranking engine's whole slot at once, since its input can't be split, unless its model sets a batch
+    template: download.yaml
+    documentIndex: 0
+    set:
+      models:
+        - bge-reranker-v2-m3
+        - name: other-reranker
+          recipe: llamacpp
+          labels: [reranking]
+          recipeOptions:
+            llamacpp_args: "--ubatch-size=1024"
+          checkpoints:
+            main:
+              checkpoint: example/other-reranker-GGUF:Q8_0
+              files:
+                other-reranker.gguf: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+      engines:
+        - {name: rerank, model: bge-reranker-v2-m3, tags: [finance], ctxSize: 8192}
+        - {name: other, model: other-reranker, tags: [finance], ctxSize: 8192}
+    asserts:
+      - matchRegex:
+          path: data["engine-0.json"]
+          pattern: '"llamacpp_args": "-b 8192 -ub 8192 --cache-ram 0 --parallel 4"'
+      - matchRegex:
+          path: data["engine-1.json"]
+          pattern: '"llamacpp_args": "--ubatch-size=1024 --cache-ram 0 --parallel 4"'
 
   - it: refuses a context for an engine whose recipe takes none
     template: download.yaml
