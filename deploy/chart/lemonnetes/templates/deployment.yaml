@@ -11,6 +11,10 @@ memory evicts; a memory limit alone already sets the request, as Kubernetes defa
 {{- if and .Values.gateway.enabled (not (hasKey $requests "memory")) (not (hasKey $limits "memory")) }}
 {{- $_ := set $requests "memory" (printf "%dMi" (add 512 (mul (len $lemonade.engines) .Values.engineMemoryMiB))) }}
 {{- end }}
+{{- /* With the gateway, a CPU request lifts Lemonade's CPU weight off the minimum that pods without one share. */}}
+{{- if and .Values.gateway.enabled (not (hasKey $requests "cpu")) (not (hasKey $limits "cpu")) }}
+{{- $_ := set $requests "cpu" "500m" }}
+{{- end }}
 {{- $repos := dict }}
 {{- $only := list }}
 {{- if $lemonade.host }}
@@ -212,12 +216,14 @@ spec:
           ports:
             - name: http
               containerPort: 13305
-          # Every second, so new requests leave an engine that stops answering within a few.
+          # Every second, so new requests leave an engine that stops answering within a few; an answer
+          # slowed by a busy CPU still counts.
           readinessProbe:
             httpGet:
               path: /live
               port: http
             periodSeconds: 1
+            timeoutSeconds: 3
           # lemond answers /live on a thread of its own while a model loads, so five minutes unanswered is a hung server.
           livenessProbe:
             httpGet:
