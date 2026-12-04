@@ -476,6 +476,8 @@ jobs:
         shell: pwsh
         env:
           RD_LOGS_DIR: ${{ runner.temp }}/rd-logs
+          # The README's job keeps WSL's default, as a person's computer has it.
+          WSL_MEMORY: ${{ github.job == 'e2e-windows' && '12GB' || '' }}
         run: ./.github/scripts/start-rancher-desktop.ps1
 
       - &redact-rancher-desktop-logs
