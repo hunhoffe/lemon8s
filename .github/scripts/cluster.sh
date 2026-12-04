@@ -60,8 +60,8 @@ case "$flavor" in
     fetch https://github.com/kubernetes/minikube/releases/download/v1.39.0/minikube-linux-amd64 \
       b738496da01be06bbaf80c688f57ce25acd3849fbb518155f3a88e03ef555aa4 "$bin/minikube"
     chmod +x "$bin/minikube"
-    # minikube's default node, 2 CPUs and a quarter of the runner's memory, doesn't fit the gateway's
-    # Guaranteed request beside Lemonade's and its engines' KV caches, which every other flavor fits.
+    # minikube's default node, 2 CPUs and a quarter of the runner's memory, is smaller than the whole
+    # runner every other flavor uses, so it gets the same.
     # v1.37.0 is the newest minikube v1.39.0 lists; a newer one makes it ask GitHub's rate-limited API.
     minikube start --driver=docker --cni=calico --kubernetes-version=v1.37.0 --cpus=max --memory=max --wait=all
     ;;
