@@ -21,7 +21,7 @@ One private AI endpoint for your team: Lemonade's easy local models, with Kubern
 
 ## Try it
 
-Runs on Linux with K3s and an AMD GPU, and on Windows with Rancher Desktop, both tested in CI on the CPU on every pull request. On Windows, the `l8s.exe` CLI runs natively in PowerShell, and engines run on the CPU for now. Linux needs `sudo`, `curl`, and Helm; Windows needs 16 GB of memory and Rancher Desktop installed first, which brings Helm. The [requirements](docs/playbooks/lemonade-on-kubernetes.md#requirements) say more.
+Runs on Linux with K3s and an AMD GPU, and on Windows with Rancher Desktop, both tested in CI on the CPU on every pull request. On Windows, the `l8s.exe` CLI runs natively in PowerShell, and engines run on the CPU for now. Linux needs `sudo`, `curl`, and Helm; Windows needs an x64 computer with 16 GB of memory, and Rancher Desktop installed first, which brings Helm. The [requirements](docs/playbooks/lemonade-on-kubernetes.md#requirements) say more.
 
 On Linux, `l8s install` installs K3s and AMD's GPU device plugin, then Lemonnetes, from the chart of the CLI's own release. Without an AMD GPU, add `--cpu` to the install:
 
