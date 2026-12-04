@@ -20,7 +20,7 @@ Edit the draft. Below the warning, say in a few lines what changed for people wh
 
 The run builds every file again from the tag, and stops unless each matches the draft's byte for byte. Then it pushes the chart, the gateway's image, and the docs fetcher's image to ghcr.io, and attests them and the CLI.
 
-Check: the run passes, and [Verify a release](#verify-a-release) succeeds.
+Check: the run passes; the README's download URLs answer, as `curl -fsSIL -o /dev/null https://github.com/lemonade-sdk/lemonnetes/releases/download/v<version>/l8s-linux-amd64` and the same for `l8s-windows-amd64.exe` show, since they return 404 until the release is published; and [Verify a release](#verify-a-release) succeeds.
 
 ## After the first release
 
