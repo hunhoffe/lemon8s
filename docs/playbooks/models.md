@@ -73,6 +73,18 @@ Each engine is a full copy of its model in the GPU's memory, with KV cache for `
 | Qwen3-4B-Instruct-2507, Q4_K_M | about 3.9 GiB | about 1.1 GiB | about 7.3 GiB | about 8 |
 | Qwen3-30B-A3B-Instruct-2507, Q4_K_M | about 18.3 GiB | about 0.75 GiB | about 20.6 GiB | 3 |
 
-KV cache is computed from each model's layers and KV heads. A lower `engineParallel` fits more engines, with more requests waiting at the gateway. An engine past the GPU's memory still loads, into the host's, and runs slower ([findings](../findings.md#past-the-gtt-cap-a-new-engine-still-loads-with-no-warning-and-runs-slower-from-ordinary-memory)).
+KV cache is computed from each model's layers and KV heads. A default engine has a `ctxSize` of 16,384 on a device and 4,096 on the CPU; agents need at least 16,384, since Claude Code's first request alone is about 9,500 tokens. Per token, in f16, from each catalog model's attention layers, KV heads, and head size, counting only the layers that attend to the whole context:
+
+| Catalog model | KV cache per token | For 4 requests of 16,384 tokens |
+| --- | --- | --- |
+| Qwen3-0.6B, Llama-3.2-3B-Instruct | 112 KiB | 7 GiB |
+| Qwen3-4B-Instruct-2507 | 144 KiB | 9 GiB |
+| Qwen3-30B-A3B-Instruct-2507, Qwen3-Coder-30B-A3B-Instruct | 96 KiB | 6 GiB |
+| Phi-4-mini-instruct | 128 KiB | 8 GiB |
+| gpt-oss-120b, 18 of 36 layers | 36 KiB | 2.25 GiB |
+| gpt-oss-20b, 12 of 24 layers | 24 KiB | 1.5 GiB |
+| Qwen3.6-35B-A3B, 10 of 40 layers; Gemma-3-4b-it, 5 of 34 layers | 20 KiB | 1.25 GiB |
+
+The other layers of the last four keep a fixed window or state per request, whatever the context. A lower `engineParallel` fits more engines, with more requests waiting at the gateway. An engine past the GPU's memory still loads, into the host's, and runs slower ([findings](../findings.md#past-the-gtt-cap-a-new-engine-still-loads-with-no-warning-and-runs-slower-from-ordinary-memory)).
 
 An engine's label is its tags within its model's `approvedFor`, which defaults to every tag the model's engines serve. Changing either makes a new Model and new engines under new names. Old engines keep their label until the upgrade deletes them, and new ones take work once the old Model is gone. The upgrade restarts Lemonade, ending the old engines' processes and caches, so no engine holds data of two labels. The old registration stays on the volume until `kubectl -n lemonade exec deploy/lemonade -- lemonade delete user.<its name>`.

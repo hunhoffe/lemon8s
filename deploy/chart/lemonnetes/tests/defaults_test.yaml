@@ -66,11 +66,36 @@ tests:
           value: Qwen3-0.6B
         documentIndex: 0
 
-  - it: gives a default engine a context of 4096 for each of its slots
+  - it: gives a default engine on the CPU a context of 4096 for each of its slots
     template: configmap.yaml
     set:
       node: node-a
       engines: null
+    asserts:
+      - matchRegex:
+          path: data["engine-0.json"]
+          pattern: '"ctx_size": 16384'
+
+  - it: gives a default engine on a device a context of 16384 for each of its slots, which holds an agent's first request
+    template: configmap.yaml
+    set:
+      node: node-a
+      engines: null
+      devices: {amd.com/gpu: 1}
+      deviceGroups: [992]
+    asserts:
+      - matchRegex:
+          path: data["engine-0.json"]
+          pattern: '"ctx_size": 65536'
+
+  - it: gives a default engine on the CPU backend 4096, even with a device
+    template: configmap.yaml
+    set:
+      node: node-a
+      engines: null
+      backend: cpu
+      devices: {amd.com/gpu: 1}
+      deviceGroups: [992]
     asserts:
       - matchRegex:
           path: data["engine-0.json"]

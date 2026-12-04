@@ -19,10 +19,13 @@
 {{- end }}
 
 {{- /* The engines in values, as JSON. With the gateway and none set, one for each model that serves
-chat, for the public label, at a context that fits a 4B model's four slots in a few GiB. */}}
+chat, for the public label: on a device, at a context that holds an agent's first request, 16,384,
+whose four slots take at most 9 GiB of KV cache for a catalog model; on the CPU, where that cache
+takes host memory, 4,096. */}}
 {{- define "l8s.engines" -}}
 {{- $engines := .Values.engines | default list }}
 {{- if and .Values.gateway.enabled (not $engines) }}
+{{- $ctxSize := ternary 4096 16384 (or (eq .Values.backend "cpu") (empty (include "l8s.devices" . | fromJson))) }}
 {{- range include "l8s.models" . | fromJsonArray }}
 {{- $labels := .labels | default list }}
 {{- if and (has .recipe (list "llamacpp" "llamacpp-hrx" "vllm" "flm")) (eq (len (without $labels "embeddings" "embedding" "reranking")) (len $labels)) }}
@@ -31,7 +34,7 @@ chat, for the public label, at a context that fits a 4B model's four slots in a 
 {{- if or (ne $name .name) (gt (len $name) 40) (regexMatch "-[0-9a-f]{6}$" $name) }}
 {{- $name = printf "%s-%s" ($name | trunc 33 | trimSuffix "-") (sha256sum .name | trunc 6) }}
 {{- end }}
-{{- $engines = append $engines (dict "name" $name "model" .name "tags" list "ctxSize" 4096) }}
+{{- $engines = append $engines (dict "name" $name "model" .name "tags" list "ctxSize" $ctxSize) }}
 {{- end }}
 {{- end }}
 {{- end }}
