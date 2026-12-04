@@ -253,7 +253,7 @@ flowchart LR
 
 ### Coder hosts the agents
 
-Coder 2.40.0, from its own chart, hosts any agent through templates with no Lemonnetes code: a template of 160 lines and 100 lines of namespace, RBAC, and NetworkPolicy YAML ([findings](findings.md#coder-hosted-claude-code-in-a-restricted-container-with-no-lemonnetes-code-and-the-shared-prompt-cache-cut-a-repeated-calls-first-token-from-10150-s-to-0041-s)). Of the alternatives, JupyterHub's pods don't meet restricted Pod Security as shipped, code-server serves one person per install, agent-sandbox leaves the way in to the platform, and PrimusClaw puts the caller's model key in every sandbox.
+Coder 2.40.0, from its own chart, hosts any agent through templates with no Lemonnetes code: a template of 160 lines and 100 lines of namespace, RBAC, and NetworkPolicy YAML ([findings](findings.md#coder-hosted-claude-code-in-a-restricted-container-with-no-lemonnetes-code-and-the-shared-prompt-cache-cut-a-repeated-calls-first-token-from-10150-s-to-0041-s)). Of the alternatives, JupyterHub's pods don't meet restricted Pod Security as shipped, code-server serves one person per install, agent-sandbox leaves the way in to the platform, and PrimusClaw, an agent-hosting platform, puts the caller's model key in every sandbox.
 
 Coder's core is AGPL-3.0, and it needs PostgreSQL 11 or newer, which it doesn't ship, so Lemonnetes's chart doesn't bundle Coder's. Coder's free tier caps "Active Coder Agents" at 5, which by Coder's docs counts its own agent product, not agents in workspace templates; Coder hasn't confirmed that in writing.
 
