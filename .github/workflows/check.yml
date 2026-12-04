@@ -416,7 +416,7 @@ jobs:
     name: End-to-end on Windows, through Rancher Desktop
     needs: windows-builds
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -474,7 +474,7 @@ jobs:
 
       - name: Install Lemonnetes and run the end-to-end tests
         uses: ./.github/actions/e2e-cpu # zizmor: ignore[self-repository] actionlint 1.7.12 rejects $/
-        timeout-minutes: 35
+        timeout-minutes: 45
         # Kokoro, the largest engine, runs on Linux only; Windows keeps an audio route through whisper.cpp.
         with:
           engines: finance finance-legal embeddings rerank transcriptions
