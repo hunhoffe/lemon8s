@@ -385,3 +385,21 @@ tests:
       - notExists:
           path: spec.template.spec.affinity
         documentSelector: {path: kind, value: Deployment, matchMany: true}
+
+  - it: runs the sandboxes on the server with several hosts, so model-written code never runs on a workstation
+    template: cluster.yaml
+    set:
+      node: server-a
+      hosts: [{node: host-a, devices: null}]
+    documentSelector: {path: kind, value: SandboxTemplate}
+    asserts:
+      - equal:
+          path: spec.podTemplate.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms[0].matchFields
+          value: [{key: metadata.name, operator: In, values: [server-a]}]
+
+  - it: leaves the sandboxes to the scheduler on one host
+    template: cluster.yaml
+    documentSelector: {path: kind, value: SandboxTemplate}
+    asserts:
+      - notExists:
+          path: spec.podTemplate.spec.affinity
