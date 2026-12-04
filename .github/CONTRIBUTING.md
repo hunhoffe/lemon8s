@@ -98,7 +98,7 @@ Each pull request also runs the [Release](workflows/release.yml) workflow's dry 
 
 ### Every week
 
-Every week, and whenever `main`'s values.yaml or the chart's test values change, [a scan](workflows/scan.yml) checks every image the chart runs with every value set and with several hosts, with Trivy, and lists their HIGH and CRITICAL vulnerabilities that have a fix on the repository's **Security** tab. The gateway's and the docs fetcher's images, which `main`'s values.yaml leaves empty, are scanned when a release builds them. On a pull request that changes those values, the scan fails on any such vulnerability instead, since a fork's read-only token can't upload results.
+Every week, and whenever `main`'s values.yaml or the chart's test values change, [a scan](workflows/scan.yml) checks every image the chart runs with every value set and with several hosts, with Trivy, and lists their HIGH and CRITICAL vulnerabilities that have a fix on the repository's **Security** tab. The gateway's and the docs fetcher's images, which `main`'s values.yaml leaves empty, are scanned when a release builds them. On a pull request that changes those values, the scan fails on any such vulnerability instead, since a fork's read-only token can't upload results. That gate skips the ones [trivyignore.yaml](trivyignore.yaml) lists, which have no fixed image upstream yet, until each entry's `expired_at`, about 30 days after it's added; the weekly scan still lists them.
 
 ### Run the checks yourself
 

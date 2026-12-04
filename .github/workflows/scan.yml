@@ -9,6 +9,7 @@ on:
       - deploy/chart/lemonnetes/values.yaml
       - deploy/chart/lemonnetes/tests/all-values.yaml
       - deploy/chart/lemonnetes/tests/hosts-values.yaml
+      - .github/trivyignore.yaml
   # A gate: fails on what the weekly scan would report, and uploads nothing.
   pull_request:
     paths: *images
@@ -105,7 +106,13 @@ jobs:
       matrix:
         image: ${{ fromJSON(needs.images.outputs.images) }}
     steps:
-      - name: Trivy
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Trivy, skipping what trivyignore.yaml lists until it expires
         env:
           IMAGE: ${{ matrix.image }}
-        run: docker run --rm "$TRIVY" image --quiet --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "$IMAGE"
+        run: |
+          docker run --rm -v "$PWD/.github/trivyignore.yaml:/trivyignore.yaml:ro" "$TRIVY" \
+            image --quiet --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --ignorefile /trivyignore.yaml --exit-code 1 "$IMAGE"
