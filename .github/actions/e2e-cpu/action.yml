@@ -400,7 +400,8 @@ runs:
         kubectl -n lemonade wait --for=delete "session/$expired" --timeout=2m
         kubectl -n lemonade get modeldeployments
         if [ "$SLOW" = true ]; then markers=""; else markers="not slow"; fi
-        files=(tests/e2e/test_gateway.py tests/e2e/test_tools.py)
+        files=(tests/e2e/test_gateway.py)
+        tools=(tests/e2e/test_tools.py)
         options=(--backend cpu --model Qwen3-0.6B --gateway "$url")
         if [ "$HOSTS" = true ]; then
           export REGISTRY_CA=$RUNNER_TEMP/registry/ca.crt
@@ -411,12 +412,28 @@ runs:
           all) [ "$HOSTS" = true ] || options+=(--upgrades) ;;
           smoke) markers="smoke${markers:+ and $markers}" ;;
           upgrade)
-            files=(tests/e2e/test_gateway.py)
+            tools=()
             options+=(--upgrades)
             markers="upgrades${markers:+ and $markers}"
             ;;
         esac
-        python -m pytest "${files[@]}" "${options[@]}" -m "$markers"
+        # The tools' tests reach neither Lemonade nor its engines, and an upgrade restarts only Lemonade, so they run
+        # beside the others; those marked alone run once both have ended.
+        status=0
+        if [ ${#tools[@]} -gt 0 ]; then
+          python -m pytest "${tools[@]}" "${options[@]}" -m "${markers:+$markers and }not alone" >"$RUNNER_TEMP/tools-tests.log" 2>&1 &
+          tools_pid=$!
+        fi
+        python -m pytest "${files[@]}" "${options[@]}" -m "$markers" || status=$?
+        echo "::notice title=timing::the gateway's tests ended at $SECONDS s"
+        if [ ${#tools[@]} -gt 0 ]; then
+          wait "$tools_pid" || status=$?
+          echo "::notice title=timing::the tools' tests ended at $SECONDS s"
+          cat "$RUNNER_TEMP/tools-tests.log"
+          # pytest exits 5 when the markers select no test, as smoke selects none of those marked alone.
+          python -m pytest "${tools[@]}" "${options[@]}" -m "${markers:+$markers and }alone" || [ $? = 5 ] || status=1
+        fi
+        exit "$status"
 
     - name: The download Job, which takes turns with Lemonade; a wrong pin fails the upgrade, and an added model downloads before Lemonade serves it
       if: inputs.hosts != 'true' && contains(fromJSON('["all", "download"]'), inputs.suites)

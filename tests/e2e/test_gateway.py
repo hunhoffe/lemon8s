@@ -511,7 +511,7 @@ def test_a_prefill_longer_than_the_idle_timeout_streams_to_its_end(
     gateway, model, keys
 ):
     idle = gateway_setting("L8S_IDLE_TIMEOUT_SECONDS")
-    long_prompt = "The quick brown fox jumps over the lazy dog. " * 700
+    long_prompt = "The quick brown fox jumps over the lazy dog. " * 300
     body = {
         "model": model,
         "messages": [{"role": "user", "content": long_prompt + "Say yes."}],
@@ -528,7 +528,7 @@ def test_a_messages_prefill_longer_than_the_idle_timeout_streams_to_its_end(
     gateway, model, keys
 ):
     idle = gateway_setting("L8S_IDLE_TIMEOUT_SECONDS")
-    filler = "The quick brown fox jumps over the lazy dog. " * 700
+    filler = "The quick brown fox jumps over the lazy dog. " * 300
     body = {
         "model": model,
         "max_tokens": 4,

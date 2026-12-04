@@ -1,5 +1,6 @@
 """The download Job: Lemonade takes turns with it, reaches nothing itself, can't change its engine builds or models, stays offline whatever its saved settings say, stays stopped when the Job fails, and doesn't start on a file changed since."""
 
+import concurrent.futures
 import copy
 import datetime
 import json
@@ -195,19 +196,23 @@ def test_lemonade_started_after_the_download_job():
 
 def test_lemonade_reaches_nothing_outside_the_cluster():
     address = socket.gethostbyname("huggingface.co")
-    for target in [
+    targets = [
         ["https://huggingface.co"],
         ["--resolve", f"huggingface.co:443:{address}", "https://huggingface.co"],
-    ]:
-        reached = subprocess.run(
-            ["kubectl", "-n", "lemonade", "exec", "deploy/lemonade", "-c", "lemonade"]
-            + ["--", "curl", "-sS", "-m", "10", "-o", "/dev/null", *target],
-            check=False,
-            capture_output=True,
-            text=True,
+    ]
+    curl = ["kubectl", "-n", "lemonade", "exec", "deploy/lemonade", "-c", "lemonade"]
+    curl += ["--", "curl", "-sS", "-m", "10", "-o", "/dev/null"]
+    # Both at once, since each blocked attempt waits out curl's 10 s.
+    with concurrent.futures.ThreadPoolExecutor(len(targets)) as pool:
+        tries = pool.map(
+            lambda target: subprocess.run(
+                curl + target, check=False, capture_output=True, text=True
+            ),
+            targets,
         )
-        # curl's codes for a name it couldn't resolve, a refused connection, and a timeout.
-        assert reached.returncode in (6, 7, 28), (target, reached)
+        for target, reached in zip(targets, tries, strict=True):
+            # curl's codes for a name it couldn't resolve, a refused connection, and a timeout.
+            assert reached.returncode in (6, 7, 28), (target, reached)
 
 
 def test_a_wrong_pin_fails_the_upgrade_and_lemonade_stays_stopped_until_an_upgrade_without_it(

@@ -489,6 +489,37 @@ def listed(gateway: Lemonade, key: str) -> list[str]:
     return sorted(t["name"] for t in messages[0]["result"]["tools"])
 
 
+def project_now(runner_listed: bool) -> None:
+    """Waits for control to write agentgateway's ConfigMap, then has kubelet project it at once.
+
+    kubelet refreshes a pod's ConfigMap volumes each time it syncs the pod, and a change to the
+    pod's annotations syncs it; otherwise it waits for its sync period, 1 minute by default.
+
+    Args:
+        runner_listed: Whether the ConfigMap is to list the code runner.
+    """
+    deadline = time.monotonic() + 60
+    while (
+        "lemonade-code-runner."
+        in kubectl(
+            "get", "configmap", "lemonade-agentgateway", "-o", "jsonpath={.data}"
+        )
+    ) != runner_listed:
+        assert time.monotonic() < deadline, (
+            "control never rewrote agentgateway's config"
+        )
+        time.sleep(0.5)
+    kubectl(
+        "annotate",
+        "pods",
+        "-l",
+        "app.kubernetes.io/component=agentgateway",
+        "--overwrite",
+        f"e2e.l8s.lemonade-server.ai/synced={time.time_ns()}",
+    )
+
+
+@pytest.mark.alone
 def test_a_deleted_tool_is_refused_at_once_and_leaves_the_list_once_agentgateway_reloads(
     gateway, keys
 ):
@@ -498,13 +529,12 @@ def test_a_deleted_tool_is_refused_at_once_and_leaves_the_list_once_agentgateway
     try:
         refused = mcp.run("python", "print(1)")
         assert refused["error"]["message"].startswith("unknown_tool"), refused
-        # kubelet projects a changed ConfigMap into the pod within its sync period, 1 minute by
-        # default, plus the watch's own delay; agentgateway then reloads. Three times that, for a
-        # slow VM.
+        project_now(runner_listed=False)
+        # Three times kubelet's sync period, for a slow VM, in case the annotation didn't sync the pod.
         deadline = time.monotonic() + 180
         while RUN in listed(gateway, keys["finance"]):
             assert time.monotonic() < deadline, "agentgateway never dropped the tool"
-            time.sleep(5)
+            time.sleep(1)
     finally:
         for field in [
             "resourceVersion",
@@ -522,10 +552,11 @@ def test_a_deleted_tool_is_refused_at_once_and_leaves_the_list_once_agentgateway
             capture_output=True,
             text=True,
         )
+    project_now(runner_listed=True)
     deadline = time.monotonic() + 180
     while RUN not in listed(gateway, keys["finance"]):
         assert time.monotonic() < deadline, "agentgateway never brought the tool back"
-        time.sleep(5)
+        time.sleep(1)
 
 
 def fetch(mcp: Mcp, url: str) -> tuple[dict, dict]:
