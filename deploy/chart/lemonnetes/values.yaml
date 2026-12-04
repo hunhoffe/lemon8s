@@ -257,7 +257,7 @@ storage:
   className: ""
 
 metrics:
-  # A PodMonitor for Lemonade's /metrics, which sends the api-key, so Prometheus holds it; with the gateway, use gatewayPodMonitor.
+  # Without the gateway, a PodMonitor for Lemonade's /metrics, which sends the api-key, so Prometheus holds it; with it, use gatewayPodMonitor.
   podMonitor:
     enabled: false
     # Labels your Prometheus selects monitors by, such as release: kube-prometheus-stack.

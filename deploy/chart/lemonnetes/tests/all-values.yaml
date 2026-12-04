@@ -109,7 +109,7 @@ storage:
   className: fast-ssd
 metrics:
   podMonitor:
-    enabled: true
+    enabled: false
     labels:
       release: kube-prometheus-stack
   namespace: monitoring
