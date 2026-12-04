@@ -11,6 +11,7 @@ import re
 import ssl
 import statistics
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -356,6 +357,11 @@ class Load:
                 if tokens > 0
                 and (message.get("content") or message.get("reasoning_content"))
                 else "empty answer"
+            )
+        except urllib.error.HTTPError as e:
+            tokens, error = (
+                0,
+                f"HTTP {e.code}: {e.read()[:300].decode(errors='replace')}",
             )
         except (urllib.error.URLError, OSError, KeyError, IndexError, ValueError) as e:
             tokens, error = 0, f"{type(e).__name__}: {e}"[:300]
@@ -1139,7 +1145,19 @@ def main():
     summary.set_defaults(handler=report)
 
     args = parser.parse_args()
-    args.handler(args)
+    try:
+        args.handler(args)
+    except SystemExit as e:
+        if isinstance(e.code, str):
+            message = (
+                e.code.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+            )
+            print(
+                f"::error title=footprint.py {args.command}::{message}",
+                file=sys.stderr,
+                flush=True,
+            )
+        raise
 
 
 main()

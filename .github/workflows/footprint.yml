@@ -49,6 +49,7 @@ jobs:
 
       - name: The runner, and l8s install's K3s version, script checksum, and flags
         run: |
+          source .github/scripts/annotate-failures.sh
           results=$RUNNER_TEMP/footprint
           mkdir -p "$results"
           rs=crates/cli/src/install.rs
@@ -84,6 +85,7 @@ jobs:
       - name: Build the CLI, the gateway's and the docs fetcher's images, and the chart with the gateway's image pinned, as the README job does
         timeout-minutes: 45
         run: |
+          source .github/scripts/annotate-failures.sh
           version=$(sed -n 's/^version: //p' deploy/chart/lemonnetes/Chart.yaml)
           docker build --target cli --build-arg "L8S_VERSION=$version" --output "$RUNNER_TEMP/bin" crates
           docker build -t l8s-gateway:ci crates
@@ -102,21 +104,26 @@ jobs:
       - name: 0. The runner idle
         timeout-minutes: 15
         run: |
+          source .github/scripts/annotate-failures.sh
           sudo python3 -I .github/scripts/footprint.py scenario --label runner --dir "$RESULTS" \
             --idle "$IDLE_SECONDS" --seconds "$SAMPLE_SECONDS" --interval "$INTERVAL_SECONDS"
 
       - name: 1. Lemonade alone in Docker, with the chart's image, settings, model, and engine
         timeout-minutes: 30
         run: |
+          source .github/scripts/annotate-failures.sh
           config=$RUNNER_TEMP/lemonade-config
           data=$RUNNER_TEMP/lemonade-data
           mkdir -p "$config"
           sudo install -d -o 10001 -g 10001 "$data"
           # The same values l8s install --cpu --model sets; helm template can't read the cluster, so it gets the rest.
-          helm template lemonade "$CHART" --namespace lemonade \
-            --set-json "models=[\"$MODEL\"]" --set-json 'devices={"amd.com/gpu":0}' --set-json 'backend="cpu"' \
-            --set-json 'gateway.apiServer={"cidrs":["10.43.0.1/32"],"ports":[6443]}' --set clusterDNS.serviceIP=10.43.0.10 --set node=footprint \
-            --show-only templates/configmap.yaml > "$config/configmap.yaml"
+          values=(--set-json "models=[\"$MODEL\"]" --set-json 'devices={"amd.com/gpu":0}' --set-json 'backend="cpu"'
+            --set-json 'gateway.apiServer={"cidrs":["10.43.0.1/32"],"ports":[6443]}' --set clusterDNS.serviceIP=10.43.0.10 --set node=footprint)
+          helm template lemonade "$CHART" --namespace lemonade "${values[@]}" --show-only templates/configmap.yaml > "$config/configmap.yaml"
+          # The builds the download Job installs before its imports, such as llamacpp: for the CPU's default backend.
+          builds=$(helm template lemonade "$CHART" --namespace lemonade "${values[@]}" --show-only templates/download.yaml |
+            sed -n 's/^ *for build in \(.*\); do$/\1/p')
+          [ -n "$builds" ]
           docker run --rm -i "$(grep -om1 'docker.io/mikefarah/yq:[^ ]*' .github/pins/Dockerfile)" -o json '.data' < "$config/configmap.yaml" > "$config/data.json"
           for name in $(jq -r 'keys[]' "$config/data.json"); do
             jq -j --arg name "$name" '.[$name]' "$config/data.json" > "$config/$name"
@@ -129,6 +136,13 @@ jobs:
           set -eu
           lemond --host 127.0.0.1 --port 13305 --no-broadcast &
           curl -q -sf --retry 60 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:13305/live
+          for build in $BUILDS; do
+            recipe=${build%%:*}
+            backend=${build#*:}
+            [ -n "$backend" ] || backend=$(curl -q -sf http://127.0.0.1:13305/api/v1/system-info |
+              RECIPE=$recipe perl -MJSON::PP -0777 -ne 'print decode_json($_)->{recipes}{$ENV{RECIPE}}{default_backend} // ""')
+            lemonade backends install "$recipe:$backend"
+          done
           lemonade import /etc/lemonade/model-0.json
           lemonade import /etc/lemonade/engine-0.json
           EOF
@@ -139,7 +153,7 @@ jobs:
           exec lemond --host 0.0.0.0 --no-broadcast
           EOF
           docker run --rm --user 10001:10001 --network host -v "$data:/var/lib/lemonade" -v "$config:/etc/lemonade:ro" \
-            -e HOME=/var/lib/lemonade -e LEMONADE_DEFAULTS_PATH=/etc/lemonade/download.json \
+            -e HOME=/var/lib/lemonade -e LEMONADE_DEFAULTS_PATH=/etc/lemonade/download.json -e "BUILDS=$builds" \
             --entrypoint sh "$LEMONADE_IMAGE" /etc/lemonade/import.sh
           key=$(openssl rand -hex 24)
           echo "::add-mask::$key"
@@ -161,6 +175,7 @@ jobs:
       - name: 2. K3s alone, from K3s's install script with l8s install's flags
         timeout-minutes: 20
         run: |
+          source .github/scripts/annotate-failures.sh
           curl -fsSL -o "$RUNNER_TEMP/k3s-install.sh" "https://raw.githubusercontent.com/k3s-io/k3s/$K3S_VERSION/install.sh"
           echo "$K3S_INSTALL_SHA256  $RUNNER_TEMP/k3s-install.sh" | sha256sum -c -
           sudo env "INSTALL_K3S_VERSION=$K3S_VERSION" "$K3S_EXEC" sh "$RUNNER_TEMP/k3s-install.sh"
@@ -179,6 +194,7 @@ jobs:
       - name: 3. K3s and Lemonnetes's defaults, from l8s install, with the time to the first answer
         timeout-minutes: 45
         run: |
+          source .github/scripts/annotate-failures.sh
           start=$(date +%s.%N)
           L8S_CHART=$CHART l8s install --cpu --image-archive "$RUNNER_TEMP/gateway.tar" --model "$MODEL"
           installed=$(date +%s.%N)
@@ -201,6 +217,7 @@ jobs:
       - name: Cold start, from helm install to the first answer, with the images and the model already on the host
         timeout-minutes: 30
         run: |
+          source .github/scripts/annotate-failures.sh
           helm -n lemonade get values lemonade -o yaml > "$RUNNER_TEMP/values.yaml"
           cat "$RUNNER_TEMP/values.yaml"
           helm -n lemonade uninstall lemonade --wait --timeout 10m
@@ -230,6 +247,7 @@ jobs:
           AGENT_SANDBOX: https://github.com/kubernetes-sigs/agent-sandbox/releases/download/v1.0.12/sandbox-with-extensions.yaml
           AGENT_SANDBOX_SHA256: 1fe83dff2536a643edf7d001c4585d77155176f6d570204f408159d9ac9d0fe5
         run: |
+          source .github/scripts/annotate-failures.sh
           curl -fsSL -o "$RUNNER_TEMP/agent-sandbox.yaml" "$AGENT_SANDBOX"
           echo "$AGENT_SANDBOX_SHA256  $RUNNER_TEMP/agent-sandbox.yaml" | sha256sum -c
           sed -i 's#image: registry.k8s.io/agent-sandbox/agent-sandbox-controller:v1.0.12$#&@sha256:b0ee91a42129919179baf5f429979fee3ab1a3dac6855110b4648a6ff4b44103#' "$RUNNER_TEMP/agent-sandbox.yaml"
@@ -259,6 +277,7 @@ jobs:
       - name: 5. With monitoring, as the dashboards playbook installs it, each dashboard query checked
         timeout-minutes: 40
         run: |
+          source .github/scripts/annotate-failures.sh
           bash .github/scripts/dashboards.sh
           # dashboards.sh leaves its port-forward to Perses running, which isn't part of the stack.
           pkill -f 'port-forward svc/perses 18080:8080' || true
@@ -289,6 +308,7 @@ jobs:
         env:
           VPA: https://raw.githubusercontent.com/kubernetes/autoscaler/vertical-pod-autoscaler-1.8.1/vertical-pod-autoscaler/deploy
         run: |
+          source .github/scripts/annotate-failures.sh
           mkdir -p "$RUNNER_TEMP/vpa"
           curl -fsSL -o "$RUNNER_TEMP/vpa/crd.yaml" "$VPA/vpa-v1-crd-gen.yaml"
           curl -fsSL -o "$RUNNER_TEMP/vpa/rbac.yaml" "$VPA/vpa-rbac.yaml"
@@ -325,6 +345,7 @@ jobs:
       - name: In-place resize of the gateway, the code runner, and Lemonade, each pod as it runs
         timeout-minutes: 20
         run: |
+          source .github/scripts/annotate-failures.sh
           resize() { sudo python3 -I .github/scripts/footprint.py resize --kubeconfig ~/.kube/config --namespace lemonade --out "$RESULTS/resize.json" "$@"; }
           resize --case "gateway: 1 CPU and 1 GiB to 250m and 256 MiB" --deployment lemonade-gateway --container gateway \
             --requests cpu=250m,memory=256Mi --limits cpu=250m,memory=256Mi
