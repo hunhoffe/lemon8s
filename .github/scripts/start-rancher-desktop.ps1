@@ -1,8 +1,7 @@
 param(
     [int]$Seconds = 360,
     [int]$Attempts = 2,
-    [string]$InstallDir = "$env:ProgramFiles\Rancher Desktop",
-    [string]$WslMemory = $env:WSL_MEMORY
+    [string]$InstallDir = "$env:ProgramFiles\Rancher Desktop"
 )
 
 $ErrorActionPreference = 'Stop'
@@ -24,14 +23,6 @@ function Invoke-WithDeadline {
     return $null
 }
 
-# The end-to-end engines and K3s outgrow WSL's default, half the runner's 16 GB. WSL reads this file as its VM
-# starts, so no VM may be running yet.
-if ($WslMemory) {
-    $wslconfig = Join-Path $env:USERPROFILE '.wslconfig'
-    Set-Content -Encoding ascii $wslconfig @('[wsl2]', "memory=$WslMemory")
-    Write-Output "$($wslconfig):"
-    Get-Content $wslconfig
-}
 New-Item -ItemType Directory -Force $diagnostics | Out-Null
 try {
     $exit = Invoke-WithDeadline wsl @('--shutdown') 60 (Join-Path $diagnostics 'wsl_shutdown_before_start.txt')

@@ -503,7 +503,7 @@ jobs:
           retention-days: 1
 
   e2e-windows:
-    name: End-to-end on Windows, through Rancher Desktop
+    name: End-to-end on Windows, on K3s in WSL2
     permissions:
       contents: read
       # To see the build job and the quick checks, which this job waits on.
@@ -515,8 +515,70 @@ jobs:
         with:
           persist-credentials: false
 
-      - &download-rancher-desktop
-        name: Download Rancher Desktop
+      - name: K3s in a WSL2 distro, at the version l8s install installs on Linux
+        timeout-minutes: 15
+        shell: pwsh
+        env:
+          UBUNTU_WSL_URL: https://cloud-images.ubuntu.com/wsl/releases/24.04/20240423/ubuntu-noble-wsl-amd64-wsl.rootfs.tar.gz
+          UBUNTU_WSL_SHA256: 8251e27ffff381a4af5f41dcb94d867de3e0d9774a9241908ab34555d99315ea
+        run: ./.github/scripts/start-wsl-k3s.ps1
+
+      - *wait-for-build
+
+      - name: Load the images into K3s, and put the CLI with the job's others
+        shell: pwsh
+        run: |
+          foreach ($image in 'gateway', 'docs-fetch') {
+            $tar = wsl.exe -d l8s -u root -e wslpath -a "$env:RUNNER_TEMP\build\$image.tar"
+            wsl.exe -d l8s -u root -e k3s ctr images import $tar
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\bin" | Out-Null
+          Copy-Item "$env:RUNNER_TEMP\build\l8s.exe" "$env:RUNNER_TEMP\bin\"
+
+      - name: Install Lemonnetes and run the end-to-end tests
+        uses: ./.github/actions/e2e-cpu # zizmor: ignore[self-repository] actionlint 1.7.12 rejects $/
+        timeout-minutes: 45
+        # Kokoro, the largest engine, runs on Linux only; Windows keeps an audio route through whisper.cpp.
+        with:
+          engines: finance finance-legal embeddings rerank transcriptions
+
+      - name: The agents playbook's demo, with CI's own workspace in place of Claude Code's
+        timeout-minutes: 20
+        run: bash deploy/coder/demo.sh --distribution k3s --workspace tests/e2e/workspace --gateway-image l8s-gateway:ci --release lemonade
+
+      - name: The dashboards playbook's Prometheus and Perses, and data for each of the dashboard's queries
+        timeout-minutes: 10
+        run: bash .github/scripts/dashboards.sh
+
+      - name: Cluster state
+        if: ${{ !success() }}
+        run: |
+          kubectl get pods,pvc,events -A || true
+          kubectl -n lemonade describe pod,pvc || true
+          kubectl -n lemonade logs deploy/lemonade --tail=200 || true
+          kubectl -n lemonade logs -l 'app.kubernetes.io/component in (download,scale)' --prefix --tail=200 || true
+          kubectl -n lemonade logs deploy/lemonade-gateway --tail=200 || true
+          kubectl -n coder logs deploy/coder --tail=200 || true
+          kubectl -n monitoring get pods,events || true
+          kubectl -n agents describe pods || true
+          cat "$RUNNER_TEMP/port-forward.log" "$RUNNER_TEMP/port-forward-gateway.log" .demo/port-forward.log "$RUNNER_TEMP/port-forward-perses.log" || true
+          wsl.exe -d l8s -u root -e tail -n 200 /var/log/k3s.log || true
+
+  readme-windows:
+    name: The README's Windows steps, in Rancher Desktop
+    permissions:
+      contents: read
+      # To see the build job and the quick checks, which this job waits on.
+      actions: read
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download Rancher Desktop
         run: |
           source .github/scripts/annotate-failures.sh
           curl -fsSL -o rancher-desktop.msi \
@@ -524,8 +586,7 @@ jobs:
           echo "4d75ded96424bcf0429fa310cbf61fb057fbd7860f6376eecbc20ed2623372a393f5fb242efd6767ccb4b0091b096ee77e62c07097011864cc4be30014275ff0  rancher-desktop.msi" |
             sha512sum -c -
 
-      - &install-rancher-desktop
-        name: Install Rancher Desktop
+      - name: Install Rancher Desktop
         shell: pwsh
         run: |
           $log = "$env:RUNNER_TEMP\rancher-desktop-install.log"
@@ -535,19 +596,15 @@ jobs:
           # The CLIs the job builds and downloads, as cluster.sh puts them on PATH on Linux.
           "$env:RUNNER_TEMP\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
 
-      - &start-rancher-desktop
-        name: Start Kubernetes in Rancher Desktop
+      - name: Start Kubernetes in Rancher Desktop
         id: start-rancher-desktop
         timeout-minutes: 20
         shell: pwsh
         env:
           RD_LOGS_DIR: ${{ runner.temp }}/rd-logs
-          # The README's job keeps WSL's default, as a person's computer has it.
-          WSL_MEMORY: ${{ github.job == 'e2e-windows' && '10GB' || '' }}
         run: ./.github/scripts/start-rancher-desktop.ps1
 
-      - &redact-rancher-desktop-logs
-        name: Rancher Desktop's logs, without the runner's Docker credential, for its diagnostics
+      - name: Rancher Desktop's logs, without the runner's Docker credential, for its diagnostics
         id: redact-rancher-desktop-logs
         if: ${{ failure() || steps.start-rancher-desktop.outputs.retried == 'true' }}
         run: |
@@ -568,8 +625,7 @@ jobs:
             exit 1
           fi
 
-      - &rancher-desktop-diagnostics
-        name: Rancher Desktop's diagnostics, when it failed to start or needed a second try
+      - name: Rancher Desktop's diagnostics, when it failed to start or needed a second try
         if: ${{ !cancelled() && steps.redact-rancher-desktop-logs.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -578,63 +634,6 @@ jobs:
             ${{ runner.temp }}/rd-logs-redacted
             ${{ runner.temp }}/rd-diagnostics
           retention-days: 7
-
-      - *wait-for-build
-
-      - name: Load the images into Rancher Desktop, and put the CLI with the job's others
-        run: |
-          nerdctl --namespace k8s.io load < "$RUNNER_TEMP/build/gateway.tar"
-          nerdctl --namespace k8s.io load < "$RUNNER_TEMP/build/docs-fetch.tar"
-          mkdir -p "$RUNNER_TEMP/bin"
-          cp "$RUNNER_TEMP/build/l8s.exe" "$RUNNER_TEMP/bin/"
-
-      - name: Install Lemonnetes and run the end-to-end tests
-        uses: ./.github/actions/e2e-cpu # zizmor: ignore[self-repository] actionlint 1.7.12 rejects $/
-        timeout-minutes: 45
-        # Kokoro, the largest engine, runs on Linux only; Windows keeps an audio route through whisper.cpp.
-        with:
-          engines: finance finance-legal embeddings rerank transcriptions
-
-      - name: The agents playbook's demo, with CI's own workspace in place of Claude Code's
-        timeout-minutes: 20
-        run: bash deploy/coder/demo.sh --distribution rancher-desktop --workspace tests/e2e/workspace --gateway-image l8s-gateway:ci --release lemonade
-
-      - name: The dashboards playbook's Prometheus and Perses, and data for each of the dashboard's queries
-        timeout-minutes: 10
-        run: bash .github/scripts/dashboards.sh
-
-      - name: Cluster state
-        if: ${{ !success() }}
-        run: |
-          kubectl get pods,pvc,events -A || true
-          kubectl -n lemonade describe pod,pvc || true
-          kubectl -n lemonade logs deploy/lemonade --tail=200 || true
-          kubectl -n lemonade logs -l 'app.kubernetes.io/component in (download,scale)' --prefix --tail=200 || true
-          kubectl -n lemonade logs deploy/lemonade-gateway --tail=200 || true
-          kubectl -n coder logs deploy/coder --tail=200 || true
-          kubectl -n monitoring get pods,events || true
-          kubectl -n agents describe pods || true
-          cat "$RUNNER_TEMP/port-forward.log" "$RUNNER_TEMP/port-forward-gateway.log" .demo/port-forward.log "$RUNNER_TEMP/port-forward-perses.log" || true
-          tail -n 200 "$RUNNER_TEMP"/rd-logs/{k3s,background,wsl}.log 2>&1 | bash .github/scripts/redact-credentials.sh || true
-
-  readme-windows:
-    name: The README's Windows steps, in Rancher Desktop
-    permissions:
-      contents: read
-      # To see the build job and the quick checks, which this job waits on.
-      actions: read
-    runs-on: windows-2025
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - *download-rancher-desktop
-      - *install-rancher-desktop
-      - *start-rancher-desktop
-      - *redact-rancher-desktop-logs
-      - *rancher-desktop-diagnostics
 
       - *wait-for-build
 

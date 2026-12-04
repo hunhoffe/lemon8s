@@ -182,7 +182,8 @@ url=http://127.0.0.1:$port
 curl -sSf --retry 60 --retry-delay 1 --retry-all-errors "$url/healthz" > /dev/null ||
   { echo "Coder didn't answer at $url; .demo/port-forward.log says why" >&2; exit 1; }
 coder_service=/api/v1/namespaces/coder/services/coder:80/proxy
-if [ "$distribution" = rancher-desktop ]; then
+# Coder's CLI for this computer, which on Windows reaches K3s in WSL2 or Rancher Desktop's Kubernetes alike.
+if [ "$OSTYPE" = msys ] || [ "$OSTYPE" = cygwin ]; then
   coder=.demo/bin/coder.exe
   kubectl get --raw "$coder_service/bin/coder-windows-amd64.exe" > "$coder"
 else

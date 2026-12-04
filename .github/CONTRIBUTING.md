@@ -78,7 +78,7 @@ A pull request merges once the **Checks** job passes, which needs the checks in 
 
 ### The end-to-end tests, on the CPU
 
-Each job, on Linux in K3s, kind, k0s, minikube, RKE2, kubeadm, and k3d across hosts, started by [cluster.sh](scripts/cluster.sh), and on Windows in [Rancher Desktop](https://rancherdesktop.io), loads the gateway's image that one build job makes for all of them ([load-image.sh](scripts/load-image.sh), or `nerdctl` on Windows), installs it with the engines in [gateway.yaml](../tests/e2e/gateway.yaml) and [engines.json](../tests/e2e/engines.json), issues keys with `l8s` as a member of `l8s:operators`, reaches the gateway with `l8s env` and, without a load balancer, `l8s forward`, and checks:
+Each job, on Linux in K3s, kind, k0s, minikube, RKE2, kubeadm, and k3d across hosts, started by [cluster.sh](scripts/cluster.sh), and on Windows in K3s in a WSL2 distro ([start-wsl-k3s.ps1](scripts/start-wsl-k3s.ps1)), with Windows' own kubectl, Helm, and `l8s`, loads the gateway's image that one build job makes for all of them ([load-image.sh](scripts/load-image.sh), or `k3s ctr` in the distro on Windows), installs it with the engines in [gateway.yaml](../tests/e2e/gateway.yaml) and [engines.json](../tests/e2e/engines.json), issues keys with `l8s` as a member of `l8s:operators`, reaches the gateway with `l8s env` and, without a load balancer, `l8s forward`, and checks:
 
 - the chart's NetworkPolicy, by removing it to show other pods then get through, and restoring it; and the [playbook's](../docs/playbooks/lemonade-on-kubernetes.md#collect-its-metrics) metrics NetworkPolicy as written: a pod it admits reads `/metrics`, and another in its namespace stays out;
 - [the gateway's tests](../tests/e2e/test_gateway.py) and, with agent-sandbox, [the tools' tests](../tests/e2e/test_tools.py), over TLS;
@@ -91,7 +91,7 @@ Each job, on Linux in K3s, kind, k0s, minikube, RKE2, kubeadm, and k3d across ho
 | k0s | The chart's own | A namespace admin installs the chart after a cluster admin applies its cluster-scoped objects, as [Install as a namespace admin](../docs/playbooks/other-distributions.md#install-as-a-namespace-admin) says, then again with `--skip-crds` and `gateway.enabled=false` alone |
 | minikube, RKE2, and kubeadm | The chart's own | — |
 | Several hosts, in k3d | The chart's own | Only the `llamacpp` engines' tests, chat, embeddings, and rerank, where its hosts.yaml places them |
-| Rancher Desktop, on Windows | The chart's own | Every engine but Kokoro, the largest, with whisper.cpp transcribing [speech.wav](../tests/e2e/speech.wav) in place of Kokoro's speech; the dashboards, below |
+| K3s in WSL2, on Windows | The chart's own | Every engine but Kokoro, the largest, with whisper.cpp transcribing [speech.wav](../tests/e2e/speech.wav) in place of Kokoro's speech; the dashboards, below |
 
 The other Linux jobs on one host run every engine's tests.
 
