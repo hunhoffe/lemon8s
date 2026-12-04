@@ -285,6 +285,27 @@ affinity:
       protocol: TCP
 {{- end }}
 
+{{- /* An egress rule to port 443 anywhere outside egress.excludedCIDRs, each family's own. */}}
+{{- define "l8s.httpsOutsideExcluded" -}}
+- to:
+    {{- range $all := list "0.0.0.0/0" "::/0" }}
+    - ipBlock:
+        cidr: {{ $all }}
+        {{- $family := list }}
+        {{- range $.Values.egress.excludedCIDRs }}
+        {{- if eq (contains ":" .) (contains ":" $all) }}
+        {{- $family = append $family . }}
+        {{- end }}
+        {{- end }}
+        {{- with $family }}
+        except: {{ toJson . }}
+        {{- end }}
+    {{- end }}
+  ports:
+    - port: 443
+      protocol: TCP
+{{- end }}
+
 {{- define "l8s.downloadSelectorLabels" -}}
 app.kubernetes.io/name: l8s
 app.kubernetes.io/instance: {{ .Release.Name }}

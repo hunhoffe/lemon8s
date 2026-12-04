@@ -319,7 +319,7 @@ tests:
       - notExists:
           path: data["defaults.json"]
 
-  - it: reaches only cluster DNS, and HTTPS anywhere
+  - it: reaches only cluster DNS, and HTTPS outside the LAN and the cluster, since the Jobs run code their downloads bring
     template: download.yaml
     documentIndex: 1
     asserts:
@@ -347,10 +347,44 @@ tests:
           path: spec.egress[1]
           value:
             to:
-              - ipBlock: {cidr: 0.0.0.0/0}
-              - ipBlock: {cidr: "::/0"}
+              - ipBlock:
+                  cidr: 0.0.0.0/0
+                  except: [0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 240.0.0.0/4]
+              - ipBlock:
+                  cidr: "::/0"
+                  except: ["::1/128", "64:ff9b::/96", "fc00::/7", "fe80::/10"]
             ports:
               - {port: 443, protocol: TCP}
+      - lengthEqual:
+          path: spec.egress
+          count: 2
+
+  - it: reaches a mirror on the LAN, on port 443 only, once egress.mirrorCIDRs lists it
+    template: download.yaml
+    documentIndex: 1
+    set:
+      egress.mirrorCIDRs: [192.168.1.20/32, "fd00::20/128"]
+    asserts:
+      - equal:
+          path: spec.egress[2]
+          value:
+            to:
+              - ipBlock: {cidr: 192.168.1.20/32}
+              - ipBlock: {cidr: "fd00::20/128"}
+            ports:
+              - {port: 443, protocol: TCP}
+
+  - it: lets an operator change the ranges the Jobs and the docs fetcher's proxy never reach, in one list
+    template: download.yaml
+    documentIndex: 1
+    set:
+      egress.excludedCIDRs: [10.0.0.0/8, 203.0.113.0/24]
+    asserts:
+      - equal:
+          path: spec.egress[1].to
+          value:
+            - ipBlock: {cidr: 0.0.0.0/0, except: [10.0.0.0/8, 203.0.113.0/24]}
+            - ipBlock: {cidr: "::/0"}
 
   - it: stops Lemonade before an upgrade or rollback, and waits for its pod to go
     template: scale.yaml

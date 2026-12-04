@@ -260,30 +260,36 @@ tools:
         memory: 512Mi
     proxy:
       image: docker.io/envoyproxy/envoy:distroless-v1.40.2@sha256:09ca6f2140a61ad8df11779a4a30d52b48433d444466328494f9188c9c35eded
-      # Addresses the proxy never connects to, whatever a listed host resolves to: private, shared,
-      # loopback, link-local, IETF protocol, benchmarking, reserved, and NAT64 ranges. Add any of the
-      # cluster's or the LAN's own addresses outside them.
-      excludedCIDRs:
-        - 0.0.0.0/8
-        - 10.0.0.0/8
-        - 100.64.0.0/10
-        - 127.0.0.0/8
-        - 169.254.0.0/16
-        - 172.16.0.0/12
-        - 192.0.0.0/24
-        - 192.168.0.0/16
-        - 198.18.0.0/15
-        - 240.0.0.0/4
-        - ::1/128
-        - 64:ff9b::/96
-        - fc00::/7
-        - fe80::/10
       resources:
         requests:
           cpu: 50m
           memory: 64Mi
         limits:
           memory: 256Mi
+
+# Addresses that the download and ROCm build Jobs, and the docs fetcher's proxy, never connect to on
+# port 443, whatever a name resolves to: private, shared, loopback, link-local, IETF protocol,
+# benchmarking, reserved, and NAT64 ranges, which hold the LAN and, on most clusters, the pods and
+# Services. Add any of the cluster's or the LAN's own addresses outside them.
+egress:
+  excludedCIDRs:
+    - 0.0.0.0/8
+    - 10.0.0.0/8
+    - 100.64.0.0/10
+    - 127.0.0.0/8
+    - 169.254.0.0/16
+    - 172.16.0.0/12
+    - 192.0.0.0/24
+    - 192.168.0.0/16
+    - 198.18.0.0/15
+    - 240.0.0.0/4
+    - ::1/128
+    - 64:ff9b::/96
+    - fc00::/7
+    - fe80::/10
+  # Addresses inside excludedCIDRs that the download and ROCm build Jobs may still reach on port
+  # 443, such as a mirror of Hugging Face on the LAN; the docs fetcher's proxy never may.
+  mirrorCIDRs: []
 
 tls:
   # Where the gateway's certificate comes from: auto picks existing when existingSecret is set,

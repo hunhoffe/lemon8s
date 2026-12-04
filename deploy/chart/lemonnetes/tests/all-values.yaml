@@ -65,7 +65,6 @@ tools:
         memory: 256Mi
     proxy:
       image: docker.io/envoyproxy/envoy:distroless-v1.40.2@sha256:09ca6f2140a61ad8df11779a4a30d52b48433d444466328494f9188c9c35eded
-      excludedCIDRs: [10.0.0.0/8, 203.0.113.0/24, fc00::/7]
       resources:
         limits:
           memory: 128Mi
@@ -119,3 +118,6 @@ metrics:
     app.kubernetes.io/name: prometheus
   gatewayPodMonitor: true
   dashboard: true
+egress:
+  excludedCIDRs: [10.0.0.0/8, 203.0.113.0/24, fc00::/7]
+  mirrorCIDRs: [192.168.1.20/32]
