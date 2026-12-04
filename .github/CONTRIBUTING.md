@@ -108,7 +108,7 @@ helm -n lemonade upgrade lemonade deploy/chart/lemonnetes --reset-then-reuse-val
 
 Lemonnetes supports Kubernetes 1.35 to 1.37. CI runs 1.35 on kind and 1.37 everywhere else, and checks the chart against 1.35, 1.36, and 1.37, so use only APIs that 1.35 serves. The chart's `kubeVersion` refuses older clusters.
 
-The end-to-end tests in [`tests/e2e`](../tests/e2e) run against a live install. They unload every model, so use a test install. Each test has 10 minutes: past that, pytest prints every thread's stack and ends the run. Each failure prints as it happens, and again in pytest's summary, so a timeout doesn't lose it. Against the README's install on a GPU, through a port-forward to Lemonade's pod with its own key, as below, pass the backend and the model it declares:
+The end-to-end tests in [`tests/e2e`](../tests/e2e) run against a live install. They unload every model, so use a test install. Each test has 10 minutes: past that, pytest prints every thread's stack and ends the run. Each failure prints as it happens, and again in pytest's summary, so a timeout doesn't lose it. In GitHub Actions, the first 10 failures and timeouts, and the command that fails a step of the end-to-end action, also show as errors on the run's page, which anyone can read without signing in; anything that looks like a key is redacted from them. Against the README's install on a GPU, through a port-forward to Lemonade's pod with its own key, as below, pass the backend and the model it declares:
 
 ```bash
 .venv/bin/pytest tests --backend vulkan --model Qwen3-4B-Instruct-2507

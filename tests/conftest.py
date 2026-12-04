@@ -4,13 +4,16 @@ import dataclasses
 import email.message
 import json
 import os
+import re
 import ssl
 import subprocess
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
 
 import pytest
+import pytest_timeout
 
 
 class Lemonade:
@@ -219,10 +222,64 @@ def pytest_collection_modifyitems(
         items[:] = [item for item in items if item not in missing]
 
 
+ANNOTATIONS = {"left": 10}
+KEYLIKE = re.compile(
+    r"l8s[-_][0-9a-f]{16,}|(?i:bearer)\s+\S+|(?i:api[-_]?key)[\"']?\s*[:=]\s*[\"']?[^\"'\s,}]+"
+)
+
+
+def annotate(title: str, text: str) -> None:
+    """Shows `text` on the GitHub Actions run's page as an error, which anyone can read signed out.
+
+    Args:
+        title: The annotation's title, such as the test's node id.
+        text: The failure; only its first 3,000 characters are shown.
+    """
+    if os.environ.get("GITHUB_ACTIONS") != "true" or ANNOTATIONS["left"] == 0:
+        return
+    ANNOTATIONS["left"] -= 1
+    for name, value in os.environ.items():
+        if name.startswith("KEY") or name == "OPENAI_API_KEY":
+            for secret in value.split():
+                text = text.replace(secret, f"<{name}>")
+    text = KEYLIKE.sub("<redacted>", text)[:3000]
+    escape = {"%": "%25", "\r": "%0D", "\n": "%0A"}
+    data = "".join(escape.get(c, c) for c in text)
+    title = "".join({**escape, ":": "%3A", ",": "%2C"}.get(c, c) for c in title)
+    print(f"\n::error title={title}::{data}", flush=True)
+
+
 def pytest_runtest_logreport(report: pytest.TestReport) -> None:
     # A timeout ends the run before pytest's summary, so each failure also prints when it happens.
     if report.failed:
         print(f"\n{report.nodeid}\n{report.longreprtext}", flush=True)
+        annotate(report.nodeid, report.longreprtext)
+
+
+def pytest_timeout_set_timer(
+    item: pytest.Item, settings: pytest_timeout.Settings
+) -> bool | None:
+    # pytest-timeout's own thread timer, with an annotation first, since its os._exit skips every report.
+    if settings.method != "thread":
+        return None
+
+    def expire() -> None:
+        annotate(
+            f"Timeout: {item.nodeid}",
+            f"{item.nodeid} ran past its {settings.timeout:g} s limit",
+        )
+        pytest_timeout.timeout_timer(item, settings)
+
+    timer = threading.Timer(settings.timeout, expire)
+    timer.name = f"pytest_timeout {item.nodeid}"
+
+    def cancel() -> None:
+        timer.cancel()
+        timer.join()
+
+    item.cancel_timeout = cancel
+    timer.start()
+    return True
 
 
 @pytest.fixture(scope="session")

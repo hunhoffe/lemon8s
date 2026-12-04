@@ -48,6 +48,7 @@ runs:
         ENGINES: ${{ inputs.engines }}
         HOSTS: ${{ inputs.hosts }}
       run: |
+        source .github/scripts/annotate-failures.sh
         # On Windows, the job has already loaded the image and the CLI that a Linux job built.
         if [ "$RUNNER_OS" != Windows ]; then
           docker build -t l8s-gateway:ci crates
@@ -97,6 +98,7 @@ runs:
         AGENT_SANDBOX: https://github.com/kubernetes-sigs/agent-sandbox/releases/download/v1.0.12/sandbox-with-extensions.yaml
         AGENT_SANDBOX_SHA256: 1fe83dff2536a643edf7d001c4585d77155176f6d570204f408159d9ac9d0fe5
       run: |
+        source .github/scripts/annotate-failures.sh
         curl -fsSL -o "$RUNNER_TEMP/agent-sandbox.yaml" "$AGENT_SANDBOX"
         echo "$AGENT_SANDBOX_SHA256  $RUNNER_TEMP/agent-sandbox.yaml" | sha256sum -c
         kubectl apply --server-side -f "$RUNNER_TEMP/agent-sandbox.yaml"
@@ -114,6 +116,7 @@ runs:
         INSTALL_AS: ${{ inputs.install-as }}
         HOSTS: ${{ inputs.hosts }}
       run: |
+        source .github/scripts/annotate-failures.sh
         kubectl create namespace lemonade
         kubectl label namespace lemonade pod-security.kubernetes.io/enforce=restricted
         values=(-f tests/e2e/models.yaml)
@@ -158,6 +161,7 @@ runs:
       env:
         BASE_CHART: ${{ inputs.upgrade-from }}
       run: |
+        source .github/scripts/annotate-failures.sh
         helm lint --strict deploy/chart/lemonnetes -f "$BASE_CHART/tests/all-values.yaml"
         kubectl -n lemonade exec deploy/lemonade -- lemonade list --downloaded | grep -w "$MODEL"
         kubectl -n lemonade get secret lemonade-api-key -o jsonpath='{.data}' | sha256sum > "$RUNNER_TEMP/keys.sha256"
@@ -178,6 +182,7 @@ runs:
         PODMONITOR_CRD: https://raw.githubusercontent.com/prometheus-operator/prometheus-operator/v0.95.2/example/prometheus-operator-crd/monitoring.coreos.com_podmonitors.yaml
         PODMONITOR_CRD_SHA256: 29d555a01b8559d560376ecefc1bf84a15eca3066bf97020f81d87c552709cf6
       run: |
+        source .github/scripts/annotate-failures.sh
         curl -fsSL -o "$RUNNER_TEMP/podmonitors.yaml" "$PODMONITOR_CRD"
         echo "$PODMONITOR_CRD_SHA256  $RUNNER_TEMP/podmonitors.yaml" | sha256sum -c
         kubectl apply --server-side -f "$RUNNER_TEMP/podmonitors.yaml"
@@ -188,6 +193,7 @@ runs:
     - name: No other pod reaches Lemonade, unless its NetworkPolicy is removed or the playbook's metrics NetworkPolicy admits it
       shell: bash
       run: |
+        source .github/scripts/annotate-failures.sh
         ips=$(kubectl -n lemonade get pod -l app.kubernetes.io/component=lemonade -o jsonpath='{.items[*].status.podIP}')
         kubectl create namespace monitoring
         for pod in prometheus other; do
@@ -250,6 +256,7 @@ runs:
       env:
         GATEWAY: ${{ inputs.gateway }}
       run: |
+        source .github/scripts/annotate-failures.sh
         python -m pip install --require-hashes -r tests/requirements.txt
         export OPENAI_BASE_URL=http://localhost:13308/v1
         OPENAI_API_KEY=$(kubectl -n lemonade get secret lemonade-api-key -o jsonpath='{.data.api-key}' | base64 -d)
@@ -282,6 +289,7 @@ runs:
         SLOW: ${{ inputs.slow }}
         HOSTS: ${{ inputs.hosts }}
       run: |
+        source .github/scripts/annotate-failures.sh
         export PATH="$RUNNER_TEMP/bin:$PATH"
         l8s user add ana --clearance finance,legal
         l8s user add lee --clearance legal
@@ -360,7 +368,9 @@ runs:
     - name: The download Job, which takes turns with Lemonade; a wrong pin fails the upgrade, and an added model downloads before Lemonade serves it
       if: inputs.hosts != 'true'
       shell: bash
-      run: python -m pytest tests/e2e/test_download.py --upgrades
+      run: |
+        source .github/scripts/annotate-failures.sh
+        python -m pytest tests/e2e/test_download.py --upgrades
 
     - name: The node's memory and CPU, when a step before failed
       if: failure()
