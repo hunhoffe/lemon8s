@@ -119,6 +119,14 @@ jobs:
           echo "Helm: $helm in $dockerfile, $HELM_VERSION in CI; typos: $typos in $dockerfile, $ci_typos in CI"
           [ -n "$helm" ] && [ "$helm" = "$HELM_VERSION" ] && [ -n "$typos" ] && [ "$typos" = "$ci_typos" ]
 
+      - name: The gateway's image builds with the Rust that rust-toolchain.toml pins, as the macOS CLI does
+        run: |
+          toolchain=$(sed -n 's/^channel = "\(.*\)"$/\1/p' crates/rust-toolchain.toml)
+          image=$(sed -n 's|.*docker\.io/library/rust:\([0-9.]*\)-.*|\1|p' crates/Dockerfile)
+          env=$(sed -n 's/^ENV RUSTUP_TOOLCHAIN=//p' crates/Dockerfile)
+          echo "rust-toolchain.toml: $toolchain; crates/Dockerfile: the image $image, RUSTUP_TOOLCHAIN $env"
+          [ -n "$toolchain" ] && [ "$image" = "$toolchain" ] && [ "$env" = "$toolchain" ]
+
       - name: Workflows and scripts
         run: |
           docker run --rm -v "$PWD:/repo" -w /repo \
