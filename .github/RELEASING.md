@@ -6,6 +6,8 @@ Open [Chart.yaml](../deploy/chart/lemonnetes/Chart.yaml) in GitHub's editor, set
 
 Check: the pull request changes only Chart.yaml's `version` and those lines, and **Checks** passes. It fails if any of them differs from Chart.yaml's version, if the new one isn't an alpha newer than the latest release, or if the README or a playbook installs or upgrades from `deploy/chart`, which readers without a clone don't have. The pull request's **Release** run builds every file the release publishes, and publishes nothing, as does **Run workflow** on the Release workflow, from any branch.
 
+Before that pull request, bring up to date, in a pull request of their own, the pins Dependabot can't, each with the checksum or digest beside it: the downloaded binaries' checksums (Helm, kind, k3d, cargo-deny, cargo-about, zig, cargo-zigbuild, cargo-auditable, and typos); the cert-manager, agent-sandbox, and local-path-provisioner manifests and the images CI pins in them; and the CLI's `K3S_VERSION`, `K3S_INSTALL_SH_SHA256`, and `DEVICE_PLUGIN_*` constants, with the playbooks' copies. CONTRIBUTING's [Pinned versions](CONTRIBUTING.md#pinned-versions) says where each lives; the images in [the pins file](pins/Dockerfile) come from Dependabot.
+
 ## 2. Merge
 
 The release notes are generated at the merge, from the pull requests merged since the last release, so first label any that break something `breaking`, security fixes `security`, and fixes `bug`. Merge when the checks pass.

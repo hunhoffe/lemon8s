@@ -125,8 +125,8 @@ Git over `coder ssh` brings a repository in from your clone and the agent's comm
    ```text
    Fix this issue: <the issue's text>
    First write tests that fail without the fix, and run them. Then make the change, and run the chart's checks from
-   .github/CONTRIBUTING.md that work offline here: helm lint, helm unittest, and typos. Commit on this branch, and
-   write a pull request description to ~/pr.md.
+   .github/CONTRIBUTING.md that work offline here: helm lint, helm unittest, and typos with its config. Commit on this
+   branch, and write a pull request description to ~/pr.md.
    ```
 
 4. Take the branch and the description out, and review them:

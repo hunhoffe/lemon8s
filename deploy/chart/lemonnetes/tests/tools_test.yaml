@@ -235,6 +235,12 @@ tests:
           path: spec.podTemplate.spec.containers[0].readinessProbe.exec.command[2]
           pattern: \("10\.96\.0\.10", 53\), \("1\.1\.1\.1", 443\)
       - matchRegex:
+          path: spec.podTemplate.spec.containers[0].readinessProbe.exec.command[2]
+          pattern: create_connection\(target, timeout=2\)
+      - equal:
+          path: spec.podTemplate.spec.containers[0].readinessProbe.timeoutSeconds
+          value: 6
+      - matchRegex:
           path: spec.podTemplate.spec.containers[0].image
           pattern: "@sha256:[0-9a-f]{64}$"
 

@@ -120,24 +120,7 @@ spec:
         - port: proxy
   egress:
     {{- include "l8s.clusterDNS" . | nindent 4 }}
-    {{- $excluded := .Values.tools.docsFetch.proxy.excludedCIDRs | default list }}
-    - to:
-        {{- range $all := list "0.0.0.0/0" "::/0" }}
-        - ipBlock:
-            cidr: {{ $all }}
-            {{- $family := list }}
-            {{- range $excluded }}
-            {{- if eq (contains ":" .) (contains ":" $all) }}
-            {{- $family = append $family . }}
-            {{- end }}
-            {{- end }}
-            {{- with $family }}
-            except: {{ toJson . }}
-            {{- end }}
-        {{- end }}
-      ports:
-        - port: 443
-          protocol: TCP
+    {{- include "l8s.httpsOutsideExcluded" . | nindent 4 }}
 ---
 apiVersion: apps/v1
 kind: Deployment

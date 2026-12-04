@@ -116,15 +116,15 @@ Weekly, and whenever `main`'s values.yaml or the chart's test values change, [a 
 
 ### Run the checks yourself
 
-You need Docker, kubectl, [kind](https://kind.sigs.k8s.io) 0.33.0, [Helm](https://helm.sh/docs/intro/install/) 4.3.2, Python 3.12, `jq`, and `openssl`, and no GPU. Run the commands in one shell, from the repository's root; `pin` prints the image or URL CI uses, from check.yml or the file you name. Set up, then check spelling, Python, Markdown, and links:
+You need Docker, kubectl, [kind](https://kind.sigs.k8s.io) 0.33.0, [Helm](https://helm.sh/docs/intro/install/) 4.3.2, Python 3.12, `jq`, and `openssl`, and no GPU. Run the commands in one shell, from the repository's root; `pin` prints the image or URL CI uses, from [the pins file](pins/Dockerfile) or the file you name. Set up, then check spelling, Python, Markdown, and links:
 
 ```bash
-pin() { grep -om1 -- "$1[^ \"']*" "${2:-.github/workflows/check.yml}"; }
+pin() { grep -om1 -- "$1[^ \"']*" "${2:-.github/pins/Dockerfile}"; }
 python3 -m venv .venv
 .venv/bin/pip install --require-hashes -r tests/requirements.txt
 .venv/bin/pip install "ruff==$(sed -n 's/^  RUFF_VERSION: //p' .github/workflows/check.yml)" \
   "typos==$(sed -n 's|.*crate-ci/typos@[0-9a-f]* # v||p' .github/workflows/check.yml)"
-.venv/bin/typos
+.venv/bin/typos --config .github/typos.toml
 .venv/bin/ruff check
 .venv/bin/ruff format --check
 docker run --rm -v "$PWD:/workdir:ro" docker.io/davidanson/markdownlint-cli2:v0.24.2 \
@@ -152,7 +152,7 @@ helm lint --strict deploy/chart/lemonnetes --set gateway.enabled=false --set "de
   helm template lemonade deploy/chart/lemonnetes -f deploy/chart/lemonnetes/tests/hosts-values.yaml --kube-version 1.37.2
 } > "$out/chart.yaml"
 helm template lemonade deploy/chart/lemonnetes -f "$every" | diff "$out/every.yaml" -
-crds=$(pin https://raw.githubusercontent.com/datreeio/)
+crds=$(pin https://raw.githubusercontent.com/datreeio/ .github/workflows/check.yml)
 for kubernetes in 1.35.0 1.36.0 1.37.2; do
   docker run --rm -i "$(pin ghcr.io/yannh/kubeconform:)" -strict -summary -kubernetes-version "$kubernetes" \
     -schema-location default -schema-location "$crds" -skip Model,ModelDeployment,Tool,SandboxTemplate,SandboxWarmPool - < "$out/chart.yaml"
@@ -267,7 +267,7 @@ rust cargo clippy -p control -p gateway --all-targets --features shuttle --locke
 rust cargo test --workspace --locked
 rust cargo test -p control --features shuttle --lib --locked
 rust cargo test -p gateway --features shuttle --bins --locked
-kind create cluster --name l8s-test --wait 5m --kubeconfig /tmp/l8s-cargo/kubeconfig --image "$(pin kindest/node: .github/scripts/cluster.sh)"
+kind create cluster --name l8s-test --wait 5m --kubeconfig /tmp/l8s-cargo/kubeconfig --image "$(pin kindest/node:)"
 rust cargo test --workspace --locked --test kube -- --ignored
 kind delete cluster --name l8s-test --kubeconfig /tmp/l8s-cargo/kubeconfig
 ```
@@ -286,9 +286,9 @@ CI runs the end-to-end tests only on the CPU, so a pull request that changes the
 
 | Updated by | Pins |
 | --- | --- |
-| Dependabot | The actions; the test and docs fetcher requirements; the Rust crates and rust-toolchain.toml; the Dockerfiles' base images in crates, deploy/coder/claude-code, deploy/docs-fetch, and tests/e2e/workspace; Lemonade's image tag and digest in [values.yaml](../deploy/chart/lemonnetes/values.yaml); and the agents template's Terraform providers |
-| Hand, in [check.yml](workflows/check.yml) and [scan.yml](workflows/scan.yml) | The zizmor, Trivy, and yq images, Helm, and the cargo-deny and cargo-about releases |
-| Hand, in [release.yml](workflows/release.yml) | Helm, BuildKit, syft, the registry image, Xcode, and cargo-deny, as check.yml pins it |
+| Dependabot | The actions; the test requirements and the docs fetcher's; the Rust crates and the toolchain in rust-toolchain.toml; the base images of the Dockerfiles in crates, deploy/coder/claude-code, deploy/docs-fetch, and tests/e2e/workspace; Lemonade's image in [values.yaml](../deploy/chart/lemonnetes/values.yaml), its tag and digest together; the images CI, the release, and the scan run, in [the pins file](pins/Dockerfile), with kind's, K3s's, and k0s's held to patch releases; and the agents template's Terraform providers |
+| Hand, in [check.yml](workflows/check.yml) and [scan.yml](workflows/scan.yml) | Helm, the cargo-deny and cargo-about releases, and the schema catalog's commit |
+| Hand, in [release.yml](workflows/release.yml) | Helm, Xcode, and cargo-deny, as check.yml pins it |
 | Hand, in the gateway's [Dockerfile](../crates/Dockerfile) | Rust's version, `RUSTUP_TOOLCHAIN`, with each Dependabot bump of rust-toolchain.toml; zig, cargo-zigbuild, cargo-auditable, which the macOS build also installs, and cargo-about |
 | Hand, in the agents workspace's [Dockerfile](../deploy/coder/claude-code/Dockerfile) | Helm, typos, and Claude Code |
 | Hand, in [sources.txt](../deploy/docs-fetch/sources.txt) | The sources of the docs fetcher's copyleft code, with each change of its lxml or base image; the Release workflow fails until they match |

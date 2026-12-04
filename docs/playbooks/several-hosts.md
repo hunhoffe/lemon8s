@@ -42,7 +42,7 @@ Several hosts form one K3s cluster behind one gateway, each with its own Lemonad
    ```bash
    curl -fsSL -o k3s-install.sh https://raw.githubusercontent.com/k3s-io/k3s/v1.37.2+k3s1/install.sh
    echo "ed01f89fd977bf20ac1516bbebf8370bf3ddbaa55dac8aba610956a4c78cc00b  k3s-install.sh" | sha256sum -c
-   INSTALL_K3S_VERSION=v1.37.2+k3s1 INSTALL_K3S_EXEC="--disable=traefik --embedded-registry --flannel-backend=wireguard-native" sh k3s-install.sh
+   INSTALL_K3S_VERSION=v1.37.2+k3s1 INSTALL_K3S_EXEC="--disable=traefik --embedded-registry --flannel-backend=wireguard-native --kubelet-arg=pod-max-pids=4096" sh k3s-install.sh
    (umask 077 && mkdir -p ~/.config/l8s && sudo cat /etc/rancher/k3s/k3s.yaml > ~/.config/l8s/kubeconfig)
    export KUBECONFIG=~/.config/l8s/kubeconfig
    kubectl label node "$(hostname)" svccontroller.k3s.cattle.io/enablelb=true
@@ -61,7 +61,7 @@ Several hosts form one K3s cluster behind one gateway, each with its own Lemonad
    sudo tee /etc/rancher/k3s/join-token >/dev/null  # paste the token, then press Ctrl-D
    curl -fsSL -o k3s-install.sh https://raw.githubusercontent.com/k3s-io/k3s/v1.37.2+k3s1/install.sh
    echo "ed01f89fd977bf20ac1516bbebf8370bf3ddbaa55dac8aba610956a4c78cc00b  k3s-install.sh" | sha256sum -c
-   INSTALL_K3S_VERSION=v1.37.2+k3s1 K3S_URL="https://$server:6443" K3S_TOKEN_FILE=/etc/rancher/k3s/join-token sh k3s-install.sh
+   INSTALL_K3S_VERSION=v1.37.2+k3s1 INSTALL_K3S_EXEC="--kubelet-arg=pod-max-pids=4096" K3S_URL="https://$server:6443" K3S_TOKEN_FILE=/etc/rancher/k3s/join-token sh k3s-install.sh
    ```
 
    On the server, `kubectl get nodes` lists the host once it has joined.

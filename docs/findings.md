@@ -376,7 +376,7 @@ Each label gets its own engines, sharing the prompt cache only within the label 
 
 - **Device:** the Strix Halo's CPU, shared with other users.
 - **Evidence:** through the code runner, a new sandbox's program reached 1.1.1.1 on port 443 and the API server, then failed to reach the gateway, though its namespace and agent-sandbox's own policy denied all traffic; a pod started earlier in the namespace was refused all three. Ready only once it reaches neither cluster DNS (TCP 53) nor 1.1.1.1, checked once a second, a sandbox's every connection failed, and it was ready 2.90 s after its claim (1.90–2.92 s, n = 20), against 0.90 s (0.90–1.39 s, n = 10) without the check and 1.90 s (0.91–2.92 s, n = 10) checking the API server alone, which was refused about a second earlier. With one sandbox in agent-sandbox's warm pool, a call 5 s after the last ran 63 ms after its claim (57–64 ms, n = 15); back to back, the first ran after 65 ms and the next 19 after 0.97 s (0.84–2.09 s), outrunning the refill. No two calls shared a pod, and none stayed waiting.
-- **Conditions:** 2026-12-02; kind v0.33.0, Kubernetes v1.35.8, kindnetd v20260820, agent-sandbox v1.0.12, Python 3.14 in the sandbox, host kernel 7.0.0-42; the code runner's time from creating the claim to Ready, sequential calls, one sandbox at a time.
+- **Conditions:** 2026-12-02; kind v0.33.0, Kubernetes v1.35.8, kindnetd v20260820, agent-sandbox v1.0.12, Python 3.14 in the sandbox, host kernel 7.0.0-42; the check tried each address with a 0.3 s connect timeout, where the chart now waits 2 s; the code runner's time from creating the claim to Ready, sequential calls, one sandbox at a time.
 - **Limits:** one network plugin; others may apply policy earlier or later.
 - **Grade:** one session.
 

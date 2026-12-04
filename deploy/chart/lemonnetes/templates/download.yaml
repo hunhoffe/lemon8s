@@ -83,8 +83,9 @@ spec:
   policyTypes:
     - Ingress
     - Egress
-  # Cluster DNS, and HTTPS anywhere, where Hugging Face and GitHub serve models and engine builds,
-  # and with zot, zot.
+  # Cluster DNS; HTTPS outside the LAN and the cluster, where Hugging Face and GitHub serve models
+  # and engine builds, since the Jobs run code those downloads bring; any mirror listed; and with
+  # zot, zot.
   egress:
     {{- include "l8s.clusterDNS" . | nindent 4 }}
     {{- if .Values.zot.enabled }}
@@ -97,14 +98,17 @@ spec:
         - port: 5000
           protocol: TCP
     {{- end }}
+    {{- include "l8s.httpsOutsideExcluded" . | nindent 4 }}
+    {{- with .Values.egress.mirrorCIDRs }}
     - to:
+        {{- range . }}
         - ipBlock:
-            cidr: 0.0.0.0/0
-        - ipBlock:
-            cidr: ::/0
+            cidr: {{ . }}
+        {{- end }}
       ports:
         - port: 443
           protocol: TCP
+    {{- end }}
 ---
 apiVersion: batch/v1
 kind: Job

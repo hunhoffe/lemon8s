@@ -5,6 +5,7 @@
 set -euo pipefail
 
 flavor=${1:?usage: cluster.sh k3s|kind|k0s|minikube|rke2|kubeadm|k3d}
+pin() { grep -om1 "$1[^ ]*" "$(dirname "$0")/../pins/Dockerfile"; }
 if [ "${GITHUB_ACTIONS:-}" = true ]; then
   kubeconfig=$HOME/.kube/$flavor.yaml
 else
@@ -42,12 +43,12 @@ case "$flavor" in
       aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d "$bin/kind"
     chmod +x "$bin/kind"
     kind create cluster --name l8s --wait 5m --retain \
-      --image kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0
+      --image "$(pin kindest/node:)"
     ;;
   k0s)
     docker run -d --name k0s --hostname k0s -v /var/lib/k0s -v /var/log/pods --tmpfs /run --privileged \
       -p 127.0.0.1::6443 \
-      docker.io/k0sproject/k0s:v1.37.2-k0s.1@sha256:b315f63e2e23430e68c9fcaf14fb13a27413dd92b973c24a4b5272968923a644 \
+      "$(pin docker.io/k0sproject/k0s:)" \
       k0s controller --enable-worker --no-taints
     api=$(docker port k0s 6443/tcp | head -n 1)
     # A docker exec while k0s's entrypoint sets up cgroups makes the entrypoint fail, so wait from outside.
@@ -103,7 +104,7 @@ case "$flavor" in
       registry=(--registry-config "$REGISTRIES_YAML" --volume "$REGISTRY_CA:/etc/rancher/k3s/l8s-registry-ca.crt@all")
     fi
     k3d cluster create l8s --agents 2 --subnet 172.28.0.0/16 --wait --timeout 5m \
-      --image docker.io/rancher/k3s:v1.37.2-k3s1@sha256:21ea6e0fac4e3930c2ce8aa40ddd41a8b18cb3e9a0222c030dc005e7e88c4332 \
+      --image "$(pin docker.io/rancher/k3s:)" \
       --k3s-arg "--disable=traefik@server:0" --k3s-arg "--embedded-registry@server:0" "${registry[@]}"
     ;;
   *)
@@ -126,7 +127,7 @@ if [ "$flavor" = k0s ] || [ "$flavor" = rke2 ] || [ "$flavor" = kubeadm ]; then
   fetch https://raw.githubusercontent.com/rancher/local-path-provisioner/v0.0.37/deploy/local-path-storage.yaml \
     9781b39c24f3f651bd6d6e41b561e04e4904bbdb6d4f8c7a6009df3a702dcd65 "$manifest"
   sed -i -e 's#image: docker.io/rancher/local-path-provisioner:v0.0.37$#&@sha256:e757967a5ec338f6a9b371c5a9688bedaa8c3578ea3dd4db329ea0084be0a86f#' \
-    -e 's#image: docker.io/library/busybox$#&:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec#' "$manifest"
+    -e "s#image: docker.io/library/busybox\$#image: $(pin docker.io/library/busybox:)#" "$manifest"
   kubectl apply -f "$manifest"
   kubectl patch storageclass local-path -p '{"metadata":{"annotations":{"storageclass.kubernetes.io/is-default-class":"true"}}}'
   kubectl -n local-path-storage rollout status deploy/local-path-provisioner --timeout=5m
