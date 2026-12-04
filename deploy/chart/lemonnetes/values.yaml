@@ -253,7 +253,8 @@ tools:
     proxy:
       image: docker.io/envoyproxy/envoy:distroless-v1.40.2@sha256:09ca6f2140a61ad8df11779a4a30d52b48433d444466328494f9188c9c35eded
       # Addresses the proxy never connects to, whatever a listed host resolves to: private, shared,
-      # loopback, and link-local ranges. Add any of the cluster's own addresses outside them.
+      # loopback, link-local, IETF protocol, benchmarking, reserved, and NAT64 ranges. Add any of the
+      # cluster's or the LAN's own addresses outside them.
       excludedCIDRs:
         - 0.0.0.0/8
         - 10.0.0.0/8
@@ -261,8 +262,12 @@ tools:
         - 127.0.0.0/8
         - 169.254.0.0/16
         - 172.16.0.0/12
+        - 192.0.0.0/24
         - 192.168.0.0/16
+        - 198.18.0.0/15
+        - 240.0.0.0/4
         - ::1/128
+        - 64:ff9b::/96
         - fc00::/7
         - fe80::/10
       resources:
