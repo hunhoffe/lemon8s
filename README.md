@@ -14,43 +14,47 @@ Goal: one private AI endpoint for your team, with the easy deployment of Lemonad
 
 **Lemonnetes** is said like the end of Kubernetes, and **l8s** is its short form, as k8s is for Kubernetes.
 
-Today Lemonnetes runs [Lemonade](https://github.com/lemonade-sdk/lemonade)'s server on Kubernetes, on one host or several. People and their AI agents connect with any OpenAI-compatible app, through its gateway, which you build from this repository until the first release publishes its image: each person gets a key of their own over HTTPS, and conversations with different tags of data run on different engines. Lemonade serves models from a GPU, through Vulkan, ROCm, or CUDA, from an NPU, or from the CPU, and Lemonnetes aims to run wherever Lemonade does. So far it's tested with [K3s](https://k3s.io), a lightweight Kubernetes, on a Strix Halo (Ryzen AI Max+ 395), with Lemonade's Vulkan, ROCm, and CPU backends.
+Today Lemonnetes runs [Lemonade](https://github.com/lemonade-sdk/lemonade)'s server on Kubernetes, on one host or several. People and their AI agents connect with any OpenAI-compatible app, through its gateway: each person gets a key of their own over HTTPS, and conversations with different tags of data run on different engines. Lemonade serves models from a GPU, through Vulkan, ROCm, or CUDA, from an NPU, or from the CPU, and Lemonnetes aims to run wherever Lemonade does. So far it's tested with [K3s](https://k3s.io), a lightweight Kubernetes, on a Strix Halo (Ryzen AI Max+ 395), with Lemonade's Vulkan, ROCm, and CPU backends.
 
 Lemonnetes also hosts agents. Each person gets a workspace in their browser, hosted by [Coder](https://coder.com) in a locked-down pod, where an agent such as Claude Code runs. Every model call goes through the gateway to Lemonade on the host's GPU: no cloud model is called, and the workspace reaches only the gateway, Coder, and cluster DNS. Lemonade itself never reaches the internet: a separate job downloads its models.
 
-After the first release, the [roadmap](ROADMAP.md) plans answers that stop as soon as their key, their person's clearance, or their engine no longer allows them; more hosts behind the same URL; agents in microVMs; and NPUs as well as GPUs.
+The [roadmap](ROADMAP.md) plans what comes next: answers that stop as soon as their key, their person's clearance, or their engine no longer allows them; more hosts behind the same URL; agents in microVMs; and NPUs as well as GPUs.
 
 ## Try it
 
-On Linux, these steps use K3s with an AMD GPU, and need `curl`, `git`, Helm, and Docker. The host's `kernel.yama.ptrace_scope` must be 1 or more, as on Ubuntu by default, so an engine can't read another engine's memory through ptrace: `l8s install` stops at 0, and on a kernel without Yama, Lemonade starts with a warning in its log. Lemonnetes uses port 13308, so a Lemonade already running on the host can keep its 13305. The two then share the GPU's memory, with nothing dividing it, so either can take memory the other needs.
+On Linux, these steps use K3s with an AMD GPU, and need `curl` and Helm. The host's `kernel.yama.ptrace_scope` must be 1 or more, as on Ubuntu by default, so an engine can't read another engine's memory through ptrace: `l8s install` stops at 0, and on a kernel without Yama, Lemonade starts with a warning in its log. Lemonnetes uses port 13308, so a Lemonade already running on the host can keep its 13305. The two then share the GPU's memory, with nothing dividing it, so either can take memory the other needs.
 
-On Windows, Lemonnetes runs on the CPU in [Rancher Desktop](https://docs.rancherdesktop.io/getting-started/installation/), which needs Windows 11 or Windows Server 2025, with WSL installed first, and comes with Helm and `nerdctl`; when it first starts, choose containerd as the container engine. WSL2 offers the GPU only as `/dev/dxg`, which doesn't work in pods yet, and doesn't offer the NPU. For other distributions, see [Run it on other distributions](docs/playbooks/lemonade-on-kubernetes.md#run-it-on-other-distributions).
+On Windows, Lemonnetes runs on the CPU in [Rancher Desktop](https://docs.rancherdesktop.io/getting-started/installation/), which needs Windows 11 or Windows Server 2025, with WSL installed first, and comes with Helm; when it first starts, choose containerd as the container engine. WSL2 offers the GPU only as `/dev/dxg`, which doesn't work in pods yet, and doesn't offer the NPU. For other distributions, see [Run it on other distributions](docs/playbooks/lemonade-on-kubernetes.md#run-it-on-other-distributions).
 
-1. Until the first release publishes them, build the `l8s` CLI and the gateway's image from this repository. On Linux:
-
-   ```bash
-   git clone https://github.com/lemonade-sdk/lemonnetes && cd lemonnetes
-   docker build --target cli --output . crates
-   docker build -t l8s-gateway:dev crates
-   docker save l8s-gateway:dev -o gateway.tar
-   ```
-
-   On Windows, in PowerShell; `nerdctl` builds the image where Rancher Desktop's Kubernetes finds it:
-
-   ```powershell
-   git clone https://github.com/lemonade-sdk/lemonnetes; cd lemonnetes
-   nerdctl build --target cli-windows --output type=local,dest=. crates
-   nerdctl --namespace k8s.io build -t l8s-gateway:dev crates
-   ```
-
-2. Install Lemonnetes with a model from the chart's [catalog](deploy/chart/lemonnetes/catalog.yaml), which pins each file by its SHA-256. On Linux, `l8s install` first installs K3s, without its bundled ingress, and AMD's GPU device plugin; on Windows, it starts Rancher Desktop's Kubernetes. Lemonade runs offline: a Job downloads the model and the llama.cpp build that runs it, and then Lemonade starts. The gateway serves it over HTTPS, with a certificate of its own. With `--dry-run`, `l8s install` prints every step instead; sudo runs only K3s's install script, copies K3s's kubeconfig for you, and hands K3s the gateway's image.
+1. Download the `l8s` CLI from the release, and check it against the release's `SHA256SUMS`. On Linux, on amd64:
 
    ```bash
-   ./l8s install --chart deploy/chart/lemonnetes --model Qwen3-4B-Instruct-2507 --gateway-image l8s-gateway:dev --image-archive gateway.tar
+   curl -fsSLO https://github.com/lemonade-sdk/lemonnetes/releases/download/v0.1.0-alpha/l8s-linux-amd64
+   curl -fsSLO https://github.com/lemonade-sdk/lemonnetes/releases/download/v0.1.0-alpha/SHA256SUMS
+   sha256sum -c SHA256SUMS --ignore-missing
+   mv l8s-linux-amd64 l8s && chmod +x l8s
+   ```
+
+   On Windows, in PowerShell, on x64:
+
+   ```powershell
+   curl.exe -fsSLO https://github.com/lemonade-sdk/lemonnetes/releases/download/v0.1.0-alpha/l8s-windows-amd64.exe
+   curl.exe -fsSLO https://github.com/lemonade-sdk/lemonnetes/releases/download/v0.1.0-alpha/SHA256SUMS
+   $sum = (Select-String -Path SHA256SUMS -Pattern ' l8s-windows-amd64\.exe$').Line.Split(' ')[0]
+   if ((Get-FileHash l8s-windows-amd64.exe).Hash -ne $sum) { throw 'l8s-windows-amd64.exe differs from SHA256SUMS' }
+   Move-Item l8s-windows-amd64.exe l8s.exe
+   ```
+
+   The release also has the CLI for arm64 and for macOS. `SHA256SUMS` comes from the same release, so it catches a damaged download; to check that the release's workflow built a file, [verify the release](.github/RELEASING.md#verify-a-release).
+
+2. Install Lemonnetes with a model from the chart's [catalog](deploy/chart/lemonnetes/catalog.yaml), which pins each file by its SHA-256. On Linux, `l8s install` first installs K3s, without its bundled ingress, and AMD's GPU device plugin; on Windows, it starts Rancher Desktop's Kubernetes. Helm installs the released chart from ghcr.io, by its exact version, since every release is an alpha, and the chart pins the gateway's image by its digest. Lemonade runs offline: a Job downloads the model and the llama.cpp build that runs it, and then Lemonade starts. The gateway serves it over HTTPS, with a certificate of its own. With `--dry-run`, `l8s install` prints every step instead; sudo runs only K3s's install script, and copies K3s's kubeconfig for you.
+
+   ```bash
+   ./l8s install --chart oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version 0.1.0-alpha --model Qwen3-4B-Instruct-2507
    ```
 
    ```powershell
-   .\l8s.exe install --chart deploy/chart/lemonnetes --model Qwen3-4B-Instruct-2507 --gateway-image l8s-gateway:dev
+   .\l8s.exe install --chart oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version 0.1.0-alpha --model Qwen3-4B-Instruct-2507
    ```
 
    `l8s logs download -f` shows the download's progress, and `l8s status` shows what isn't ready, and why.
@@ -82,6 +86,8 @@ The [Run Lemonade on Kubernetes](docs/playbooks/lemonade-on-kubernetes.md) playb
 [Watch the hosts on a dashboard](docs/playbooks/dashboards.md) installs Prometheus and Perses to show each host's GPU, CPU, and memory, and the requests and tokens through the gateway.
 
 [Run the demo](docs/playbooks/run-the-demo.md) takes several hosts to the demo: a chat in Open WebUI that reads documentation through the docs fetcher, Claude Code fixing an issue with the help of the code runner, and a dashboard of the hosts and the gateway.
+
+To run Lemonnetes from a clone of this repository instead, with the gateway's image and the CLI built from it, as contributors do, see [CONTRIBUTING.md](.github/CONTRIBUTING.md#run-it-from-a-clone).
 
 ## Learn more
 

@@ -376,18 +376,33 @@ jobs:
         with:
           version: ${{ env.HELM_VERSION }}
 
-      - name: Try it's steps as written, with this checkout in place of the clone, and the CPU in place of the GPU
+      - name: Try it's steps as written, with this pull request's CLI and packaged chart in place of the release's, and the CPU in place of the GPU
         timeout-minutes: 40
         run: |
           script=$RUNNER_TEMP/try-it.sh
           awk '/^## /{on = $0 == "## Try it"} on && /^   ```$/{code = 0} on && code{print substr($0, 4)} on && /^   ```bash$/{code = 1}' README.md > "$script"
-          clone='git clone https://github.com/lemonade-sdk/lemonnetes && cd lemonnetes'
-          install='./l8s install '
-          if ! grep -qxF "$clone" "$script" || ! grep -qF "$install" "$script"; then
-            echo "::error::Try it no longer clones the repository and installs with l8s as this job expects; update the job with it"
-            exit 1
-          fi
-          grep -vxF "$clone" "$script" | sed "s#^$install#&--cpu #" > "$script.ci"
+          version=$(sed -n 's/^version: //p' deploy/chart/lemonnetes/Chart.yaml)
+          download=https://github.com/lemonade-sdk/lemonnetes/releases/download/v$version
+          downloads=("curl -fsSLO $download/l8s-linux-amd64" "curl -fsSLO $download/SHA256SUMS")
+          install="./l8s install --chart oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version $version "
+          for line in "${downloads[@]}"; do
+            grep -qxF "$line" "$script" ||
+              { echo "::error::Try it no longer runs '$line' for this job to replace; update the job with it"; exit 1; }
+          done
+          grep -qF "$install" "$script" ||
+            { echo "::error::Try it no longer installs with '$install' as this job expects; update the job with it"; exit 1; }
+          # The release's files, built as the Release workflow builds them: the CLI where the download leaves it, and the chart with the gateway's image pinned.
+          docker build --target cli --output "$RUNNER_TEMP/cli" crates
+          mv "$RUNNER_TEMP/cli/l8s" l8s-linux-amd64
+          LC_ALL=C sha256sum l8s-linux-amd64 > SHA256SUMS
+          docker build -t l8s-gateway:ci crates
+          docker save l8s-gateway:ci -o gateway.tar
+          values=deploy/chart/lemonnetes/values.yaml
+          [ "$(grep -c '^  image: ""$' "$values")" = 1 ]
+          sed -i 's|^  image: ""$|  image: l8s-gateway:ci|' "$values"
+          helm package deploy/chart/lemonnetes -d "$RUNNER_TEMP"
+          grep -vxF "${downloads[@]/#/-e}" "$script" |
+            sed "s#^$install#./l8s install --cpu --chart $RUNNER_TEMP/lemonnetes-$version.tgz --image-archive gateway.tar #" > "$script.ci"
           bash -euo pipefail "$script.ci" | tee "$RUNNER_TEMP/try-it.log"
           grep -q '"object": *"chat.completion"' "$RUNNER_TEMP/try-it.log"
 
@@ -529,32 +544,39 @@ jobs:
           name: windows
           path: ${{ runner.temp }}/windows
 
-      - name: Try it's Windows steps as written, in PowerShell, with this checkout and windows-builds' image and CLI in place of the clone and the build
+      - name: Try it's Windows steps as written, in PowerShell, with windows-builds' image and CLI, and this pull request's packaged chart, in place of the release's
         timeout-minutes: 40
         run: |
           script=$RUNNER_TEMP/try-it.ps1
           # Windows checks the README out with CRLF.
           tr -d '\r' < README.md |
             awk '/^## /{on = $0 == "## Try it"} on && /^   ```$/{code = 0} on && code{print substr($0, 4)} on && /^   ```powershell$/{code = 1}' > "$script"
-          replaced=(
-            'git clone https://github.com/lemonade-sdk/lemonnetes; cd lemonnetes'
-            'nerdctl --namespace k8s.io build -t l8s-gateway:dev crates'
-            'nerdctl build --target cli-windows --output type=local,dest=. crates'
-          )
-          for line in "${replaced[@]}"; do
+          version=$(tr -d '\r' < deploy/chart/lemonnetes/Chart.yaml | sed -n 's/^version: //p')
+          download=https://github.com/lemonade-sdk/lemonnetes/releases/download/v$version
+          downloads=("curl.exe -fsSLO $download/l8s-windows-amd64.exe" "curl.exe -fsSLO $download/SHA256SUMS")
+          install=".\\l8s.exe install --chart oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version $version "
+          for line in "${downloads[@]}"; do
             grep -qxF "$line" "$script" ||
-              { echo "::error::Try it no longer has '$line' for this job to replace; update the job with it"; exit 1; }
+              { echo "::error::Try it no longer runs '$line' for this job to replace; update the job with it"; exit 1; }
           done
+          grep -qF "$install" "$script" ||
+            { echo "::error::Try it no longer installs with '$install' as this job expects; update the job with it"; exit 1; }
           forward="first run \`.\\l8s.exe forward\` in a second PowerShell window"
           grep -qF "$forward" README.md ||
             { echo "::error::Try it no longer says '$forward', which this job does in the background; update the job with it"; exit 1; }
           nerdctl --namespace k8s.io load < "$RUNNER_TEMP/windows/gateway.tar"
-          nerdctl --namespace k8s.io tag l8s-gateway:ci l8s-gateway:dev
-          cp "$RUNNER_TEMP/windows/l8s.exe" .
-          ./l8s.exe forward >"$RUNNER_TEMP/forward.log" 2>&1 &
+          # The CLI where the download leaves it, with its SHA-256 in sha256sum's text form, and the chart with the gateway's image pinned, as the release packages it.
+          cp "$RUNNER_TEMP/windows/l8s.exe" l8s-windows-amd64.exe
+          printf '%s  l8s-windows-amd64.exe\n' "$(sha256sum < l8s-windows-amd64.exe | cut -d' ' -f1)" > SHA256SUMS
+          values=deploy/chart/lemonnetes/values.yaml
+          [ "$(tr -d '\r' < "$values" | grep -c '^  image: ""$')" = 1 ]
+          sed -i 's|^  image: ""\(\r\?\)$|  image: l8s-gateway:ci\1|' "$values"
+          helm package deploy/chart/lemonnetes
+          "$RUNNER_TEMP/windows/l8s.exe" forward >"$RUNNER_TEMP/forward.log" 2>&1 &
           {
             echo "\$ErrorActionPreference = 'Stop'; \$PSNativeCommandUseErrorActionPreference = \$true"
-            grep -vxF "${replaced[@]/#/-e}" "$script"
+            grep -vxF "${downloads[@]/#/-e}" "$script" | INSTALL=$install CHART=lemonnetes-$version.tgz \
+              awk 'index($0, ENVIRON["INSTALL"]) == 1 {$0 = ".\\l8s.exe install --chart " ENVIRON["CHART"] " " substr($0, length(ENVIRON["INSTALL"]) + 1)} {print}'
           } > "$script.ci.ps1"
           pwsh -NoProfile -File "$script.ci.ps1" | tee "$RUNNER_TEMP/windows.log"
           grep -q '"object": *"chat.completion"' "$RUNNER_TEMP/windows.log"
