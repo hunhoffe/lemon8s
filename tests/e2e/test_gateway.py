@@ -924,7 +924,7 @@ def test_people_sharing_an_engine_at_once_each_hear_only_their_own_secret(
     ("path", "field", "value", "code"),
     [
         ("/v1/chat/completions", "id_slot", 0, "operator_field"),
-        ("/v1/chat/completions", "cache_prompt", True, "operator_field"),
+        ("/v1/chat/completions", "cache_prompt", False, "operator_field"),
         ("/v1/chat/completions", "n_cache_reuse", 256, "operator_field"),
         ("/v1/responses", "cache_prompt", False, "operator_field"),
         ("/v1/chat/completions", "llamacpp_args", "--threads 1", "operator_field"),
@@ -968,7 +968,7 @@ def test_a_chat_request_for_several_answers_or_many_alternatives_per_token_is_re
 
 
 @pytest.mark.parametrize(
-    ("field", "value"), [("ctx_size", 4096), ("cache_prompt", True)]
+    ("field", "value"), [("ctx_size", 4096), ("cache_prompt", False)]
 )
 def test_the_messages_api_refuses_the_operators_fields(
     gateway, model, keys, field, value

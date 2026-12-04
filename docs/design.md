@@ -91,7 +91,7 @@ Checked instead: a per-request cache key, which llama.cpp, FastFlowLM, and Lemon
 
 ### The prompt cache, shared within a label
 
-Within a label's engine, a request reuses any earlier request's cached prefix. Agents need it: on a Strix Halo, reading a 17K-token turn took 17,693 ms without the cache, against 100.8 ms with it ([findings](findings.md#turning-the-cache-off-would-make-every-turn-re-read-the-whole-conversation-17693-ms-a-turn-at-17k-tokens-against-1008-ms-with-the-cache)). The gateway leaves `cache_prompt` unset, so llama.cpp's default (on) applies, and refuses `cache_prompt`, `id_slot`, and `n_cache_reuse`; CI checks that a repeated prompt reuses all but one token at its label and none at another. Anyone at the label can then tell whether someone there recently sent a given prompt, a risk [security.md](security.md) states. A label per person, such as `{legal, ana}`, avoids it at a weight copy each.
+Within a label's engine, a request reuses any earlier request's cached prefix. Agents need it: on a Strix Halo, reading a 17K-token turn took 17,693 ms without the cache, against 100.8 ms with it ([findings](findings.md#turning-the-cache-off-would-make-every-turn-re-read-the-whole-conversation-17693-ms-a-turn-at-17k-tokens-against-1008-ms-with-the-cache)). The gateway leaves `cache_prompt` unset, so llama.cpp's default (on) applies, and refuses `cache_prompt` other than `true`, `id_slot`, and `n_cache_reuse`; CI checks that a repeated prompt reuses all but one token at its label and none at another. Anyone at the label can then tell whether someone there recently sent a given prompt, a risk [security.md](security.md) states. A label per person, such as `{legal, ana}`, avoids it at a weight copy each.
 
 ### llama.cpp's host-memory cache, off
 
@@ -167,7 +167,7 @@ The gateway serves chat completions, the model list, the Responses API, Anthropi
 
 ### Field rules per route
 
-On every route, the gateway refuses the operator's top-level fields (`ctx_size`, `n_ctx`, `lora`, and any ending in `_args`) and the cache and slot controls (`cache_prompt`, `n_cache_reuse`, and `id_slot`), since Lemonade hands fields to the engine. Other fields pass: an allowlist would have to track every engine's fields, so a new steering field passes until the list names it.
+On every route, the gateway refuses the operator's top-level fields (`ctx_size`, `n_ctx`, `lora`, and any ending in `_args`) and the cache and slot controls (`cache_prompt` other than `true`, the default, `n_cache_reuse`, and `id_slot`), since Lemonade hands fields to the engine. Other fields pass: an allowlist would have to track every engine's fields, so a new steering field passes until the list names it.
 
 - **Passed on purpose:** `cache_salt`, which only narrows vLLM's sharing within the label, and `n_discard`, whose out-of-bounds write (CVE-2026-21869) is fixed in every llama.cpp build Lemonade 2026.48.3 and 2026.49.0 pin.
 - **Responses API:** references to stored responses and items are refused, and `store` is forced off.

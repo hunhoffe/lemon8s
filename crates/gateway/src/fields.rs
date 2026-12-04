@@ -88,7 +88,8 @@ impl Route {
 }
 
 /// Fields the operator owns: a request naming one is refused, so a client can't steer the engine's
-/// slots, prompt cache, context, or launch arguments.
+/// slots, prompt cache, context, or launch arguments. `cache_prompt: true`, llama-server's
+/// default, changes nothing, so it passes.
 const OPERATOR_FIELDS: [&str; 6] = [
     "id_slot",
     "cache_prompt",
@@ -526,10 +527,10 @@ pub fn check(route: Route, body: &[u8]) -> Result<Checked<'_>, Refusal> {
                 "the body names no model",
             )
         })?;
-    if let Some((field, _)) = fields
-        .iter()
-        .find(|(k, _)| OPERATOR_FIELDS.contains(&k.as_str()) || k.ends_with("_args"))
-    {
+    if let Some((field, _)) = fields.iter().find(|(k, v)| {
+        (OPERATOR_FIELDS.contains(&k.as_str()) || k.ends_with("_args"))
+            && !(k == "cache_prompt" && v.get() == "true")
+    }) {
         return Err(Refusal::new(
             StatusCode::BAD_REQUEST,
             "operator_field",
@@ -901,6 +902,10 @@ mod tests {
             ] {
                 let body = format!(r#"{{"model": "m", "input": "hi", "{field}": 1}}"#);
                 assert_eq!(refused(route, &body), "operator_field", "{field}");
+            }
+            for (value, code) in [("false", "operator_field"), ("true", "")] {
+                let body = format!(r#"{{"model": "m", "input": "hi", "cache_prompt": {value}}}"#);
+                assert_eq!(refused(route, &body), code, "cache_prompt {value}");
             }
         }
     }
