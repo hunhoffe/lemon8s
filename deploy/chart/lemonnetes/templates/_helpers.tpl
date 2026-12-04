@@ -784,7 +784,7 @@ Fetches a web page over HTTPS from these sites only: {{ $named }}. It returns th
 {{- /* Cluster DNS's Service address, which a sandbox must not reach before it's ready: from values,
 or else read at install from kube-system's Service labeled k8s-app: kube-dns. */}}
 {{- define "l8s.clusterDNSAddress" -}}
-{{- $address := .Values.tools.codeRunner.sandbox.dnsServiceIP }}
+{{- $address := .Values.clusterDNS.serviceIP }}
 {{- if not $address }}
 {{- range (lookup "v1" "Service" "kube-system" "").items | default list }}
 {{- if eq (get (.metadata.labels | default dict) "k8s-app") "kube-dns" }}
@@ -792,7 +792,7 @@ or else read at install from kube-system's Service labeled k8s-app: kube-dns. */
 {{- end }}
 {{- end }}
 {{- end }}
-{{- required "set tools.codeRunner.sandbox.dnsServiceIP: Helm can't read cluster DNS's Service here, as with helm template; kubectl -n kube-system get service -l k8s-app=kube-dns shows its address" $address }}
+{{- required "set clusterDNS.serviceIP: Helm can't read cluster DNS's Service here, as with helm template; kubectl -n kube-system get service -l k8s-app=kube-dns shows its address" $address }}
 {{- end }}
 
 {{- /* With hosts, the images the download Job packs and hosts mount, as JSON: one per Hugging Face

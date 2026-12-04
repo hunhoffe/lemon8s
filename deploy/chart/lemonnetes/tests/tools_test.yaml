@@ -15,7 +15,7 @@ set:
   gateway.apiServer.ports: [6443]
   tools.enabled: true
   tools.codeRunner.approvedFor: [legal, finance, finance]
-  tools.codeRunner.sandbox.dnsServiceIP: 10.96.0.10
+  clusterDNS.serviceIP: 10.96.0.10
 tests:
   - it: makes nothing of tools unless they're enabled
     set:
@@ -348,10 +348,10 @@ tests:
   - it: refuses to guess cluster DNS's address when Helm can't read it
     template: tools.yaml
     set:
-      tools.codeRunner.sandbox.dnsServiceIP: ""
+      clusterDNS.serviceIP: ""
     asserts:
       - failedTemplate:
-          errorPattern: "set tools.codeRunner.sandbox.dnsServiceIP"
+          errorPattern: "set clusterDNS.serviceIP"
 
   - it: keeps the sandbox namespace's default name within 63 characters for a long release namespace
     template: cluster.yaml
