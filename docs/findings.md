@@ -26,7 +26,7 @@ Then [What we haven't measured](#what-we-havent-measured).
 **Grades**, from strongest to weakest:
 
 - **Replicated:** randomized blocks of fresh engine starts, with 95% intervals.
-- **One session:** one lab session, one engine start per condition, and the conditions in a fixed order, with no measured run-to-run noise. Differences of a few percent between such numbers aren't resolved, and the same condition's time to first token differed by 7–10% between two sessions on the same day. They carry no correction for multiple comparisons, so one small difference in section 1's 96-row flag sweep isn't an effect.
+- **One session:** one session, one engine start per condition, and the conditions in a fixed order, with no measured run-to-run noise. Differences of a few percent between such numbers aren't resolved, and the same condition's time to first token differed by 7–10% between two sessions on the same day. They carry no correction for multiple comparisons, so one small difference in section 1's 96-row flag sweep isn't an effect.
 - **Prototype:** an earlier private prototype of Lemonnetes, 2026-11-18 to 2026-11-20, mostly from single runs.
 - **Published:** someone else's numbers, under their conditions, named by source.
 - **Derived:** our arithmetic from measured numbers or a model's configuration, not a measurement.
