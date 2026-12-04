@@ -8,7 +8,7 @@ Check: the pull request changes only those lines, and **Checks** passes. It fail
 
 ## 2. Merge
 
-The release notes are generated at the merge, from the pull requests merged since the last release, so first label any that break something `breaking`, and fixes `fix`. Merge when the checks pass.
+The release notes are generated at the merge, from the pull requests merged since the last release, so first label any that break something `breaking`, security fixes `security`, and fixes `bug`. Merge when the checks pass.
 
 Check: **Releases** has a draft, `v<version>`, marked **Pre-release**, with notes that start with the alpha warning and nine files attached: the chart, `lemonnetes-<version>.tgz`; the `l8s` CLI for Linux, macOS, and Windows, each on amd64 and arm64; `NOTICES.html`, the licenses of the third-party code in the gateway and the CLI; and `SHA256SUMS`. The chart pins the gateway's image and the docs fetcher's, each built for amd64 and arm64, by digest. The run drafts nothing if Trivy finds a HIGH or CRITICAL vulnerability with a fix in the docs fetcher's image; updating its pins in `deploy/docs-fetch`, as Dependabot proposes, fixes it.
 
