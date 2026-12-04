@@ -944,14 +944,16 @@ done < /etc/lemonade/{{ $list }}
     - -c
     - |
       set -eu
+      {{- /* The pack's writer ran downloaded code, so only regular files are read, and only an image the chart expects is pushed. */}}
+      odd=$(find /pack \( -type l -o ! -type f ! -type d \) | head -n1)
+      [ -z "$odd" ] || { echo "l8s: $odd in the pack is a link or a special file, so nothing is pushed"; exit 1; }
       for image in /pack/*/; do
         [ -e "$image/ref" ] || continue
         cd "$image"
-        {{- /* The pack's writer ran downloaded code, so only an image the chart expects is pushed. */}}
         path=$(cat ref)
         case " {{ $expected | sortAlpha | uniq | join " " }} " in
           *" $path "*) ;;
-          *) echo "l8s: $path isn't an image this release expects, so it isn't pushed"; exit 1 ;;
+          *) echo "l8s: ${image}ref names an image this release doesn't expect, so nothing more is pushed"; exit 1 ;;
         esac
         ref=l8s-registry.{{ .Release.Namespace }}.svc:5000/$path
         set --

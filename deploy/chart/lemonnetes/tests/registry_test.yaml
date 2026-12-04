@@ -187,7 +187,7 @@ tests:
           pattern: 'case " l8s/builds/llamacpp/cpu:[0-9a-f]{64} .* l8s/models/unsloth/qwen3-0.6b-gguf:[0-9a-f]{64} " in'
       - matchRegex:
           path: spec.template.spec.containers[0].command[2]
-          pattern: "isn't an image this release expects, so it isn't pushed\"; exit 1"
+          pattern: "ref names an image this release doesn't expect, so nothing more is pushed\"; exit 1"
       - contains:
           path: spec.template.spec.volumes
           content:
@@ -204,6 +204,16 @@ tests:
               secretName: l8s-registry-tls
               items:
                 - {key: ca.crt, path: ca.crt}
+
+  - it: pushes nothing from a pack holding a link or a special file, checked before any ref is read
+    template: download.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: '(?s)^set -eu\nodd=\$\(find /pack \\\( -type l -o ! -type f ! -type d \\\) \| head -n1\)\n\[ -z "\$odd" \] \|\| \{ echo "l8s: \$odd in the pack is a link or a special file, so nothing is pushed"; exit 1; \}\nfor image in /pack/\*/; do\n.*path=\$\(cat ref\)'
 
   - it: tags a build by the llama.cpp release settings name, as well as by Lemonade's image
     template: download.yaml
