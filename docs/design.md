@@ -16,10 +16,11 @@ Lemonnetes runs [Lemonade](https://github.com/lemonade-sdk/lemonade), AMD's loca
 
 With the first release, a team can:
 
-- install the chart on one host, on any Kubernetes distribution in Lemonnetes's CI, on Linux or Windows;
+- install the chart on one host, or on several hosts in one K3s cluster, on any Kubernetes distribution in Lemonnetes's CI, on Linux or Windows;
 - serve models through Lemonade, with the recipes Lemonade serves on Linux from inside a pod ([which ones](#every-recipe-lemonade-serves-on-linux-on-main)), and a separate engine for each label;
 - give each person a key of their own at one label, which an operator can revoke;
 - reach it over HTTPS from any client that speaks OpenAI's chat completions or Responses API, or Anthropic's Messages API, such as curl, the OpenAI SDKs, Open WebUI, Goose, Continue's chat, and Claude Code;
+- chat in Open WebUI, hosted in the cluster, whose only way out is the gateway;
 - host any agent that runs from a container image, in a browser workspace per person, with the gateway as the agent's only path to a model;
 - give keys shared tools over MCP: a code runner that runs each call in a sandbox of its own, and, for public work, a docs fetcher that reaches only the sites an operator lists;
 - watch each host's GPU, CPU, and memory, and the requests and tokens through the gateway, on a dashboard of their own.
@@ -33,25 +34,30 @@ Four rules shape the design:
 
 ```mermaid
 flowchart TB
-  clients["Clients on people's computers: curl, the OpenAI SDKs, Open WebUI, Goose, Continue, Claude Code"]
+  clients["Apps on people's computers: curl, the OpenAI SDKs, Goose, Continue, Claude Code"]
   browsers["People's browsers"]
-  subgraph host["One host, one Kubernetes cluster"]
+  subgraph host["A host, or several in one K3s cluster"]
     gateway["Gateway, with control in its process"]
     lemonade["Lemonade: an engine per label and model, each its own process"]
+    openwebui["Open WebUI: a chat app per person, reaching only the gateway"]
+    tools["Tools through /mcp: agentgateway, the code runner, and the docs fetcher"]
     coder["Coder's control plane and PostgreSQL"]
     workspaces["Workspaces: a restricted pod per person, reaching only the gateway, Coder, and DNS"]
   end
   clients -->|"HTTPS on 13308, a key per person"| gateway
+  openwebui -->|"HTTPS on 13308, a person's key"| gateway
   workspaces -->|"HTTPS on 13308, the person's key"| gateway
+  gateway -->|"/mcp"| tools
+  browsers --> openwebui
   gateway -->|"exact label"| lemonade
   workspaces -->|"Coder's workspace agent connects out"| coder
   browsers --> coder
   lemonade --- gpu["GPU"]
 ```
 
-### The demo: Claude Code, hosted and answered by Lemonade (on main)
+### The demo (on main)
 
-A person opens their Coder workspace in a browser and runs `claude`. Claude Code runs in the workspace's container, and every model call goes to the gateway's `/v1/messages`, then through Lemonade's converter to a llama.cpp engine on the host's GPU. No cloud model is called, and the workspace reaches only the gateway, Coder, and cluster DNS. Anthropic doesn't support Claude Code against other models through a gateway, so the demo's checks are Lemonnetes's own. The [Host agents with Coder](playbooks/agents-with-coder.md) playbook sets it up with `deploy/coder/demo.sh`, from the files in `deploy/coder/`.
+[Run the demo](playbooks/run-the-demo.md) takes bare hosts to one team's private AI: a person reads documentation through a chat in Open WebUI, Claude Code fixes an issue in this repository from a Coder workspace, running a check in the shared code runner, and a dashboard shows the hosts' GPUs and the gateway's traffic. Every request goes through the gateway with the person's key, to Lemonade on two hosts' GPUs, and no cloud model is called. CI runs its one-host steps on kind on the CPU on every pull request. Claude Code's part is the [Host agents with Coder](playbooks/agents-with-coder.md) playbook's, set up with `deploy/coder/demo.sh`: Claude Code runs in the workspace's container, and every model call goes to the gateway's `/v1/messages`, then through Lemonade's converter to a llama.cpp engine. Anthropic doesn't support Claude Code against other models through a gateway, so the demo's checks are Lemonnetes's own.
 
 A trial ran this path without the gateway, which didn't serve `/v1/messages` yet. On kind v0.33.0, on a second Strix Halo's CPU, shared with other users, it hosted Claude Code 2.1.334 in a Coder 2.40.0 workspace under restricted Pod Security, with egress only to cluster DNS, Coder, and Lemonade 2026.48.3 (llama-server b12233), serving Qwen3-0.6B Q4_0 at a `ctx_size` of 32,768. Each check ran once:
 
