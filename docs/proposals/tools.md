@@ -39,7 +39,5 @@ A Session gains an optional agent name and tool list, never wider than the perso
 
 ## Open
 
-- **MCP's 2026-07-28 revision.** It replaces `initialize` with `server/discover` and per-request metadata, and adds HTTP headers that repeat the method and tool name. The gateway passes the methods of the 2025-11-25 revision only, so a client speaks that revision or an earlier one. Passing the new revision means checking that those headers match the body.
 - **Open WebUI holds one key per connection.** An admin adds an MCP connection with one key, so everyone who uses it works at that key's label. Access control in Open WebUI scopes the connection to the people cleared for it; a key per person would need Open WebUI to send each person's own.
 - **A key on `/mcp` and MCP's authorization.** MCP's authorization is OAuth 2.1; whether a bearer key fits clients that expect it is open. Claude Code and Open WebUI take a bearer key in a header.
-- **A tool's own timeout.** agentgateway waits 600 seconds for any tool, as the gateway waits for agentgateway; each tool bounds its own work.
