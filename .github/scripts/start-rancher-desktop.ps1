@@ -91,14 +91,9 @@ for ($attempt = 1; $attempt -le $Attempts; $attempt++) {
         $dir = $env:RD_DIAGNOSTICS_DIR
         Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 30 Id, Name, CPU, WorkingSet64, Path |
             Format-Table -AutoSize | Out-String -Width 300 | Out-File (Join-Path $dir 'processes.txt')
+        # The copy holds the runner's Docker credential until the workflow's next step redacts it and prints its end.
         if ($env:RD_LOGS_DIR -and (Test-Path $env:RD_LOGS_DIR)) {
             Copy-Item -Recurse $env:RD_LOGS_DIR (Join-Path $dir 'rd-logs')
-            # Rancher Desktop logs the Docker config it writes, with the runner's Docker Hub credential in it.
-            Get-ChildItem -Recurse -File (Join-Path $dir 'rd-logs') | ForEach-Object {
-                $file = $_.FullName
-                @(Get-Content $file | Where-Object { $_ -notmatch '"auths"|docker config' }) | Set-Content $file
-            }
-            Get-Content (Join-Path $dir 'rd-logs' 'background.log') -Tail 50 -ErrorAction SilentlyContinue | ForEach-Object { $_.Substring(0, [Math]::Min($_.Length, 500)) }
         }
         Get-CimInstance Win32_OperatingSystem -OperationTimeoutSec 20 |
             Select-Object FreePhysicalMemory, TotalVisibleMemorySize, FreeVirtualMemory | Format-List | Out-String | Tee-Object (Join-Path $dir 'memory.txt')
