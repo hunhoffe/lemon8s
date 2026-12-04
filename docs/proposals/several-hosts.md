@@ -1,6 +1,6 @@
 # Proposal: several hosts
 
-Status: on the [roadmap](../../ROADMAP.md#several-hosts). What's built, the chart's `hosts`, is in [design.md](../design.md#the-host-and-the-cluster) and the playbook's [Run it on several hosts](../playbooks/lemonade-on-kubernetes.md#run-it-on-several-hosts); this page covers the rest: joining and leaving with one command, labels only an admin can set, the owner's clearance, conformance, and pausing.
+Status: on the [roadmap](../../ROADMAP.md#several-hosts). What's built, the chart's `hosts`, is in [design.md](../design.md#several-hosts-on-main) and the playbook's [Run it on several hosts](../playbooks/lemonade-on-kubernetes.md#run-it-on-several-hosts); this page covers the rest: joining and leaving with one command, labels only an admin can set, the owner's clearance, conformance, and pausing.
 
 ## The problem
 
@@ -74,7 +74,7 @@ For a Strix Halo, the expected values start from AMD's ROCm 7.2 documentation: k
 - **Agents and the download Job** run only on always-on hosts, never on a workstation, and off the control-plane host once there are two always-on hosts.
 - **A Lemonade key per trust group,** in its own Secret, rotated when a host leaves the group.
 
-A stream to a host that slept ends through the stream's read deadline: on chat completions and the Responses API, Lemonade sends a comment every second while a response is open, so 10 seconds with no bytes ends the stream as truncated, and on the Messages API, which Lemonade leaves silent while the engine reads the prompt, 10 minutes do ([live cuts](live-cuts.md#honest-endings)). The gateway opens a new connection for each request, so no idle connection waits on a host that slept, and `TCP_USER_TIMEOUT` bounds a request whose bytes the host never acknowledges. The gateway answers a label with no ready engine with a 503 that says why: every trusted host asleep, a host still pulling, or none trusted.
+A stream to a host that slept ends through the stream's read deadline: on chat completions and the Responses API, Lemonade sends a comment every second while a response is open, so with [live cuts](live-cuts.md#honest-endings), 10 seconds with no bytes would end the stream as truncated; on main, the bound is `gateway.idleTimeoutSeconds`, 60 by default, and on the Messages API, which Lemonade leaves silent while the engine reads the prompt, 10 minutes. The gateway opens a new connection for each request, so no idle connection waits on a host that slept, and `TCP_USER_TIMEOUT` bounds a request whose bytes the host never acknowledges. The gateway answers a label with no ready engine with a 503 that says why: every trusted host asleep, a host still pulling, or none trusted (planned; on main, every such request gets one `not_ready`).
 
 ### The front door on a LAN
 
@@ -84,13 +84,11 @@ Beyond the ports the playbook opens between hosts, several K3s servers also need
 
 ### Models as images
 
-Hosts already mount models and llama.cpp builds as image volumes ([design.md](../design.md#the-host-and-the-cluster)). Each file's layer is uncompressed because gzip cost more to decompress than it saved on a 1 GbE LAN ([the evidence](#the-evidence)), and ModelPack and KitOps artifacts don't fit: containerd mounts a pure OCI artifact, the kind an ORAS push makes by default, empty ([containerd issue 11381](https://github.com/containerd/containerd/issues/11381), open).
-
 Planned: the registry's egress capped with the `kubernetes.io/egress-bandwidth` annotation, so a late joiner's pull doesn't crowd prompts off the control-plane host's network link, and Dragonfly near 30 hosts.
 
 ### The control-plane host
 
-One K3s server, with `--cluster-init`, `--embedded-registry`, `--flannel-backend=wireguard-native` so prompts cross the LAN encrypted, off-host etcd snapshots (`--etcd-s3`), and `--secrets-encryption`. Root on that host reads etcd (every key's hash and every Secret), the CA, and the gateway's memory (every label's conversations in flight), so its owner, if it has one, is a cluster admin in effect. Teams that want the trust assumptions to hold as written put the control plane on a server, or on an admin's own workstation.
+One K3s server, with `--cluster-init`, `--embedded-registry`, `--flannel-backend=wireguard-native` so prompts cross the LAN encrypted, off-host etcd snapshots (`--etcd-s3`), and `--secrets-encryption`. On main, the playbook's server runs with `--embedded-registry` and `--flannel-backend=wireguard-native` only; the rest are planned. Root on that host reads etcd (every key's hash and every Secret), the CA, and the gateway's memory (every label's conversations in flight), so its owner, if it has one, is a cluster admin in effect. Teams that want the trust assumptions to hold as written put the control plane on a server, or on an admin's own workstation.
 
 When that host is down, so is the front door. If only K3s stops, the gateway serves from its caches until control fails closed at 80 s. Meanwhile KEDA can't scale engines, nothing enforces [agent runs' 8-hour bound](firecracker-agents.md#the-supervisor-and-the-runs-bounds), nothing is evicted, and hosts pull only what Spegel peers hold. Recovery and restore times aren't measured.
 
@@ -113,12 +111,12 @@ The join, `k3s check-config`, and the server's flags are K3s's. The pieces that 
 
 ## Tests
 
-A CI job runs a K3s server and two K3s agents in containers, joined with a real token:
+Built, in CI's `e2e-hosts` on k3d: keys reach engines on both hosts and each key keeps its host, a label answers while one host's Lemonade is stopped, and only the Jobs push to the registry. Still planned, in a CI job that runs a K3s server and two K3s agents in containers, joined with a real token:
 
 - each host pulls only its trust group's images;
-- keys reach engines on both hosts; a host that labels itself gets no engine; a tag label its owner isn't cleared for is refused;
+- a host that labels itself gets no engine; a tag label its owner isn't cleared for is refused;
 - the Job reaches the internet on 443, and Lemonade doesn't; a pod other than the gateway can't reach Lemonade on another host;
-- pausing one host keeps a label served on two hosts working, and a label on one host gets the descriptive 503, then recovers;
+- pausing one host, not only its Lemonade, keeps a label served on two hosts working, and a label on one host gets the descriptive 503, then recovers;
 - a host deletes its own Node, its streams end, and it can't delete another;
 - a host restarts after its join token expires;
 - `helm upgrade --wait` finishes with a host paused, and a request to a paused host ends within its deadline;
@@ -140,7 +138,7 @@ On a prototype, with K3s v1.37.2 on two Strix Halos over 1 GbE (single runs unle
 | A stopped host restarted, to Node Ready | 4.5 s (two runs) |
 | A stopped host restarted, to its first answer | 23.7–23.9 s (two runs) |
 
-When a host was stopped under load with `k3s-killall.sh` (two runs), the prototype gateway's own check, a TCP connect to the engine's port plus Lemonade's `/live` every 500 ms, ended that host's 3 streams as truncated 0.9 s after the stop, and every queued and new request ran on the other host. The Node went NotReady 46–48 s after the stop, as kube-controller-manager's 50 s grace period predicts, and a deleted Node's endpoints stayed ready for 1 minute or more, so the gateway keeps its own check and read deadline.
+When a host was stopped under load with `k3s-killall.sh` (two runs), the prototype gateway's own check, a TCP connect to the engine's port plus Lemonade's `/live` every 500 ms, ended that host's 3 streams as truncated 0.9 s after the stop, and every queued and new request ran on the other host. The Node went NotReady 46–48 s after the stop, as kube-controller-manager's 50 s grace period predicts, and a deleted Node's endpoints stayed ready for 1 minute or more, so the prototype's gateway kept its own check and read deadline, which Lemonnetes's gateway doesn't have yet.
 
 On restart, the host rejoined with its join token expired. On K3s v1.37.2, an agent whose token file was deleted waited for it at start ("Waiting for file ... to be created"), so the join leaves the file. The kubelet admitted the old engine pod before the GPU device plugin had registered again, and failed it with `UnexpectedAdmissionError`; the ReplicaSet's replacement served, but a bare pod stays Failed.
 
