@@ -227,7 +227,7 @@ pub fn plan(
         return Err("l8s installs K3s on Linux and Rancher Desktop on Windows; here, pass --no-k3s to install on the cluster your kubeconfig reaches".to_owned());
     }
     if options.image_archive.is_some() && !k3s {
-        return Err("--image-archive loads an image into the K3s l8s installs on Linux; load it into your cluster yourself, as the playbook shows".to_owned());
+        return Err("--image-archive loads an image into the K3s l8s installs on Linux; load it into your cluster yourself, as CONTRIBUTING's Run it from a clone shows".to_owned());
     }
     let cpu = options.cpu || rancher_desktop;
     let mut steps = Vec::new();
@@ -252,8 +252,11 @@ pub fn plan(
         steps.extend(k3s_steps(
             settings,
             options.image_archive.as_deref(),
-            // A PID cap per pod, so a fork bomb in an agent or a sandbox can't take the host's PIDs.
-            &["INSTALL_K3S_EXEC=--disable=traefik --kubelet-arg=pod-max-pids=4096"],
+            // Secrets encrypted in the datastore, and a PID cap per pod, so a fork bomb in an agent
+            // or a sandbox can't take the host's PIDs.
+            &[
+                "INSTALL_K3S_EXEC=--disable=traefik --secrets-encryption --kubelet-arg=pod-max-pids=4096",
+            ],
         ));
         let kubeconfig = settings.dirs.config.join("kubeconfig");
         let mut copy = Run::root(["cat", K3S_KUBECONFIG]);
@@ -294,7 +297,8 @@ pub fn plan(
 }
 
 /// With `device_groups`, the device plugin and Lemonade on the GPU, else on the CPU, and the
-/// chart, on the cluster `installed` reaches; empty groups keep the release's own.
+/// chart, on the cluster `installed` reaches; empty groups keep the release's own, and on the GPU,
+/// the release's `devices` stay, such as a GPU named by product, else the chart's.
 fn chart_steps(
     installed: &Settings,
     chart: String,
@@ -335,6 +339,15 @@ fn chart_steps(
             "kube-system",
         )));
     }
+    let crds = installed.dirs.cache.join("crds.yaml");
+    let mut show = vec!["show".to_owned(), "crds".to_owned(), chart.clone()];
+    if let Some(version) = &installed.chart_version {
+        show.extend(["--version".to_owned(), version.clone()]);
+    }
+    let mut show = helm(installed, show, &installed.namespace);
+    show.stdout = Some(crds.clone());
+    steps.push(Step::Helm(show));
+    steps.push(Step::Kube(Kube::Crds(crds)));
     steps.push(Step::Kube(Kube::Namespace(installed.namespace.clone())));
     let mut chart_args = vec![
         "upgrade".to_owned(),
@@ -360,7 +373,6 @@ fn chart_steps(
         set("gateway.image", json!(image));
     }
     if let Some(groups) = device_groups {
-        set("devices", json!({"amd.com/gpu": 1}));
         if !groups.is_empty() {
             set("deviceGroups", json!(groups));
         }
@@ -660,6 +672,33 @@ mod tests {
         );
         let both = ok(settings("moby", true, "1.34.6")).unwrap_err();
         golden("install-rancher-desktop-changed", &format!("{both}\n"));
+    }
+
+    #[test]
+    fn a_gpu_install_leaves_the_release_s_devices_as_they_are() {
+        // With devices: {amd.com/gpu-pro-w7900: 1} kept by Helm, the upgrade must set no devices.
+        let gpu = plan(
+            &linux(),
+            &Options::default(),
+            &linux_settings(local_chart()),
+            None,
+        )
+        .unwrap()
+        .0
+        .to_string();
+        assert!(!gpu.contains("devices"), "{gpu}");
+        let cpu = Options {
+            cpu: true,
+            ..Options::default()
+        };
+        let cpu = plan(&linux(), &cpu, &linux_settings(local_chart()), None)
+            .unwrap()
+            .0
+            .to_string();
+        assert!(
+            cpu.contains(r#"--set-json 'devices={"amd.com/gpu":0}'"#),
+            "{cpu}"
+        );
     }
 
     #[test]
