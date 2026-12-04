@@ -13,7 +13,7 @@ These steps take bare hosts to the demo: the order of the steps, the model and i
 
 Run these on the server, from a clone of the repository at the release's tag, as the agents playbook's [Run the demo](agents-with-coder.md#run-the-demo) makes.
 
-1. Download the `l8s` CLI, as the README's [Try it](../../README.md#try-it) step 1 does. Then set up the hosts and install Lemonnetes on them, as [Run it on several hosts](lemonade-on-kubernetes.md#run-it-on-several-hosts) steps 1 to 6 do, with the demo's model and an engine on each of two hosts in step 5's values, in place of its `models` and `engines`. Name your hosts' nodes, from `kubectl get nodes`, in place of `workstation-1` and `workstation-2`:
+1. Download the `l8s` CLI, as the README's [Try it](../../README.md#try-it) does. Then set up the hosts and install Lemonnetes on them, as [Run it on several hosts](lemonade-on-kubernetes.md#run-it-on-several-hosts) steps 1 to 6 do, with the demo's model and an engine on each of two hosts in step 5's values, in place of its `models` and `engines`. Name your hosts' nodes, from `kubectl get nodes`, in place of `workstation-1` and `workstation-2`:
 
    ```yaml
    models: [Qwen3.6-35B-A3B]
@@ -93,7 +93,7 @@ Review the branch before you push it, as [Work on a repository](agents-with-code
 
 ## On one host
 
-On one host, download the CLI and install with the README's [Try it](../../README.md#try-it) steps 1 and 2, with the demo's model, in place of step 1 above, and point kubectl and Helm at the cluster, as [Run Lemonade on Kubernetes](lemonade-on-kubernetes.md) says. The install waits for the model's download, whose progress `./l8s logs download -f` shows from another terminal. Then put the Qwen3.6-35B-A3B entries from the agents playbook's [Run the demo](agents-with-coder.md#run-the-demo) in demo.yaml, in place of its `models` and `engines`, and run the demo's script without `--host`, in place of step 2. Steps 3 to 7 are the same.
+On one host, download the CLI and install as the README's [Try it](../../README.md#try-it) does, with the demo's model, in place of step 1 above, and point kubectl and Helm at the cluster, as [Run Lemonade on Kubernetes](lemonade-on-kubernetes.md) says. The install waits for the model's download, whose progress `./l8s logs download -f` shows from another terminal. Then put the Qwen3.6-35B-A3B entries from the agents playbook's [Run the demo](agents-with-coder.md#run-the-demo) in demo.yaml, in place of its `models` and `engines`, and run the demo's script without `--host`, in place of step 2. Steps 3 to 7 are the same.
 
 ```bash
 ./l8s install --chart oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version 0.1.0-alpha --model Qwen3.6-35B-A3B

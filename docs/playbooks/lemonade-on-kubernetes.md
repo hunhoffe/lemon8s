@@ -1,6 +1,6 @@
 # Run Lemonade on Kubernetes
 
-Lemonnetes runs Lemonade's server on Kubernetes, on one host or [several](#run-it-on-several-hosts). Install it with the README's [Try it](../../README.md#try-it) steps.
+Lemonnetes runs Lemonade's server on Kubernetes, on one host or [several](#run-it-on-several-hosts). Install it with the README's [Try it](../../README.md#try-it) steps, on a host that meets the [requirements](#requirements).
 
 On Linux, `l8s install` keeps K3s's kubeconfig in l8s's directory. Point kubectl and Helm at it, as this playbook's commands expect:
 
@@ -9,6 +9,13 @@ export KUBECONFIG=${XDG_CONFIG_HOME:-$HOME/.config}/l8s/kubeconfig
 ```
 
 On Windows, Rancher Desktop sets up kubectl's and Helm's own kubeconfig, so they need nothing more, and l8s's directory is `%APPDATA%\l8s`. There, `config.json` keeps l8s's settings, such as the namespace and release, `lemonade` by default; flags and `L8S_` variables override them, as `l8s --help` says.
+
+## Requirements
+
+- **Linux:** an AMD GPU, `curl`, and Helm; `l8s install` installs K3s and AMD's GPU device plugin. The host's `kernel.yama.ptrace_scope` must be 1 or more, as on Ubuntu by default, so an engine can't read another engine's memory through ptrace: `l8s install` stops at 0, and on a kernel without Yama, Lemonade starts with a warning in its log.
+- **Windows:** [Rancher Desktop](https://docs.rancherdesktop.io/getting-started/installation/), which needs Windows 11 or Windows Server 2025, with WSL installed first, and comes with Helm; when it first starts, choose containerd as the container engine. WSL2 offers the GPU only as `/dev/dxg`, which doesn't work in pods yet, and doesn't offer the NPU, so engines run on the CPU.
+- **Port 13308:** Lemonnetes uses it, so a Lemonade already running on the host can keep its 13305. The two then share the GPU's memory, with nothing dividing it, so either can take memory the other needs.
+- **Other distributions:** see [Run it on other distributions](#run-it-on-other-distributions).
 
 ## How it compares with Lemonade on its own
 
@@ -74,7 +81,7 @@ This needs K3s v1.36.2 or later, since hosts mount models as image volumes; CI t
    EOF
    ```
 
-3. On the server, where you downloaded the `l8s` CLI as in the README's [Try it](../../README.md#try-it) step 1, install K3s with its embedded registry and WireGuard. `l8s install` installs one host, so these steps do what it does with the server's own flags: keep the gateway's address on the server, as K3s's load balancer otherwise publishes it on every host, copy K3s's kubeconfig for kubectl, Helm, and `l8s`, install AMD's GPU device plugin, which runs on every host, and make a join token that expires in 30 minutes:
+3. On the server, where you downloaded the `l8s` CLI as the README's [Try it](../../README.md#try-it) does, install K3s with its embedded registry and WireGuard. `l8s install` installs one host, so these steps do what it does with the server's own flags: keep the gateway's address on the server, as K3s's load balancer otherwise publishes it on every host, copy K3s's kubeconfig for kubectl, Helm, and `l8s`, install AMD's GPU device plugin, which runs on every host, and make a join token that expires in 30 minutes:
 
    ```bash
    curl -sfL https://raw.githubusercontent.com/k3s-io/k3s/v1.37.2+k3s1/install.sh |
@@ -136,7 +143,7 @@ This needs K3s v1.36.2 or later, since hosts mount models as image volumes; CI t
    helm install lemonade oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version 0.1.0-alpha --namespace lemonade -f hosts.yaml --timeout 30m
    ```
 
-   Anyone in `registry.clients` may pull from zot, and only the download and ROCm build Jobs push, with a password the chart makes, or the one in `registry.existingSecret`. `l8s status` shows each host's engines, and people get keys with `l8s user add` and `l8s key create`, and connect apps with `l8s env`, as in the README's [Try it](../../README.md#try-it) step 3; apps reach the gateway at the server's address.
+   Anyone in `registry.clients` may pull from zot, and only the download and ROCm build Jobs push, with a password the chart makes, or the one in `registry.existingSecret`. `l8s status` shows each host's engines, and people get keys with `l8s user add` and `l8s key create`, and connect apps with `l8s env`, as in the README's [Try it](../../README.md#try-it); apps reach the gateway at the server's address.
 
    After each install and upgrade, `kubectl -n lemonade get l8smodel` shows whether zot holds every image of each served model, in its `Available` condition: `True` with reason `InRegistry`, or `False` with reason `NotInRegistry`, whose message names the images zot lacks. kube-state-metrics' custom-resource configuration can export the condition to a dashboard.
 
@@ -241,7 +248,7 @@ To configure Lemonade:
 
 The gateway serves HTTPS on port 13308 to apps on any computer that reaches the host. Each person gets a key of their own, with the tags of data their conversations hold, and each request goes only to an engine that serves exactly those tags, so data of different tags never shares an engine. With no `engines` set, the chart makes one for each chat model in `models`, for keys with no tags, with a `ctxSize` of 4,096, as the README's install does.
 
-1. The `l8s` CLI issues the keys, as the README's step 1 downloads it. The released chart runs the gateway's image from ghcr.io, pinned by its digest, so every distribution pulls it, with nothing to build or load.
+1. The `l8s` CLI issues the keys, as the README's Try it downloads it. The released chart runs the gateway's image from ghcr.io, pinned by its digest, so every distribution pulls it, with nothing to build or load.
 
 2. Declare the engines in a values file, each serving one of your [declared models](#declare-models) to one set of tags. Once you declare engines, the chart makes no default one:
 
@@ -326,7 +333,7 @@ The gateway serves HTTPS on port 13308 to apps on any computer that reaches the 
 
    The CLI refuses tags outside the User's clearance and a lifetime past `sessions.maxLifetimeDays`, 30 days by default. `l8s key list` lists the keys issued, by ID. To close one, pass its ID, or the key on standard input so that it stays out of your shell's history: `l8s key close < key.txt`.
 
-6. Give the person their key, the gateway's URL, and the certificate to trust: the CA with cert-manager, otherwise the gateway's own certificate. `l8s env` prints them as `OPENAI_API_KEY`, from `L8S_KEY`, `OPENAI_BASE_URL`, and `L8S_CA`, the path where it saves the certificate, in sh's syntax, or on Windows, PowerShell's, as the README's step 3 shows. Have each app trust the certificate for this URL only, never system-wide. Check the key first:
+6. Give the person their key, the gateway's URL, and the certificate to trust: the CA with cert-manager, otherwise the gateway's own certificate. `l8s env` prints them as `OPENAI_API_KEY`, from `L8S_KEY`, `OPENAI_BASE_URL`, and `L8S_CA`, the path where it saves the certificate, in sh's syntax, or on Windows, PowerShell's, as the README's Try it shows. Have each app trust the certificate for this URL only, never system-wide. Check the key first:
 
    ```bash
    eval "$(L8S_KEY=<their key> l8s env)"
