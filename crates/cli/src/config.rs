@@ -254,12 +254,12 @@ mod tests {
         );
         assert_eq!(saved.as_groups, [OPERATORS]);
         let given = Flags {
-            namespace: Some("lab".to_owned()),
+            namespace: Some("ai".to_owned()),
             as_groups: vec!["ops".to_owned()],
             ..Flags::default()
         };
         let overridden = Settings::resolve(given, file, dirs());
-        assert_eq!(overridden.namespace, "lab");
+        assert_eq!(overridden.namespace, "ai");
         assert_eq!(overridden.release, "team");
         assert_eq!(overridden.as_groups, ["ops"]);
         let defaults = Settings::resolve(Flags::default(), File::default(), dirs());
