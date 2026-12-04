@@ -52,7 +52,7 @@ runs:
         ENGINES: ${{ inputs.engines }}
         HOSTS: ${{ inputs.hosts }}
       run: |
-        source .github/scripts/annotate-failures.sh
+        source .github/scripts/annotate-failures.sh 'images and values'
         # On Windows, the job has already loaded the images and the CLI that a Linux job built.
         if [ "$RUNNER_OS" != Windows ]; then
           docker build -t l8s-gateway:ci crates
@@ -60,6 +60,7 @@ runs:
           docker build --target cli --output "type=local,dest=$RUNNER_TEMP/bin" crates
           bash .github/scripts/load-image.sh "$FLAVOR" l8s-gateway:ci
           bash .github/scripts/load-image.sh "$FLAVOR" l8s-docs-fetch:ci
+          echo "::notice title=timing::build and load took $SECONDS s"
         fi
         {
           echo "gateway: {enabled: true, image: l8s-gateway:ci}"
@@ -105,7 +106,7 @@ runs:
         AGENT_SANDBOX: https://github.com/kubernetes-sigs/agent-sandbox/releases/download/v1.0.12/sandbox-with-extensions.yaml
         AGENT_SANDBOX_SHA256: 1fe83dff2536a643edf7d001c4585d77155176f6d570204f408159d9ac9d0fe5
       run: |
-        source .github/scripts/annotate-failures.sh
+        source .github/scripts/annotate-failures.sh 'agent-sandbox'
         curl -fsSL -o "$RUNNER_TEMP/agent-sandbox.yaml" "$AGENT_SANDBOX"
         echo "$AGENT_SANDBOX_SHA256  $RUNNER_TEMP/agent-sandbox.yaml" | sha256sum -c
         sed -i 's#image: registry.k8s.io/agent-sandbox/agent-sandbox-controller:v1.0.12$#&@sha256:b0ee91a42129919179baf5f429979fee3ab1a3dac6855110b4648a6ff4b44103#' "$RUNNER_TEMP/agent-sandbox.yaml"
@@ -124,7 +125,7 @@ runs:
         INSTALL_AS: ${{ inputs.install-as }}
         HOSTS: ${{ inputs.hosts }}
       run: |
-        source .github/scripts/annotate-failures.sh
+        source .github/scripts/annotate-failures.sh 'install'
         kubectl create namespace lemonade
         kubectl label namespace lemonade pod-security.kubernetes.io/enforce=restricted
         values=(-f tests/e2e/models.yaml)
@@ -170,7 +171,7 @@ runs:
         BASE_CHART: ${{ inputs.upgrade-from }}
         BASE_RELEASED: ${{ inputs.upgrade-from-release }}
       run: |
-        source .github/scripts/annotate-failures.sh
+        source .github/scripts/annotate-failures.sh 'upgrade'
         # Only a release's value names are a promise; an unreleased base may name values this chart has renamed.
         if [ "$BASE_RELEASED" = true ]; then
           helm lint --strict deploy/chart/lemonnetes -f "$BASE_CHART/tests/all-values.yaml"
@@ -200,7 +201,7 @@ runs:
         PROMETHEUSRULE_CRD: https://raw.githubusercontent.com/prometheus-operator/prometheus-operator/v0.95.2/example/prometheus-operator-crd/monitoring.coreos.com_prometheusrules.yaml
         PROMETHEUSRULE_CRD_SHA256: 76c6ed5e3e4fb1fd500506e21d33c6753e912e4380aef8f29960702d59ec81eb
       run: |
-        source .github/scripts/annotate-failures.sh
+        source .github/scripts/annotate-failures.sh 'monitoring'
         curl -fsSL -o "$RUNNER_TEMP/podmonitors.yaml" "$PODMONITOR_CRD"
         echo "$PODMONITOR_CRD_SHA256  $RUNNER_TEMP/podmonitors.yaml" | sha256sum -c
         curl -fsSL -o "$RUNNER_TEMP/prometheusrules.yaml" "$PROMETHEUSRULE_CRD"
@@ -222,7 +223,7 @@ runs:
     - name: No other pod reaches Lemonade, unless its NetworkPolicy is removed or the playbook's metrics NetworkPolicy admits it
       shell: bash
       run: |
-        source .github/scripts/annotate-failures.sh
+        source .github/scripts/annotate-failures.sh 'network policy'
         ips=$(kubectl -n lemonade get pod -l app.kubernetes.io/component=lemonade -o jsonpath='{.items[*].status.podIP}')
         kubectl create namespace monitoring --dry-run=client -o yaml | kubectl apply -f -
         for pod in prometheus other; do
@@ -285,7 +286,7 @@ runs:
       env:
         GATEWAY: ${{ inputs.gateway }}
       run: |
-        source .github/scripts/annotate-failures.sh
+        source .github/scripts/annotate-failures.sh 'Lemonade tests'
         python -m pip install --require-hashes -r tests/requirements.txt
         export OPENAI_BASE_URL=http://localhost:13308/v1
         OPENAI_API_KEY=$(kubectl -n lemonade get secret lemonade-api-key -o jsonpath='{.data.api-key}' | base64 -d)
@@ -318,7 +319,7 @@ runs:
         SLOW: ${{ inputs.slow }}
         HOSTS: ${{ inputs.hosts }}
       run: |
-        source .github/scripts/annotate-failures.sh
+        source .github/scripts/annotate-failures.sh 'gateway tests'
         export PATH="$RUNNER_TEMP/bin:$PATH"
         l8s user add ana --clearance finance,legal
         l8s user add lee --clearance legal
@@ -399,7 +400,7 @@ runs:
       if: inputs.hosts != 'true'
       shell: bash
       run: |
-        source .github/scripts/annotate-failures.sh
+        source .github/scripts/annotate-failures.sh 'download tests'
         python -m pytest tests/e2e/test_download.py --upgrades
 
     - name: The node's memory and CPU, when a step before failed

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Sourced by the end-to-end action's steps: the command that fails a step shows on the run's page, which anyone
-# can read without signing in, unlike the log.
+# can read without signing in, unlike the log. Given a part's name, it also notes there how long the step took,
+# since the API times a composite action only as a whole.
 
 annotate_failure() {
   local status=$? command=$BASH_COMMAND
@@ -13,3 +14,7 @@ annotate_failure() {
 
 set -E
 trap annotate_failure ERR
+if [ -n "${1:-}" ]; then
+  annotated_part=$1
+  trap 'echo "::notice title=timing::$annotated_part took $SECONDS s"' EXIT
+fi
