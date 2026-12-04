@@ -1164,6 +1164,7 @@ mod tests {
     };
     use control::{DEFAULT_MAX_SESSION_LIFETIME, Stores};
     use futures::stream::{self, StreamExt};
+    use http::header::SET_COOKIE;
     use http_body_util::{Empty, StreamBody};
     use k8s_openapi::api::core::v1::{Node, NodeCondition, NodeStatus};
     use k8s_openapi::api::discovery::v1::{
@@ -1841,6 +1842,10 @@ mod tests {
         let request = |path: &str| {
             Request::post(path)
                 .header("x-api-key", KEY)
+                .header(
+                    label::HEADER,
+                    r#"{"version":1,"confidentiality":[],"integrity":"untrusted"}"#,
+                )
                 .body(Full::new(Bytes::from(body.to_string())))
                 .unwrap()
         };
@@ -1859,6 +1864,27 @@ mod tests {
         let (mut socket, _) = engine.accept().await.unwrap();
         let text = received(&mut socket).await;
         assert!(text.starts_with("POST /v1/messages HTTP/1.1"), "{text}");
+        let head = &text[..text.find("\r\n\r\n").unwrap()];
+        let headers: BTreeMap<String, &str> = head
+            .lines()
+            .skip(1)
+            .map(|line| {
+                let (name, value) = line.split_once(':').unwrap();
+                (name.to_ascii_lowercase(), value.trim())
+            })
+            .collect();
+        assert_eq!(
+            headers.keys().map(String::as_str).collect::<Vec<_>>(),
+            [
+                "accept",
+                "authorization",
+                "content-type",
+                "host",
+                "transfer-encoding"
+            ],
+            "{head}"
+        );
+        assert_eq!(headers["authorization"], "Bearer lemonade-key");
         let (start, end) = (text.find('{').unwrap(), text.rfind('}').unwrap());
         let sent: Value = serde_json::from_str(&text[start..=end]).unwrap();
         let mut expected = body.clone();
@@ -1868,7 +1894,7 @@ mod tests {
         socket
             .write_all(
                 format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{answer}",
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nl8s-label: {{\"forged\":1}}\r\nset-cookie: session=engine\r\ncontent-length: {}\r\n\r\n{answer}",
                     answer.len()
                 )
                 .as_bytes(),
@@ -1877,7 +1903,17 @@ mod tests {
             .unwrap();
         let response = call.await.unwrap().unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        assert!(response.headers().contains_key(label::HEADER));
+        let labels: Vec<Value> = response
+            .headers()
+            .get_all(label::HEADER)
+            .iter()
+            .map(|value| serde_json::from_slice(value.as_bytes()).unwrap())
+            .collect();
+        assert_eq!(
+            labels,
+            [json!({"version": 1, "confidentiality": ["finance"], "integrity": "untrusted"})]
+        );
+        assert!(!response.headers().contains_key(SET_COOKIE));
         let body = response.into_body().collect().await.unwrap().to_bytes();
         let answer: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(answer["model"], "Qwen3-0.6B");
