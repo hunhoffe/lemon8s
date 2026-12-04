@@ -84,10 +84,9 @@ registry:
 
 # zot, the registry hosts pull images from, from its own chart: anyone it admits may pull, and
 # only the download and ROCm build Jobs may push, with a password the chart makes, or the one in
-# registry.existingSecret. Its certificate, for
-# registry.address and l8s-registry.<namespace>.svc, comes from the Secret l8s-registry-tls,
-# with tls.crt, tls.key, and ca.crt, which the playbook's "Several hosts" shows how to make. Set
-# nodeSelector to keep it on the server.
+# registry.existingSecret. Its certificate, for registry.address and l8s-registry.<namespace>.svc,
+# comes from the Secret l8s-registry-tls, with tls.crt, tls.key, and ca.crt, which the playbook's
+# "Run it on several hosts" shows how to make. Set nodeSelector to keep it on the server.
 zot:
   enabled: false
   fullnameOverride: l8s-registry
@@ -296,8 +295,10 @@ sessions:
   # The longest a key works, in days, whatever its expiry says.
   maxLifetimeDays: 30
 
-# The cluster-scoped objects: the gateway's read of Nodes, and the admission policy on
-# sessions. Set false when a cluster admin applies them, and a namespace admin installs.
+# The cluster-scoped objects: the gateway's read of Nodes, the admission policy on Sessions, the
+# PriorityClass, the ClusterRole that lets namespace admins manage Lemonnetes's objects, and, with
+# tools, the sandboxes' namespace and what's in it. Set false when a cluster admin applies them, and
+# a namespace admin installs.
 clusterResources: true
 
 # Devices from the host's device plugins, by resource name, for Lemonade's pod, and for the download
@@ -368,8 +369,8 @@ metrics:
   # The labels of your Prometheus's pods, as kube-prometheus-stack sets them.
   prometheusLabels:
     app.kubernetes.io/name: prometheus
-  # With the gateway, a PodMonitor for its metrics and Lemonade's, and a PrometheusRule that alerts
-  # when more than half of the Users are deleted within an hour, both with podMonitor.labels.
+  # With the gateway, a PodMonitor for its metrics and Lemonade's, and a PrometheusRule with the
+  # alerts the dashboards playbook lists, both with podMonitor.labels.
   gatewayPodMonitor: false
   # With the gateway, a Perses dashboard of the hosts, engines, and requests, as the ConfigMap
   # <release>-dashboard in namespace. docs/playbooks/dashboards.md shows how to install

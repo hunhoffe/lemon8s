@@ -228,7 +228,7 @@ tests:
       - failedTemplate:
           errorPattern: "settings.llamacpp.vulkan_bin is latest, but with hosts each build's image is tagged by the version it holds"
 
-  - it: refuses a llama.cpp build at a path on one machine
+  - it: refuses a llama.cpp build at a path on one host
     set:
       settings: {llamacpp: {cpu_bin: /opt/llama.cpp/build/bin}}
     asserts:
