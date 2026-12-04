@@ -376,7 +376,7 @@ impl Gateway {
         B::Error: Into<BoxError>,
     {
         let received = self
-            .read(request, MAX_MESSAGE)
+            .read(key, request, MAX_MESSAGE)
             .await
             .map_err(|refusal| Box::new(refused(refusal.status, &refusal, &Value::Null)))?;
         let message = check(&received.body)

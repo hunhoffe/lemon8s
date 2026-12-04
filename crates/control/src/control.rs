@@ -537,6 +537,14 @@ impl Control {
         self.holder(key).map(|holder| holder.label)
     }
 
+    /// Records that a request under `key` was refused with `code` before it opened, as for its
+    /// body, its fields, or the gateway's budget, so the audit log names whose request it was.
+    pub fn refused_before_open(&self, key: &KeyHash, code: &'static str) {
+        if let Ok(holder) = self.holder(key) {
+            Audit::of("request_refused", &holder).write_reason(Some(code));
+        }
+    }
+
     /// Arrival-time authorization, before any prompt leaves the gateway: the request starts
     /// unbound, with the deployments it may run on. An explicit model with none is refused (no
     /// substitution); automatic routing (`model: None`) with none returns empty candidates.
@@ -987,14 +995,19 @@ impl<'a> Audit<'a> {
     }
 
     fn write(self, outcome: Result<(), &Denial>) {
+        self.write_reason(outcome.err().map(Denial::reason));
+    }
+
+    /// Writes the line, forbidden for `reason` if there is one.
+    fn write_reason(self, reason: Option<&str>) {
         tracing::event!(
             target: "audit",
             tracing::Level::INFO,
             {
                 event.name = "l8s.decision",
                 l8s.action = self.action,
-                l8s.decision = if outcome.is_ok() { "allow" } else { "forbid" },
-                l8s.reason = outcome.err().map(Denial::reason),
+                l8s.decision = if reason.is_none() { "allow" } else { "forbid" },
+                l8s.reason = reason,
                 user.id = self.user,
                 gen_ai.conversation.id = self.session,
                 l8s.label = self.label,

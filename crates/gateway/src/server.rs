@@ -59,6 +59,11 @@ const PING_EVERY: Duration = Duration::from_secs(1);
 const PING: &[u8] = b"event: ping\ndata: {\"type\": \"ping\"}\n\n";
 /// Requests that may wait for an engine, beyond those it works on, until the queue by band.
 const ENGINE_WAITING: usize = 32;
+/// The most of the body budget one key holds: a quarter, so one key's stalled bodies leave the
+/// rest to everyone else.
+const KEY_SHARE: u32 = 4;
+/// Bodies one key may be reading at once.
+const KEY_READS: usize = 16;
 /// Sessions whose last engine the gateway keeps; past this, it forgets the least recently used.
 const STICKY_SESSIONS: usize = 1024;
 /// How long Lemonade gets to serve its metrics, within Prometheus's 10 s scrape timeout.
@@ -165,6 +170,7 @@ pub struct Gateway {
     /// takes twice its `Content-Length`, or `MAX_BODY`, for the body as read and as sent.
     body_budget: Arc<Semaphore>,
     body_budget_size: u32,
+    key_shares: Mutex<HashMap<KeyHash, KeyShare>>,
     /// How long a streamed answer may be silent before it ends as not whole.
     idle_timeout: Duration,
     /// How long an answer that isn't streamed gets until its headers, and a Messages API stream
@@ -250,6 +256,9 @@ impl Sticky {
 /// Admission to one engine: the first answers at once, the second those and the ones waiting.
 type Admission = (Arc<Semaphore>, Arc<Semaphore>);
 
+/// A key's share of the body budget, and its reads in flight.
+type KeyShare = (Arc<Semaphore>, Arc<Semaphore>);
+
 /// Where a request's candidates left it.
 enum Placed {
     /// No engine serves the request.
@@ -264,12 +273,13 @@ enum Placed {
     },
 }
 
-/// A request body as read, with the share of the byte budget it holds until it's sent.
+/// A request body as read, with the shares of the byte budget, its key's and the gateway's, it
+/// holds until it's sent.
 struct Received {
     path: String,
     accept: Option<HeaderValue>,
     content_type: Option<HeaderValue>,
-    budget: OwnedSemaphorePermit,
+    budget: (OwnedSemaphorePermit, OwnedSemaphorePermit),
     body: Bytes,
 }
 
@@ -379,6 +389,7 @@ impl Gateway {
             lemonade_key,
             body_budget: Arc::new(Semaphore::new(body_budget as usize)),
             body_budget_size: body_budget,
+            key_shares: Mutex::default(),
             idle_timeout,
             headers_timeout: HEADERS_TIMEOUT,
             slot_wait: SLOT_WAIT,
@@ -733,69 +744,116 @@ impl Gateway {
         Ok(full(StatusCode::OK, "application/json", body.to_string()))
     }
 
-    /// Reads the body, of at most `max` bytes, once the byte budget has room for it.
-    async fn read<B>(&self, request: Request<B>, max: usize) -> Result<Received, Refusal>
+    /// Reads the body, of at most `max` bytes, once `key`'s share of the byte budget and the
+    /// budget itself have room for it, and `key` reads fewer than `KEY_READS` bodies.
+    async fn read<B>(
+        &self,
+        key: &KeyHash,
+        request: Request<B>,
+        max: usize,
+    ) -> Result<Received, Refusal>
     where
         B: http_body::Body<Data = Bytes>,
         B::Error: Into<BoxError>,
     {
-        let too_large = || {
-            Refusal::new(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "body_too_large",
-                "the request body is too large or was cut off",
-            )
-        };
-        let length = match request.headers().get(CONTENT_LENGTH) {
-            Some(value) => value
-                .to_str()
+        let read = async {
+            let too_large = || {
+                Refusal::new(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "body_too_large",
+                    "the request body is too large or was cut off",
+                )
+            };
+            let length = match request.headers().get(CONTENT_LENGTH) {
+                Some(value) => value
+                    .to_str()
+                    .ok()
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .filter(|n| *n <= max)
+                    .ok_or_else(too_large)?,
+                None => max,
+            };
+            let share_size = (self.body_budget_size / KEY_SHARE).max(1);
+            let (share, reads) = {
+                let mut shares = self.key_shares.lock();
+                // A key's entry goes once nothing holds or awaits its permits.
+                shares.retain(|_, (share, reads)| {
+                    Arc::strong_count(share) > 1 || Arc::strong_count(reads) > 1
+                });
+                shares
+                    .entry(*key)
+                    .or_insert_with(|| {
+                        (
+                            Arc::new(Semaphore::new(share_size as usize)),
+                            Arc::new(Semaphore::new(KEY_READS)),
+                        )
+                    })
+                    .clone()
+            };
+            let wanted = u32::try_from(length.saturating_mul(2)).unwrap_or(u32::MAX);
+            let deadline = Instant::now() + BODY_TIMEOUT;
+            let key_busy = || {
+                Refusal::new(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "key_bodies_busy",
+                    "this key is sending too many request bodies at once; try again once one is read",
+                )
+            };
+            let reading = tokio::time::timeout_at(deadline, reads.acquire_owned())
+                .await
                 .ok()
-                .and_then(|v| v.parse::<usize>().ok())
-                .filter(|n| *n <= max)
-                .ok_or_else(too_large)?,
-            None => max,
+                .and_then(Result::ok)
+                .ok_or_else(key_busy)?;
+            let share =
+                tokio::time::timeout_at(deadline, share.acquire_many_owned(wanted.min(share_size)))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .ok_or_else(key_busy)?;
+            let budget = tokio::time::timeout_at(
+                deadline,
+                self.body_budget
+                    .clone()
+                    .acquire_many_owned(wanted.min(self.body_budget_size)),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .ok_or_else(|| {
+                Refusal::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "gateway_busy",
+                    "the gateway is reading too many requests; try again shortly",
+                )
+            })?;
+            let path = request.uri().path().to_owned();
+            let accept = request.headers().get(ACCEPT).cloned();
+            let content_type = request.headers().get(CONTENT_TYPE).cloned();
+            let collected = tokio::time::timeout(
+                BODY_TIMEOUT,
+                Limited::new(request.into_body(), max).collect(),
+            )
+            .await
+            .map_err(|_| {
+                Refusal::new(
+                    StatusCode::REQUEST_TIMEOUT,
+                    "body_timeout",
+                    "the request body didn't arrive in time",
+                )
+            })?
+            .map_err(|_| too_large())?;
+            drop(reading);
+            Ok(Received {
+                path,
+                accept,
+                content_type,
+                budget: (share, budget),
+                body: collected.to_bytes(),
+            })
         };
-        let budget = tokio::time::timeout(
-            BODY_TIMEOUT,
-            self.body_budget.clone().acquire_many_owned(
-                u32::try_from(length.saturating_mul(2))
-                    .unwrap_or(u32::MAX)
-                    .min(self.body_budget_size),
-            ),
-        )
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .ok_or_else(|| {
-            Refusal::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "gateway_busy",
-                "the gateway is reading too many requests; try again shortly",
-            )
-        })?;
-        let path = request.uri().path().to_owned();
-        let accept = request.headers().get(ACCEPT).cloned();
-        let content_type = request.headers().get(CONTENT_TYPE).cloned();
-        let collected = tokio::time::timeout(
-            BODY_TIMEOUT,
-            Limited::new(request.into_body(), max).collect(),
-        )
-        .await
-        .map_err(|_| {
-            Refusal::new(
-                StatusCode::REQUEST_TIMEOUT,
-                "body_timeout",
-                "the request body didn't arrive in time",
-            )
-        })?
-        .map_err(|_| too_large())?;
-        Ok(Received {
-            path,
-            accept,
-            content_type,
-            budget,
-            body: collected.to_bytes(),
-        })
+        // Written to the audit log, since the request never opens.
+        read.await
+            .inspect_err(|refusal: &Refusal| self.control.refused_before_open(key, refusal.code))
     }
 
     /// Sends the request to its engine, and counts each answer it gives; a refusal it returns is
@@ -818,26 +876,30 @@ impl Gateway {
             content_type,
             budget,
             body,
-        } = self.read(request, MAX_BODY).await?;
+        } = self.read(&key, request, MAX_BODY).await?;
+        let audited = |refusal: &Refusal| self.control.refused_before_open(&key, refusal.code);
         // A form moves in, so only its parts stay held; a JSON body is checked in place.
         let json;
         let checked = if route == Route::Transcriptions {
             json = Bytes::new();
             let content_type = content_type.as_ref().and_then(|v| v.to_str().ok());
-            fields::check_form(route, content_type, body).await?
+            fields::check_form(route, content_type, body).await
         } else {
             json = body;
-            fields::check(route, &json)?
-        };
+            fields::check(route, &json)
+        }
+        .inspect_err(audited)?;
         let requested = checked.model.clone();
         let agent = checked.tools;
-        let model = Name::new(requested.as_str()).map_err(|_| {
-            Refusal::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_model",
-                "the model name isn't valid",
-            )
-        })?;
+        let model = Name::new(requested.as_str())
+            .map_err(|_| {
+                Refusal::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_model",
+                    "the model name isn't valid",
+                )
+            })
+            .inspect_err(audited)?;
         let opened = self.control.open_request(&key, Some(&model))?;
         let guard = Opened {
             control: self.control.clone(),
@@ -3319,6 +3381,97 @@ mod tests {
         waiting.abort();
         assert!(waiting.await.unwrap_err().is_cancelled());
         assert_eq!(held().await.as_deref(), Some("0"));
+    }
+
+    #[tokio::test]
+    async fn one_keys_stalled_bodies_hold_at_most_its_share_and_another_keys_request_goes_on() {
+        let (control, _sessions, engines) = hosts(2);
+        let gateway = Arc::new(Gateway::new(
+            control,
+            "lemonade-key".to_owned(),
+            128 << 20,
+            IDLE,
+            PARALLEL,
+        ));
+        let engines: Vec<tokio::net::TcpListener> = engines
+            .into_iter()
+            .map(|e| tokio::net::TcpListener::from_std(e).unwrap())
+            .collect();
+        // Eight bodies that say 16 MiB and never arrive: 256 MiB, twice the budget.
+        let stalled: Vec<_> = (0..8)
+            .map(|_| {
+                let body = StreamBody::new(stream::pending::<Result<Frame<Bytes>, Infallible>>());
+                tokio::spawn(
+                    gateway.clone().handle(
+                        Request::post("/v1/chat/completions")
+                            .header(AUTHORIZATION, format!("Bearer {KEY}"))
+                            .header(CONTENT_LENGTH, 16 << 20)
+                            .body(body)
+                            .unwrap(),
+                    ),
+                )
+            })
+            .collect();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            gateway.body_budget.available_permits(),
+            (128 << 20) - (32 << 20),
+            "one key holds a quarter"
+        );
+        let (call, _, socket) = tokio::time::timeout(
+            Duration::from_secs(5),
+            chat_on(&gateway, &engines, OTHER_KEY),
+        )
+        .await
+        .expect("another key's request waited");
+        answer(call, socket).await;
+        for request in stalled {
+            request.abort();
+        }
+    }
+
+    #[test]
+    fn a_request_refused_before_it_opens_is_audited_under_its_key() {
+        let logged = Captured::default();
+        let seen = logged.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_writer(move || seen.clone())
+            .finish();
+        let _logging = tracing::subscriber::set_default(subscriber);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let gateway = Arc::new(Gateway::new(
+                control().0,
+                "lemonade-key".to_owned(),
+                ROOMY,
+                IDLE,
+                PARALLEL,
+            ));
+            let response = gateway
+                .handle(
+                    Request::post("/v1/chat/completions")
+                        .header(AUTHORIZATION, format!("Bearer {KEY}"))
+                        .body(Full::new(Bytes::from_static(
+                            br#"{"model": "Qwen3-0.6B", "messages": [], "id_slot": 0}"#,
+                        )))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        });
+        let text = String::from_utf8(logged.0.lock().unwrap().clone()).unwrap();
+        let line = text
+            .lines()
+            .find(|line| line.contains("request_refused"))
+            .unwrap_or_else(|| panic!("{text}"));
+        assert!(line.contains(r#""l8s.reason":"operator_field""#), "{line}");
+        assert!(line.contains(r#""l8s.decision":"forbid""#), "{line}");
+        assert!(line.contains("gen_ai.conversation.id"), "{line}");
     }
 
     #[test]
