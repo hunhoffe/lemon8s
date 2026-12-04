@@ -6,6 +6,8 @@ set -euo pipefail
 
 flavor=${1:?usage: cluster.sh k3s|kind|k0s|minikube|rke2|kubeadm|k3d}
 pin() { grep -om1 "$1[^ ]*" "$(dirname "$0")/../pins/Dockerfile"; }
+# The CLI's constant named $1, so K3s here is the one l8s install installs.
+cli_pin() { tr -d '\r\n' < "$(dirname "$0")/../../crates/cli/src/install.rs" | grep -o "const $1: &str = *\"[^\"]*\"" | cut -d'"' -f2; }
 if [ "${GITHUB_ACTIONS:-}" = true ]; then
   kubeconfig=$HOME/.kube/$flavor.yaml
 else
@@ -33,8 +35,10 @@ fetch() {
 
 case "$flavor" in
   k3s)
-    fetch "https://raw.githubusercontent.com/k3s-io/k3s/$K3S_VERSION/install.sh" "$K3S_INSTALL_SHA256" "$RUNNER_TEMP/k3s-install.sh"
-    INSTALL_K3S_VERSION="$K3S_VERSION" INSTALL_K3S_SYMLINK=force \
+    k3s=$(cli_pin K3S_VERSION)
+    sha256=$(cli_pin K3S_INSTALL_SH_SHA256)
+    fetch "https://raw.githubusercontent.com/k3s-io/k3s/$k3s/install.sh" "$sha256" "$RUNNER_TEMP/k3s-install.sh"
+    INSTALL_K3S_VERSION="$k3s" INSTALL_K3S_SYMLINK=force \
       INSTALL_K3S_EXEC="--disable=traefik" sh "$RUNNER_TEMP/k3s-install.sh"
     (umask 077 && sudo k3s kubectl config view --raw | tee "$kubeconfig" >/dev/null)
     ;;

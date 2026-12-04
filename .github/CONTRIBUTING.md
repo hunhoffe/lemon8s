@@ -138,9 +138,10 @@ The chart: lint, with every catalog model checked against the schema; two render
 ```bash
 out=$(mktemp -d)
 every=deploy/chart/lemonnetes/tests/all-values.yaml
+k3s=$(tr -d '\r\n' < crates/cli/src/install.rs | grep -o 'const K3S_VERSION: &str = "v[^+"]*' | cut -d'"' -f2)
 helm lint --strict deploy/chart/lemonnetes --set "deviceGroups={992}" --set gateway.enabled=false
 helm lint --strict deploy/chart/lemonnetes -f "$every"
-helm lint --strict deploy/chart/lemonnetes -f deploy/chart/lemonnetes/tests/hosts-values.yaml --kube-version 1.37.2
+helm lint --strict deploy/chart/lemonnetes -f deploy/chart/lemonnetes/tests/hosts-values.yaml --kube-version "$k3s"
 catalog=$(docker run --rm -i "$(pin docker.io/mikefarah/yq:)" -o=json -I=0 .models < deploy/chart/lemonnetes/catalog.yaml)
 helm lint --strict deploy/chart/lemonnetes --set gateway.enabled=false --set "deviceGroups={992}" \
   --set "gateway.apiServer.cidrs={192.0.2.1/32}" --set "gateway.apiServer.ports={6443}" --set-json "models=$catalog"
@@ -149,11 +150,11 @@ helm lint --strict deploy/chart/lemonnetes --set gateway.enabled=false --set "de
   echo ---
   helm template lemonade deploy/chart/lemonnetes -f "$every" | tee "$out/every.yaml"
   echo ---
-  helm template lemonade deploy/chart/lemonnetes -f deploy/chart/lemonnetes/tests/hosts-values.yaml --kube-version 1.37.2
+  helm template lemonade deploy/chart/lemonnetes -f deploy/chart/lemonnetes/tests/hosts-values.yaml --kube-version "$k3s"
 } > "$out/chart.yaml"
 helm template lemonade deploy/chart/lemonnetes -f "$every" | diff "$out/every.yaml" -
 crds=$(pin https://raw.githubusercontent.com/datreeio/ .github/workflows/check.yml)
-for kubernetes in 1.35.0 1.36.0 1.37.2; do
+for kubernetes in 1.35.0 1.36.0 "${k3s#v}"; do
   docker run --rm -i "$(pin ghcr.io/yannh/kubeconform:)" -strict -summary -kubernetes-version "$kubernetes" \
     -schema-location default -schema-location "$crds" -skip Model,ModelDeployment,Tool,SandboxTemplate,SandboxWarmPool - < "$out/chart.yaml"
 done
