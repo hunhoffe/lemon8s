@@ -4,13 +4,13 @@ Status: on the [roadmap](../../ROADMAP.md#the-queue-by-band), not built.
 
 ## The problem
 
-In the first release, each engine admits 4 running requests and 32 waiting, first come, first served ([design.md](../design.md#bounds-before-and-after-the-key-on-main)). People and agents share that line:
+In the first release, each engine admits 4 running requests and 32 waiting, each for up to 30 s, first come, first served, and a key waits on the engine it last used even while another engine of its label is idle ([design.md](../design.md#bounds-before-and-after-the-key-on-main)). People and agents share that line:
 
 - an agent burst fills an engine's 4 running requests, and a person's request waits behind it;
 - one key can hold all 4;
 - a request whose engine isn't ready gets a 503 at once, even if the engine will be ready in seconds.
 
-This proposal gives each key a band, serves people first, and waits for exactly the engines a request may use.
+This proposal gives each key a band, serves people first, and waits for exactly the engines a request may use: with a label on several engines, a held request takes the first of them that frees, rather than the one it last used.
 
 ## The design
 
