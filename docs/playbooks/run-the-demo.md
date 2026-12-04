@@ -125,7 +125,7 @@ On Windows, Lemonnetes runs on the CPU in Rancher Desktop, as the README's [Try 
 
 ## Troubleshooting
 
-**`l8s forward` reaches another gateway, and apps refuse its certificate.** If the computer also runs K3s's load balancer for a gateway on port 13308, connections to `localhost:13308` reach that gateway instead. Give `l8s forward --port` another port, and `l8s env --gateway-url https://localhost:<port>/v1` the same one.
+**`l8s forward` says another service answers on its port.** If the computer also runs K3s's load balancer for a gateway on port 13308, connections to `localhost:13308` reach that gateway instead. Give `l8s forward --port` another port, and `l8s env --gateway-url https://localhost:<port>/v1` the same one.
 
 ## Remove it
 
