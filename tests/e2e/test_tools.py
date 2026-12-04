@@ -368,8 +368,11 @@ def test_a_key_runs_at_most_two_tool_calls_at_once(gateway, keys):
         status, _, messages = third.post(
             {"jsonrpc": "2.0", "id": 99, "method": "tools/call", "params": call}
         )
-        assert status == 429, messages
-        assert messages[0]["error"]["message"].startswith("too_many_tool_calls")
+        assert status == 200, messages
+        assert messages[0]["result"]["isError"], messages
+        assert messages[0]["result"]["structuredContent"]["error"].startswith(
+            "this key already runs 2 tool calls"
+        ), messages
         for done in running:
             assert ran(done.result())["exitCode"] == 0
 
@@ -441,14 +444,22 @@ def test_get_says_which_methods_mcp_takes(gateway, keys):
     assert (status, headers["Allow"]) == (405, "POST, DELETE")
 
 
-def test_a_batch_or_a_method_tools_dont_need_is_refused(gateway, keys):
+def test_a_batch_or_a_method_tools_dont_need_is_refused_and_unserved_lists_are_empty(
+    gateway, keys
+):
     mcp = Mcp(gateway, keys["finance"]).start()
     status, _, messages = mcp.post([{"jsonrpc": "2.0", "id": 1, "method": "ping"}])
     assert status == 400 and messages[0]["error"]["message"].startswith(
         "batch_not_served"
     ), messages
-    refused = mcp.call("resources/list")
+    refused = mcp.call("completion/complete")
     assert refused["error"]["message"].startswith("method_not_served"), refused
+    for method, listed in [
+        ("prompts/list", "prompts"),
+        ("resources/list", "resources"),
+        ("resources/templates/list", "resourceTemplates"),
+    ]:
+        assert mcp.call(method)["result"] == {listed: []}, method
 
 
 def listed(gateway: Lemonade, key: str) -> list[str]:

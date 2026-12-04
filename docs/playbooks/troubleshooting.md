@@ -26,7 +26,7 @@ An error's `error.code` says why; on `/v1/messages`, the error has Anthropic's s
 | 200 on `/mcp` | `unknown_tool`, `tool_serves_other_label`, `internet_tool_public_only` | A JSON-RPC error starting with the code: the Tool doesn't exist or is refused, isn't approved for one of the key's tags, or reaches the internet and the key has tags. `kubectl -n lemonade get tools` shows Tools' tags |
 | 400 on `/mcp` | `batch_not_served`, `method_not_served`, `invalid_message` | Send one JSON-RPC message per request, of the methods the message lists |
 | 404, 503 on `/mcp` | `tools_not_enabled`, `no_tools` | [Turn tools on](shared-tools.md#turn-tools-on), or no Tool is served yet, as `kubectl -n lemonade get tools` shows |
-| 429 on `/mcp` | `too_many_tool_calls` | The key has 2 tool calls running; retry after `Retry-After` seconds |
+| 200 on `/mcp` | `too_many_tool_calls` | The key has 2 tool calls running: the call comes back as the tool's own error, `isError` true, saying so; try again once one ends. The gateway's metrics count it under this code |
 | 403, 404 on `/mcp` | `session_of_another_key`, `session_not_found` | An MCP session belongs to the key that began it, and ends after 30 minutes unused or at a gateway restart; begin another |
 | 502 on `/mcp` | `tools_unreachable`, `tools_timeout` | agentgateway didn't answer; `kubectl -n lemonade logs deploy/lemonade-agentgateway` shows why |
 | 500 | `unknown_request`, `request_not_unstarted`, `request_not_started` | A gateway bug: retry, then report it with `l8s logs gateway` |
