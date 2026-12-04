@@ -112,7 +112,10 @@ def kubectl(*args: str) -> str:
         Its standard output.
     """
     return subprocess.run(
-        ["kubectl", "-n", "lemonade", *args], check=True, capture_output=True, text=True
+        ["kubectl", "-n", "lemonade", *args],
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
     ).stdout
 
 
@@ -145,6 +148,19 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         action="store_true",
         help="upgrade the install and roll it back, to test what an upgrade changes",
     )
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    # A thread, unlike a signal, also ends a hung test on Windows.
+    for item in items:
+        if item.get_closest_marker("timeout") is None:
+            item.add_marker(pytest.mark.timeout(600, method="thread"))
+
+
+def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    # A timeout ends the run before pytest's summary, so each failure also prints when it happens.
+    if report.failed:
+        print(f"\n{report.nodeid}\n{report.longreprtext}", flush=True)
 
 
 @pytest.fixture(scope="session")
