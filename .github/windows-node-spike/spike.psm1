@@ -157,7 +157,8 @@ function Invoke-SpikeCheck {
 
 function Invoke-Checked {
     # Runs a native command with any pipeline input as its stdin, and throws if it fails.
-    $file, $rest = $args
+    $file = $args[0]
+    $rest = @($args | Select-Object -Skip 1)
     $output = $input | & $file @rest
     if ($LASTEXITCODE -ne 0) { throw "$file $rest exited $LASTEXITCODE`: $($output | Select-Object -Last 20 | Out-String)" }
     $output
