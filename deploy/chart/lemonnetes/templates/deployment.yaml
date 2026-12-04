@@ -69,6 +69,7 @@ spec:
   {{- end }}
   strategy:
     type: Recreate
+  # Kubernetes can't change a Deployment's selector, so an upgrade needs these labels unchanged.
   selector:
     matchLabels:
       {{- include "l8s.selectorLabels" . | nindent 6 }}
