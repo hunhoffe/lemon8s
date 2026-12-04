@@ -180,6 +180,13 @@ tests:
       - failedTemplate:
           errorPattern: "tools.docsFetch.hosts make the fetch tool's description [0-9]+ characters, past a Tool's 4,096"
 
+  - it: refuses a release name that would make the fetcher's proxy's Service longer than 63 characters
+    release:
+      name: a-release-name-of-forty-seven-characters-xxxxxx
+    asserts:
+      - failedTemplate:
+          errorPattern: "the Service a-release-name-of-forty-seven-characters-xxxxxx-docs-fetch-proxy would be longer than Kubernetes's 63 characters"
+
   - it: runs the fetcher and its proxy on the server with several hosts, where the gateway runs
     set:
       node: server-a
