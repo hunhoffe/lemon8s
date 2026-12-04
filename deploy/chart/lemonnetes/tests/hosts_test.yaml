@@ -141,7 +141,7 @@ tests:
       - equal:
           path: data["models.txt"]
           value: |
-            user.Qwen3-0.6B main model-0-main.sha256
+            user.Qwen3-0.6B main listed model-0-main.sha256
         documentIndex: 1
 
   - it: mounts each of a host's repositories, and its build, read-only from the registry

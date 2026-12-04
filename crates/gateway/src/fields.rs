@@ -1,13 +1,15 @@
 //! What the gateway lets through in a request body, and what it sets itself (R10): no fields that
-//! steer Lemonade's engines or their prompt cache, and on the Responses API nothing that reaches a
-//! stored conversation.
+//! steer Lemonade's engines or their prompt cache, on the Responses API nothing that reaches a
+//! stored conversation, and on the other engines' routes only the fields Lemonade documents.
 //!
 //! A body is never built into a tree: its top-level fields stay the raw JSON they came in, and
 //! the Responses API's input items are checked one at a time, so a body takes about its own size
 //! in memory however it's shaped.
 
 use std::fmt;
+use std::path::Path;
 
+use bytes::Bytes;
 use http::StatusCode;
 use serde::Deserialize;
 use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
@@ -17,20 +19,70 @@ use serde_json::value::RawValue;
 
 use crate::refusal::Refusal;
 
-/// The routes that carry a prompt.
+/// The routes that carry a request to an engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Route {
     ChatCompletions,
     Responses,
     Messages,
+    Embeddings,
+    Rerank,
+    Transcriptions,
+    Speech,
+    ImageGenerations,
 }
 
 impl Route {
+    pub const ALL: [Route; 8] = [
+        Route::ChatCompletions,
+        Route::Responses,
+        Route::Messages,
+        Route::Embeddings,
+        Route::Rerank,
+        Route::Transcriptions,
+        Route::Speech,
+        Route::ImageGenerations,
+    ];
+
+    /// The only fields a route takes, if it takes only some: those Lemonade's API reference lists
+    /// for it, less those that load or steer an engine.
+    fn served(self) -> Option<&'static [&'static str]> {
+        match self {
+            Route::ChatCompletions | Route::Responses | Route::Messages => None,
+            Route::Embeddings => Some(&["model", "input", "encoding_format"]),
+            Route::Rerank => Some(&["model", "query", "documents", "top_n"]),
+            Route::Transcriptions => Some(&[
+                "model",
+                "file",
+                "language",
+                "prompt",
+                "response_format",
+                "temperature",
+            ]),
+            Route::Speech => Some(&["model", "input", "voice", "speed", "response_format"]),
+            Route::ImageGenerations => Some(&[
+                "model",
+                "prompt",
+                "size",
+                "n",
+                "response_format",
+                "steps",
+                "cfg_scale",
+                "seed",
+            ]),
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Route::ChatCompletions => "chat_completions",
             Route::Responses => "responses",
             Route::Messages => "messages",
+            Route::Embeddings => "embeddings",
+            Route::Rerank => "rerank",
+            Route::Transcriptions => "audio_transcriptions",
+            Route::Speech => "audio_speech",
+            Route::ImageGenerations => "images_generations",
         }
     }
 }
@@ -61,11 +113,29 @@ const INPUT_ITEM_TYPES: [&str; 4] = [
 /// Top-level fields a body may have: no client sends more, and each is held while it waits.
 const MAX_FIELDS: usize = 128;
 
-/// A checked body: its top-level fields as they came in, the model it names, and whether it
-/// offers tools, as agents' requests do.
+/// Image sizes a request may ask for: the defaults of Lemonade's stable-diffusion.cpp models
+/// (256, 512, and 1024 a side) and the step between them.
+const IMAGE_SIZES: [&str; 4] = ["256x256", "512x512", "768x768", "1024x1024"];
+
+/// Sampling steps an image may take: diffusers' default, beyond the 20 that Lemonade's slowest
+/// stable-diffusion.cpp models default to.
+const MAX_IMAGE_STEPS: i64 = 50;
+
+/// The name of the block in which stable-diffusion.cpp's server takes its settings inside a prompt,
+/// `<sd_cpp_extra_args>{...}</sd_cpp_extra_args>`.
+const SD_CPP_CONTROL: &str = "sd_cpp_extra_args";
+
+/// Characters of text one speech request may read: `OpenAI`'s limit, which its clients keep to.
+const MAX_SPEECH_CHARS: usize = 4096;
+
+/// Speaking speeds a speech request may ask for: `OpenAI`'s range. Kokoro's audio, and the work to
+/// make it, grow as the speed falls: at 0.01, one sentence took 49 s and 16.8 MB.
+const SPEECH_SPEEDS: std::ops::RangeInclusive<f64> = 0.25..=4.0;
+
+/// A checked body, the model it names, and whether it offers tools, as agents' requests do.
 pub struct Checked<'a> {
     route: Route,
-    fields: Vec<(String, &'a RawValue)>,
+    body: Body<'a>,
     pub model: String,
     pub tools: bool,
 }
@@ -155,6 +225,28 @@ struct Delta {
 struct Item {
     #[serde(rename = "type")]
     kind: Option<String>,
+}
+
+enum Body<'a> {
+    /// The top-level fields as they came in.
+    Json(Vec<(String, &'a RawValue)>),
+    /// A form's parts, each with its name, its file name if it's a file, and its bytes; and the
+    /// boundary, which no part holds after a line break.
+    Form {
+        boundary: String,
+        parts: Vec<(String, Option<String>, Bytes)>,
+    },
+}
+
+fn field_not_served(field: &str, served: &[&str]) -> Refusal {
+    Refusal::new(
+        StatusCode::BAD_REQUEST,
+        "field_not_served",
+        format!(
+            "{field} isn't served on this route, which takes {}",
+            served.join(", ")
+        ),
+    )
 }
 
 /// An object's top-level fields, or why they were refused.
@@ -298,6 +390,90 @@ impl<'de> Deserialize<'de> for SystemRole {
     }
 }
 
+/// Refuses an image or speech request that would start more work than its route allows, or that
+/// carries stable-diffusion.cpp's settings in its prompt.
+fn within_bounds(route: Route, fields: &[(String, &RawValue)]) -> Result<(), Refusal> {
+    let raw = |name: &str| fields.iter().find(|(k, _)| k == name).map(|(_, v)| v.get());
+    // Lemonade appends its settings to an image's prompt in this block, and stable-diffusion.cpp's
+    // server reads the first, so one in the prompt would replace them, bounds and all.
+    if route == Route::ImageGenerations
+        && let Some(prompt) = raw("prompt")
+    {
+        match serde_json::from_str::<String>(prompt) {
+            Ok(text) if text.contains(SD_CPP_CONTROL) => {
+                return Err(Refusal::new(
+                    StatusCode::BAD_REQUEST,
+                    "prompt_control",
+                    format!(
+                        "the prompt holds {SD_CPP_CONTROL}, which stable-diffusion.cpp reads as its settings"
+                    ),
+                ));
+            }
+            Ok(_) => {}
+            Err(_) => {
+                return Err(Refusal::new(
+                    StatusCode::BAD_REQUEST,
+                    "field_out_of_range",
+                    "prompt is text",
+                ));
+            }
+        }
+    }
+    // One Lemonade pod holds every label's engines, so no request may start more work than it
+    // takes. Each bounded field is read only as the scalar it should be: a wrong type is refused
+    // before any array or object in it is built.
+    let beyond = match route {
+        Route::ImageGenerations => {
+            // Lemonade narrows both to an int, so only integers in range go on.
+            if raw("n").is_some_and(|n| serde_json::from_str::<i64>(n).ok() != Some(1)) {
+                Some("n is 1".to_owned())
+            } else if raw("size").is_some_and(|size| {
+                !serde_json::from_str::<String>(size)
+                    .is_ok_and(|size| IMAGE_SIZES.contains(&size.as_str()))
+            }) {
+                Some(format!("size is one of {}", IMAGE_SIZES.join(", ")))
+            } else if raw("steps").is_some_and(|steps| {
+                !serde_json::from_str::<i64>(steps)
+                    .is_ok_and(|steps| (1..=MAX_IMAGE_STEPS).contains(&steps))
+            }) {
+                Some(format!("steps is an integer from 1 to {MAX_IMAGE_STEPS}"))
+            } else {
+                None
+            }
+        }
+        Route::Speech => {
+            if raw("input").is_some_and(|input| {
+                !serde_json::from_str::<String>(input)
+                    .is_ok_and(|text| text.chars().count() <= MAX_SPEECH_CHARS)
+            }) {
+                Some(format!(
+                    "input is text of at most {MAX_SPEECH_CHARS} characters"
+                ))
+            } else if raw("speed").is_some_and(|speed| {
+                !serde_json::from_str::<f64>(speed)
+                    .is_ok_and(|speed| SPEECH_SPEEDS.contains(&speed))
+            }) {
+                Some(format!(
+                    "speed is a number from {} to {}",
+                    SPEECH_SPEEDS.start(),
+                    SPEECH_SPEEDS.end()
+                ))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    match beyond {
+        Some(bound) => Err(Refusal::new(
+            StatusCode::BAD_REQUEST,
+            "field_out_of_range",
+            bound,
+        )),
+        None => Ok(()),
+    }
+}
+
 /// Checks `body` for `route`, and keeps its fields for `Checked::body_for`.
 pub fn check(route: Route, body: &[u8]) -> Result<Checked<'_>, Refusal> {
     let fields = top_level(body)?;
@@ -322,6 +498,12 @@ pub fn check(route: Route, body: &[u8]) -> Result<Checked<'_>, Refusal> {
             format!("{field} is set by the operator, not in a request"),
         ));
     }
+    if let Some(served) = route.served()
+        && let Some((field, _)) = fields.iter().find(|(k, _)| !served.contains(&k.as_str()))
+    {
+        return Err(field_not_served(field, served));
+    }
+    within_bounds(route, &fields)?;
     if route == Route::Responses {
         if let Some(field) = STATEFUL_FIELDS.iter().find(|f| raw(f).is_some()) {
             return Err(Refusal::new(
@@ -361,9 +543,83 @@ pub fn check(route: Route, body: &[u8]) -> Result<Checked<'_>, Refusal> {
         .is_some_and(|items| !items.trim_start().starts_with(']'));
     Ok(Checked {
         route,
-        fields,
+        body: Body::Json(fields),
         model,
         tools,
+    })
+}
+
+/// Checks a multipart form for `route`, sent with `content_type`, and keeps its parts for
+/// `Checked::body_for`, which builds the form again: what reaches Lemonade is only what the gateway
+/// read here.
+pub async fn check_form(
+    route: Route,
+    content_type: Option<&str>,
+    body: Bytes,
+) -> Result<Checked<'static>, Refusal> {
+    let invalid = || {
+        Refusal::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_form",
+            "the body is not a multipart/form-data form",
+        )
+    };
+    let served = route.served().unwrap_or_default();
+    let boundary = content_type
+        .and_then(|value| multer::parse_boundary(value).ok())
+        .filter(|boundary| {
+            boundary.len() <= 70
+                && boundary
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"'()+_,-./:=?".contains(&b))
+        })
+        .ok_or_else(invalid)?;
+    let mut form = multer::Multipart::new(
+        futures::stream::once(async move { Ok::<_, std::convert::Infallible>(body) }),
+        boundary.clone(),
+    );
+    let mut parts: Vec<(String, Option<String>, Bytes)> = Vec::new();
+    while let Some(part) = form.next_field().await.map_err(|_| invalid())? {
+        let name = part.name().ok_or_else(invalid)?.to_owned();
+        if !served.contains(&name.as_str()) {
+            return Err(field_not_served(&name, served));
+        }
+        if parts.iter().any(|(n, _, _)| *n == name) {
+            return Err(Refusal::new(
+                StatusCode::BAD_REQUEST,
+                "duplicate_field",
+                format!("{name} appears twice"),
+            ));
+        }
+        // Only the extension, which is how Lemonade tells the audio's format, goes on.
+        let file = part.file_name().map(|given| {
+            Path::new(given)
+                .extension()
+                .and_then(|e| e.to_str())
+                .filter(|e| e.len() <= 8 && e.bytes().all(|b| b.is_ascii_alphanumeric()))
+                .map_or_else(|| "audio".to_owned(), |e| format!("audio.{e}"))
+        });
+        let data = part.bytes().await.map_err(|_| invalid())?;
+        parts.push((name, file, data));
+    }
+    let model = parts
+        .iter()
+        .find(|(name, file, _)| name == "model" && file.is_none())
+        .and_then(|(_, _, data)| std::str::from_utf8(data).ok())
+        .filter(|model| !model.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            Refusal::new(
+                StatusCode::BAD_REQUEST,
+                "missing_model",
+                "the form names no model",
+            )
+        })?;
+    Ok(Checked {
+        route,
+        body: Body::Form { boundary, parts },
+        model,
+        tools: false,
     })
 }
 
@@ -405,12 +661,51 @@ fn object(fields: &[(String, &RawValue)], set: &[(&str, String)]) -> String {
 impl Checked<'_> {
     /// The body to send the engine: `model` set to the engine's name in Lemonade, and on the
     /// Responses API nothing stored.
-    pub fn body_for(&self, engine_model: &str) -> String {
-        let mut set = vec![("model", Value::String(engine_model.to_owned()).to_string())];
-        if self.route == Route::Responses {
-            set.push(("store", "false".to_owned()));
+    pub fn body_for(&self, engine_model: &str) -> Vec<u8> {
+        match &self.body {
+            Body::Json(fields) => {
+                let mut set = vec![("model", Value::String(engine_model.to_owned()).to_string())];
+                if self.route == Route::Responses {
+                    set.push(("store", "false".to_owned()));
+                }
+                object(fields, &set).into_bytes()
+            }
+            Body::Form { boundary, parts } => {
+                let size = parts.iter().map(|(_, _, d)| d.len() + 128).sum::<usize>();
+                let mut out = Vec::with_capacity(size + engine_model.len() + 128);
+                for (name, file, data) in parts {
+                    out.extend_from_slice(
+                        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"")
+                            .as_bytes(),
+                    );
+                    if let Some(file) = file {
+                        out.extend_from_slice(
+                            format!(
+                                "; filename=\"{file}\"\r\nContent-Type: application/octet-stream"
+                            )
+                            .as_bytes(),
+                        );
+                    }
+                    out.extend_from_slice(b"\r\n\r\n");
+                    out.extend_from_slice(if name == "model" {
+                        engine_model.as_bytes()
+                    } else {
+                        data
+                    });
+                    out.extend_from_slice(b"\r\n");
+                }
+                out.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+                out
+            }
         }
-        object(&self.fields, &set)
+    }
+
+    /// The media type of `body_for`'s body.
+    pub fn content_type(&self) -> String {
+        match &self.body {
+            Body::Json(_) => "application/json".to_owned(),
+            Body::Form { boundary, .. } => format!("multipart/form-data; boundary={boundary}"),
+        }
     }
 }
 
@@ -509,7 +804,7 @@ mod tests {
     fn sent(route: Route, body: &Value) -> Value {
         let bytes = body.to_string();
         let checked = check(route, bytes.as_bytes()).unwrap();
-        serde_json::from_str(&checked.body_for("user.engine")).unwrap()
+        serde_json::from_slice(&checked.body_for("user.engine")).unwrap()
     }
 
     fn refused(route: Route, body: &str) -> &'static str {
@@ -532,6 +827,14 @@ mod tests {
             sent(Route::ChatCompletions, &body),
             json!({"model": "user.engine", "messages": [], "temperature": 0})
         );
+    }
+
+    #[test]
+    fn a_cache_salt_and_n_discard_go_to_the_engine() {
+        let body = json!({"model": "m", "messages": [], "cache_salt": "s", "n_discard": -1});
+        let mut expected = body.clone();
+        expected["model"] = json!("user.engine");
+        assert_eq!(sent(Route::ChatCompletions, &body), expected);
     }
 
     #[test]
@@ -606,6 +909,270 @@ mod tests {
     }
 
     #[test]
+    fn the_other_engines_routes_take_only_the_fields_lemonade_lists_for_them() {
+        for (route, body) in [
+            (
+                Route::Embeddings,
+                json!({"model": "m", "input": ["a", "b"], "encoding_format": "base64"}),
+            ),
+            (
+                Route::Rerank,
+                json!({"model": "m", "query": "q", "documents": ["a", "b"], "top_n": 1}),
+            ),
+            (
+                Route::Speech,
+                json!({"model": "m", "input": "hi", "voice": "af_sky", "speed": 1.0, "response_format": "pcm"}),
+            ),
+            (
+                Route::ImageGenerations,
+                json!({"model": "m", "prompt": "an apple", "size": "256x256", "n": 1, "response_format": "b64_json", "steps": 1, "cfg_scale": 1.0, "seed": 7}),
+            ),
+        ] {
+            let mut expected = body.clone();
+            expected["model"] = json!("user.engine");
+            assert_eq!(sent(route, &body), expected, "{route:?}");
+        }
+        for (route, field) in [
+            (Route::Embeddings, "dimensions"),
+            (Route::Embeddings, "embd_normalize"),
+            (Route::Rerank, "return_documents"),
+            (Route::Speech, "reference_wav_b64"),
+            (Route::Speech, "stream"),
+            (Route::ImageGenerations, "image"),
+        ] {
+            let body = format!(r#"{{"model": "m", "{field}": 1}}"#);
+            assert_eq!(
+                refused(route, &body),
+                "field_not_served",
+                "{route:?} {field}"
+            );
+        }
+        assert_eq!(
+            refused(Route::Embeddings, r#"{"model": "m", "ctx_size": 1}"#),
+            "operator_field"
+        );
+    }
+
+    #[test]
+    fn an_image_or_speech_request_beyond_one_pods_share_of_work_is_refused() {
+        for (route, body) in [
+            (
+                Route::ImageGenerations,
+                r#"{"model": "m", "prompt": "p", "n": 2}"#,
+            ),
+            (
+                Route::ImageGenerations,
+                r#"{"model": "m", "prompt": "p", "size": "4096x4096"}"#,
+            ),
+            (
+                Route::ImageGenerations,
+                r#"{"model": "m", "prompt": "p", "size": 512}"#,
+            ),
+            (
+                Route::ImageGenerations,
+                r#"{"model": "m", "prompt": "p", "steps": 51}"#,
+            ),
+            (
+                Route::ImageGenerations,
+                r#"{"model": "m", "prompt": "p", "n": 0}"#,
+            ),
+            (
+                Route::ImageGenerations,
+                r#"{"model": "m", "prompt": "p", "n": 1.5}"#,
+            ),
+            (
+                Route::ImageGenerations,
+                r#"{"model": "m", "prompt": "p", "n": "8"}"#,
+            ),
+            (
+                Route::ImageGenerations,
+                r#"{"model": "m", "prompt": "p", "steps": 0}"#,
+            ),
+            (
+                Route::ImageGenerations,
+                r#"{"model": "m", "prompt": "p", "steps": 4.5}"#,
+            ),
+            // As an int, Lemonade reads this as 1,000 steps.
+            (
+                Route::ImageGenerations,
+                r#"{"model": "m", "prompt": "p", "steps": -4294966296}"#,
+            ),
+            (
+                Route::ImageGenerations,
+                r#"{"model": "m", "prompt": "p", "steps": 4294967297}"#,
+            ),
+        ] {
+            assert_eq!(refused(route, body), "field_out_of_range", "{body}");
+        }
+        let many = format!("[{}0]", "0,".repeat(4 << 20));
+        for (route, field) in [
+            (Route::Speech, "input"),
+            (Route::ImageGenerations, "size"),
+            (Route::ImageGenerations, "steps"),
+        ] {
+            let body = format!(r#"{{"model": "m", "{field}": {many}}}"#);
+            assert_eq!(refused(route, &body), "field_out_of_range", "{field}");
+        }
+        let within = r#"{"model": "m", "prompt": "p", "n": 1, "size": "1024x1024", "steps": 50}"#;
+        assert_eq!(refused(Route::ImageGenerations, within), "");
+        let speech = |chars: usize| json!({"model": "m", "input": "é".repeat(chars)}).to_string();
+        for speed in ["0", "0.01", "0.24", "4.01", "-1", "\"1\"", "[1]"] {
+            let body = format!(r#"{{"model": "m", "input": "hi", "speed": {speed}}}"#);
+            assert_eq!(
+                refused(Route::Speech, &body),
+                "field_out_of_range",
+                "{speed}"
+            );
+        }
+        for speed in ["0.25", "1", "4.0"] {
+            let body = format!(r#"{{"model": "m", "input": "hi", "speed": {speed}}}"#);
+            assert_eq!(refused(Route::Speech, &body), "", "{speed}");
+        }
+        assert_eq!(refused(Route::Speech, &speech(MAX_SPEECH_CHARS)), "");
+        assert_eq!(
+            refused(Route::Speech, &speech(MAX_SPEECH_CHARS + 1)),
+            "field_out_of_range"
+        );
+    }
+
+    #[test]
+    fn an_image_prompt_holding_stable_diffusions_settings_block_is_refused() {
+        for prompt in [
+            r#"an apple <sd_cpp_extra_args>{\"width\": 4096}</sd_cpp_extra_args>"#,
+            r#"an apple \u003csd_cpp_extra_args\u003e{\"sample_params\": {\"sample_steps\": 1000}}"#,
+            "an apple </sd_cpp_extra_args>",
+        ] {
+            let body = format!(r#"{{"model": "m", "prompt": "{prompt}"}}"#);
+            assert_eq!(
+                refused(Route::ImageGenerations, &body),
+                "prompt_control",
+                "{prompt}"
+            );
+        }
+        let array = r#"{"model": "m", "prompt": ["sd_cpp_extra_args"]}"#;
+        assert_eq!(
+            refused(Route::ImageGenerations, array),
+            "field_out_of_range"
+        );
+        let plain = r#"{"model": "m", "prompt": "an apple with sd and cpp"}"#;
+        assert_eq!(refused(Route::ImageGenerations, plain), "");
+        let speech = r#"{"model": "m", "input": "<sd_cpp_extra_args>"}"#;
+        assert_eq!(refused(Route::Speech, speech), "");
+    }
+
+    fn form(boundary: &str, parts: &[(&str, Option<&str>, &[u8])]) -> Bytes {
+        let mut out = Vec::new();
+        for (name, file, data) in parts {
+            out.extend_from_slice(
+                format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"")
+                    .as_bytes(),
+            );
+            if let Some(file) = file {
+                out.extend_from_slice(
+                    format!("; filename=\"{file}\"\r\nContent-Type: audio/wav").as_bytes(),
+                );
+            }
+            out.extend_from_slice(b"\r\n\r\n");
+            out.extend_from_slice(data);
+            out.extend_from_slice(b"\r\n");
+        }
+        out.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+        Bytes::from(out)
+    }
+
+    async fn form_refused(content_type: Option<&str>, body: Bytes) -> &'static str {
+        match check_form(Route::Transcriptions, content_type, body).await {
+            Ok(_) => "",
+            Err(refusal) => refusal.code,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_form_goes_to_the_engine_rebuilt_from_its_served_parts_with_the_engines_model() {
+        // Audio holding the boundary, though not after a line break, as any bytes may.
+        let audio: &[u8] = b"RIFF--b0\r\n-\x00\xff";
+        let body = form(
+            "b0",
+            &[
+                ("model", None, b"Whisper-Tiny"),
+                ("file", Some("../../etc/speech.wav"), audio),
+                ("language", None, b"en"),
+            ],
+        );
+        let content_type = "multipart/form-data; boundary=b0";
+        let checked = check_form(Route::Transcriptions, Some(content_type), body)
+            .await
+            .unwrap();
+        assert_eq!(checked.model, "Whisper-Tiny");
+        assert_eq!(checked.content_type(), content_type);
+        let sent = checked.body_for("user.engine");
+        let mut read = multer::Multipart::new(
+            futures::stream::once(
+                async move { Ok::<_, std::convert::Infallible>(Bytes::from(sent)) },
+            ),
+            "b0",
+        );
+        let mut parts = Vec::new();
+        while let Some(part) = read.next_field().await.unwrap() {
+            let name = part.name().unwrap().to_owned();
+            let file = part.file_name().map(str::to_owned);
+            parts.push((name, file, part.bytes().await.unwrap()));
+        }
+        assert_eq!(
+            parts,
+            [
+                ("model".to_owned(), None, Bytes::from_static(b"user.engine")),
+                (
+                    "file".to_owned(),
+                    Some("audio.wav".to_owned()),
+                    Bytes::from_static(audio)
+                ),
+                ("language".to_owned(), None, Bytes::from_static(b"en")),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_form_with_a_part_not_served_twice_or_without_a_model_is_refused() {
+        let content_type = Some("multipart/form-data; boundary=b0");
+        for (parts, code) in [
+            (
+                &[
+                    ("model", None, &b"m"[..]),
+                    ("file_path", None, b"/etc/passwd"),
+                ][..],
+                "field_not_served",
+            ),
+            (
+                &[("model", None, &b"m"[..]), ("model", None, b"other")][..],
+                "duplicate_field",
+            ),
+            (
+                &[("file", Some("a.wav"), &b"RIFF"[..])][..],
+                "missing_model",
+            ),
+            (&[("model", Some("m.wav"), &b"m"[..])][..], "missing_model"),
+        ] {
+            assert_eq!(form_refused(content_type, form("b0", parts)).await, code);
+        }
+        let body = form("b0", &[("model", None, b"m")]);
+        for content_type in [
+            None,
+            Some("application/json"),
+            Some("multipart/form-data; boundary=\"b 0\""),
+        ] {
+            assert_eq!(
+                form_refused(content_type, body.clone()).await,
+                "invalid_form"
+            );
+        }
+        assert_eq!(
+            form_refused(content_type, Bytes::from_static(b"not a form")).await,
+            "invalid_form"
+        );
+    }
+
+    #[test]
     fn stored_state_is_refused_on_the_responses_api() {
         for body in [
             r#"{"model": "m", "previous_response_id": "resp_1"}"#,
@@ -663,7 +1230,7 @@ mod tests {
             "0,".repeat(4 << 20)
         );
         let checked = check(Route::ChatCompletions, numbers.as_bytes()).unwrap();
-        assert_eq!(checked.fields.len(), 2);
+        assert!(matches!(&checked.body, Body::Json(fields) if fields.len() == 2));
         assert!(checked.body_for("user.engine").len() < numbers.len() + 64);
         let items = format!(
             r#"{{"model": "m", "input": [{}{{"role": "user"}}]}}"#,
@@ -676,7 +1243,7 @@ mod tests {
             "]".repeat(10_000)
         );
         let checked = check(Route::ChatCompletions, deep.as_bytes()).unwrap();
-        assert_eq!(checked.fields.len(), 2);
+        assert!(matches!(&checked.body, Body::Json(fields) if fields.len() == 2));
         assert!(checked.body_for("user.engine").len() < deep.len() + 64);
     }
 

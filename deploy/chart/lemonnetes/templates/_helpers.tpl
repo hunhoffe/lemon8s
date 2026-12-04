@@ -25,7 +25,7 @@ chat, for the public label, at a context that fits a 4B model's four slots in a 
 {{- if and .Values.gateway.enabled (not $engines) }}
 {{- range include "l8s.models" . | fromJsonArray }}
 {{- $labels := .labels | default list }}
-{{- if eq (len (without $labels "embeddings" "embedding" "reranking")) (len $labels) }}
+{{- if and (has .recipe (list "llamacpp" "llamacpp-hrx" "vllm" "flm")) (eq (len (without $labels "embeddings" "embedding" "reranking")) (len $labels)) }}
 {{- $name := regexReplaceAll "[^a-z0-9]+" (lower .name) "-" | trimAll "-" }}
 {{- /* A name changed to fit, or one ending as a changed one does, takes a hash of the model's, so two models never get the same engine name. */}}
 {{- if or (ne $name .name) (gt (len $name) 40) (regexMatch "-[0-9a-f]{6}$" $name) }}
@@ -530,7 +530,8 @@ in Lemonade's JSON, and each role's pins, for sha256sum -c. */}}
 {{- $pins = append $pins (printf "%s  %s\n" $sha256 $path) }}
 {{- end }}
 {{- $_ := set $files (printf "model-%d-%s.sha256" $i $role) (join "" $pins) }}
-{{- $pinned = append $pinned (printf "user.%s %s model-%d-%s.sha256\n" $model.name $role $i $role) }}
+{{- /* Lemonade lists a kokoro model by its index.json alone, which names the files Kokoro loads. */}}
+{{- $pinned = append $pinned (printf "user.%s %s %s model-%d-%s.sha256\n" $model.name $role (ternary "index" "listed" (eq $model.recipe "kokoro")) $i $role) }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -541,7 +542,13 @@ in Lemonade's JSON, and each role's pins, for sha256sum -c. */}}
 {{- range $role, $checkpoint := $model.checkpoints }}
 {{- $_ := set $checkpoints $role $checkpoint.checkpoint }}
 {{- end }}
-{{- $options := mergeOverwrite (deepCopy ($model.recipeOptions | default dict)) (dict "auto_update" false "ctx_size" $engine.ctxSize) }}
+{{- $options := mergeOverwrite (deepCopy ($model.recipeOptions | default dict)) (dict "auto_update" false) }}
+{{- /* The recipes whose engines take a context size, as Lemonade's backends say. */}}
+{{- if has $model.recipe (list "llamacpp" "llamacpp-hrx" "vllm" "flm") }}
+{{- $_ := set $options "ctx_size" (required (printf "engine %s needs ctxSize: its model's recipe, %s, takes a context size" $engine.name $model.recipe) $engine.ctxSize) }}
+{{- else if $engine.ctxSize }}
+{{- fail (printf "engine %s sets ctxSize, but its model's recipe, %s, takes no context size" $engine.name $model.recipe) }}
+{{- end }}
 {{- /* The recipes that run llama-server, by the option that takes its arguments. */}}
 {{- $argsOption := get (dict "llamacpp" "llamacpp_args" "llamacpp-hrx" "hrx_args") $model.recipe }}
 {{- if $argsOption }}
@@ -583,14 +590,17 @@ config=$HOME/.config/lemonade/config.json
 [ ! -e "$config" ] || perl -MJSON::PP -0777 -i -pe '$c = eval { decode_json($_) }; if (ref $c eq "HASH") { delete @$c{qw(offline model_catalogs telemetry cloud_providers)}; $_ = JSON::PP->new->pretty->canonical->encode($c) }' "$config"
 {{- end }}
 
-{{- /* Checks each llama.cpp role's files, as the Lemonade on 127.0.0.1:13305 resolves them, against
+{{- /* Checks each pinned role's files, as the Lemonade on 127.0.0.1:13305 resolves them, against
 its pins: in the download Job, and in Lemonade's pod before Lemonade starts. */}}
 {{- define "l8s.checkPins" -}}
-while read -r id role pins; do
+while read -r id role scope pins; do
   listed=$(curl -q -sf "http://127.0.0.1:13305/v1/models/$id/files?include_paths=true" |
     grep -o "\"exists\":true,\"name\":\"[^\"]*\",\"path\":\"[^\"]*\",\"role\":\"$role\"" | sed 's/.*"path":"\([^"]*\)".*/\1/')
   root=$(printf '%s\n' "$listed" | sed -n '1s|^\(.*/snapshots/[^/]*\)/.*|\1|p')
-  found=$(printf '%s\n' "$listed" | sed "s|^$root/||" | sort)
+  {{- /* Kokoro loads the files its index names as model and voices, from beside the index. */}}
+  [ "$scope" = listed ] || listed=$(printf '%s\n' "$listed"; DIR=${listed%/*} perl -MJSON::PP -0777 -ne 'my $i = decode_json($_); print "$ENV{DIR}/$i->{$_}\n" for grep { defined $i->{$_} } qw(model voices)' "$listed" || true)
+  {{- /* Each listed file, or every file in a listed directory, hidden ones included. */}}
+  found=$([ -z "$root" ] || printf '%s\n' "$listed" | while read -r path; do find -L "$path" -type f; done | sed "s|^$root/||" | sort)
   pinned=$(sed 's/^[0-9a-f]*  //' "/etc/lemonade/$pins" | sort)
   [ -n "$root" ] && [ "$found" = "$pinned" ] || {
     echo "l8s: $id's $role files are" $found "but its pins list" $pinned

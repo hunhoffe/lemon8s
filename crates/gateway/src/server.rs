@@ -59,6 +59,20 @@ const STICKY_SESSIONS: usize = 1024;
 /// How long Lemonade gets to serve its metrics, within Prometheus's 10 s scrape timeout.
 const LEMONADE_METRICS_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// The paths the gateway serves: each route's, which takes POST, and the model list's, which takes
+/// GET.
+const PATHS: [(&str, Option<Route>); 9] = [
+    ("/v1/chat/completions", Some(Route::ChatCompletions)),
+    ("/v1/responses", Some(Route::Responses)),
+    ("/v1/messages", Some(Route::Messages)),
+    ("/v1/embeddings", Some(Route::Embeddings)),
+    ("/v1/rerank", Some(Route::Rerank)),
+    ("/v1/audio/transcriptions", Some(Route::Transcriptions)),
+    ("/v1/audio/speech", Some(Route::Speech)),
+    ("/v1/images/generations", Some(Route::ImageGenerations)),
+    ("/v1/models", None),
+];
+
 /// Told once how an engine's streamed answer ended.
 type End = Box<dyn FnOnce(Ended) + Send + Sync>;
 
@@ -153,6 +167,7 @@ enum Placed {
 struct Received {
     path: String,
     accept: Option<HeaderValue>,
+    content_type: Option<HeaderValue>,
     budget: OwnedSemaphorePermit,
     body: Bytes,
 }
@@ -453,18 +468,17 @@ impl Gateway {
     {
         let arrived = Instant::now();
         let anthropic = request.uri().path() == "/v1/messages";
-        let route = match (request.method(), request.uri().path()) {
-            (&Method::GET, "/readyz") => {
-                return Ok(match self.control.current() {
-                    Ok(()) => full(StatusCode::OK, "text/plain", "ok"),
-                    Err(_) => full(StatusCode::SERVICE_UNAVAILABLE, "text/plain", "not ready"),
-                });
-            }
-            (&Method::GET, "/v1/models") => None,
-            (&Method::POST, "/v1/chat/completions") => Some(Route::ChatCompletions),
-            (&Method::POST, "/v1/responses") => Some(Route::Responses),
-            (&Method::POST, "/v1/messages") => Some(Route::Messages),
-            (_, "/v1/models" | "/v1/chat/completions" | "/v1/responses" | "/v1/messages") => {
+        let path = request.uri().path();
+        if request.method() == Method::GET && path == "/readyz" {
+            return Ok(match self.control.current() {
+                Ok(()) => full(StatusCode::OK, "text/plain", "ok"),
+                Err(_) => full(StatusCode::SERVICE_UNAVAILABLE, "text/plain", "not ready"),
+            });
+        }
+        let route = match PATHS.iter().find(|(served, _)| *served == path) {
+            Some((_, None)) if request.method() == Method::GET => None,
+            Some((_, Some(route))) if request.method() == Method::POST => Some(*route),
+            Some(_) => {
                 return Ok(refused(
                     &Refusal::new(
                         StatusCode::METHOD_NOT_ALLOWED,
@@ -474,12 +488,23 @@ impl Gateway {
                     anthropic,
                 ));
             }
-            _ => {
+            None => {
+                let listed: Vec<String> = PATHS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (served, _))| {
+                        if i + 1 == PATHS.len() {
+                            format!("and {served}")
+                        } else {
+                            (*served).to_owned()
+                        }
+                    })
+                    .collect();
                 return Ok(refused(
                     &Refusal::new(
                         StatusCode::NOT_FOUND,
                         "route_not_served",
-                        "the gateway serves /v1/chat/completions, /v1/responses, /v1/messages, and /v1/models",
+                        format!("the gateway serves {}", listed.join(", ")),
                     ),
                     false,
                 ));
@@ -587,6 +612,7 @@ impl Gateway {
         })?;
         let path = request.uri().path().to_owned();
         let accept = request.headers().get(ACCEPT).cloned();
+        let content_type = request.headers().get(CONTENT_TYPE).cloned();
         let collected = tokio::time::timeout(
             BODY_TIMEOUT,
             Limited::new(request.into_body(), MAX_BODY).collect(),
@@ -603,6 +629,7 @@ impl Gateway {
         Ok(Received {
             path,
             accept,
+            content_type,
             budget,
             body: collected.to_bytes(),
         })
@@ -625,10 +652,20 @@ impl Gateway {
         let Received {
             path,
             accept,
+            content_type,
             budget,
             body,
         } = self.read(request).await?;
-        let checked = fields::check(route, &body)?;
+        // A form moves in, so only its parts stay held; a JSON body is checked in place.
+        let json;
+        let checked = if route == Route::Transcriptions {
+            json = Bytes::new();
+            let content_type = content_type.as_ref().and_then(|v| v.to_str().ok());
+            fields::check_form(route, content_type, body).await?
+        } else {
+            json = body;
+            fields::check(route, &json)?
+        };
         let requested = checked.model.clone();
         let agent = checked.tools;
         let model = Name::new(requested.as_str()).map_err(|_| {
@@ -687,11 +724,12 @@ impl Gateway {
         let engine = self.control.dispatch(&key, guard.request, &deployment)?;
         self.remember(opened.session, engine.deployment.clone());
         let sent = Bytes::from(checked.body_for(&format!("user.{}", engine.deployment)));
+        let sent_type = checked.content_type();
         drop(checked);
-        drop(body);
+        drop(json);
         let upstream = Request::post(format!("http://{}{path}", engine.endpoint))
             .header(AUTHORIZATION, format!("Bearer {}", self.lemonade_key))
-            .header(CONTENT_TYPE, "application/json")
+            .header(CONTENT_TYPE, sent_type)
             .header(ACCEPT, accept.unwrap_or(HeaderValue::from_static("*/*")))
             .body(
                 Full::new(sent)
@@ -740,11 +778,13 @@ impl Gateway {
             ));
         }
         let succeeded = parts.status.is_success();
-        let streamed = parts
+        let media = parts
             .headers
             .get(CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.starts_with("text/event-stream"));
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let streamed = media.starts_with("text/event-stream");
         let mut out = if streamed {
             let metrics = Arc::clone(&self.metrics);
             let tags = tags.to_owned();
@@ -793,11 +833,17 @@ impl Gateway {
                 )
             })?
             .to_bytes();
-            self.metrics.tokens(
-                &engine.deployment,
-                fields::usage(&answer).unwrap_or_default(),
-            );
-            let answer = fields::with_model(&answer, &requested).map_or(answer, Bytes::from);
+            // Only JSON names a model and reports usage: a plain-text transcript, or audio, goes
+            // on byte for byte.
+            let answer = if media.starts_with("application/json") {
+                self.metrics.tokens(
+                    &engine.deployment,
+                    fields::usage(&answer).unwrap_or_default(),
+                );
+                fields::with_model(&answer, &requested).map_or(answer, Bytes::from)
+            } else {
+                answer
+            };
             drop((admitted, running));
             // Nothing is sent yet, so an answer whose request no longer passes is withheld.
             if succeeded {
@@ -1662,7 +1708,9 @@ mod tests {
             ),
             (
                 "/v1/responses",
-                "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"model\":\"user.engine-finance\",\"output\":[]}}\n\ndata: [DONE]\n\n".to_owned(),
+                format!(
+                    "event: response.completed\ndata: {{\"type\":\"response.completed\",\"response\":{{\"id\":\"resp_1\",\"object\":\"response\",\"status\":\"completed\",\"model\":\"{gguf}\",\"output\":[]}}}}\n\ndata: [DONE]\n\n"
+                ),
             ),
         ] {
             let call = tokio::spawn(
@@ -1758,6 +1806,154 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_other_engines_routes_reach_the_engine_and_answer_as_it_does() {
+        let (control, _sessions, engine) = control();
+        let (gateway, engine) = gateway_and_engine(control, engine);
+        let form = "--b0\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nQwen3-0.6B\r\n--b0\r\nContent-Disposition: form-data; name=\"file\"; filename=\"speech.wav\"\r\n\r\nRIFF\r\n--b0--\r\n";
+        let audio: &[u8] = b"\x00\x01\xff{\"model\"";
+        for (path, content_type, body, sent, answer_type, answer, given) in [
+            (
+                "/v1/embeddings",
+                "application/json",
+                r#"{"model": "Qwen3-0.6B", "input": ["a"]}"#.as_bytes(),
+                r#"{"model":"user.engine-finance","input":["a"]}"#.as_bytes(),
+                "application/json",
+                r#"{"object":"list","model":"user.engine-finance","data":[]}"#.as_bytes(),
+                r#"{"object":"list","model":"Qwen3-0.6B","data":[]}"#.as_bytes(),
+            ),
+            (
+                "/v1/audio/transcriptions",
+                "multipart/form-data; boundary=b0",
+                form.as_bytes(),
+                b"--b0\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nuser.engine-finance\r\n--b0\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\nContent-Type: application/octet-stream\r\n\r\nRIFF\r\n--b0--\r\n",
+                "application/json",
+                br#"{"text":"hi"}"#,
+                br#"{"text":"hi"}"#,
+            ),
+            (
+                "/v1/audio/transcriptions",
+                "multipart/form-data; boundary=b0",
+                form.as_bytes(),
+                b"--b0\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nuser.engine-finance\r\n--b0\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\nContent-Type: application/octet-stream\r\n\r\nRIFF\r\n--b0--\r\n",
+                "text/plain",
+                br#"{"model": "user.engine-finance", "text": "a transcript that reads as JSON"}"#,
+                br#"{"model": "user.engine-finance", "text": "a transcript that reads as JSON"}"#,
+            ),
+            (
+                "/v1/audio/speech",
+                "application/json",
+                br#"{"model": "Qwen3-0.6B", "input": "hi", "response_format": "pcm"}"#,
+                br#"{"model":"user.engine-finance","input":"hi","response_format":"pcm"}"#,
+                "audio/l16;rate=24000",
+                audio,
+                audio,
+            ),
+        ] {
+            let call = tokio::spawn(
+                gateway.clone().handle(
+                    Request::post(path)
+                        .header(AUTHORIZATION, format!("Bearer {KEY}"))
+                        .header(CONTENT_TYPE, content_type)
+                        .body(Full::new(Bytes::copy_from_slice(body)))
+                        .unwrap(),
+                ),
+            );
+            let (mut socket, _) = engine.accept().await.unwrap();
+            let text = received(&mut socket).await;
+            assert!(text.starts_with(&format!("POST {path} HTTP/1.1")), "{text}");
+            assert!(
+                text.to_lowercase()
+                    .contains(&format!("content-type: {content_type}\r\n")),
+                "{text}"
+            );
+            let (_, chunked) = text.split_once("\r\n\r\n").unwrap();
+            let (size, rest) = chunked.split_once("\r\n").unwrap();
+            let size = usize::from_str_radix(size, 16).unwrap();
+            assert_eq!(&rest.as_bytes()[..size], sent, "{path}");
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: {answer_type}\r\ncontent-length: {}\r\n\r\n",
+                        answer.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            socket.write_all(answer).await.unwrap();
+            let response = call.await.unwrap().unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert_eq!(response.headers()[CONTENT_TYPE], answer_type, "{path}");
+            assert!(response.headers().contains_key(label::HEADER), "{path}");
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            assert_eq!(body, given, "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_path_not_served_or_a_method_its_route_doesnt_take_is_refused() {
+        let gateway = Arc::new(Gateway::new(
+            control().0,
+            "lemonade-key".to_owned(),
+            ROOMY,
+            IDLE,
+            PARALLEL,
+        ));
+        for (method, path, status, code) in [
+            (
+                Method::GET,
+                "/v1/embeddings",
+                StatusCode::METHOD_NOT_ALLOWED,
+                "method_not_allowed",
+            ),
+            (
+                Method::DELETE,
+                "/v1/models",
+                StatusCode::METHOD_NOT_ALLOWED,
+                "method_not_allowed",
+            ),
+            (
+                Method::GET,
+                "/v1/audio/speech",
+                StatusCode::METHOD_NOT_ALLOWED,
+                "method_not_allowed",
+            ),
+            (
+                Method::POST,
+                "/v1/completions",
+                StatusCode::NOT_FOUND,
+                "route_not_served",
+            ),
+            (
+                Method::POST,
+                "/v1/images/edits",
+                StatusCode::NOT_FOUND,
+                "route_not_served",
+            ),
+        ] {
+            let request = Request::builder()
+                .method(method.clone())
+                .uri(path)
+                .header(AUTHORIZATION, format!("Bearer {KEY}"))
+                .body(Empty::<Bytes>::new())
+                .unwrap();
+            let response = gateway.clone().handle(request).await.unwrap();
+            assert_eq!(response.status(), status, "{method} {path}");
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            let refused: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(refused["error"]["code"], code, "{method} {path}");
+            if status == StatusCode::NOT_FOUND {
+                let message = refused["error"]["message"].as_str().unwrap();
+                assert!(
+                    PATHS.iter().all(|(served, _)| message.contains(served)),
+                    "{message}"
+                );
+                assert!(message.ends_with(", and /v1/models"), "{message}");
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn every_series_known_without_a_request_is_listed_at_zero_before_any() {
         for (control, engines) in [(unlisted(), false), (control().0, true)] {
             let gateway = Gateway::new(control, "lemonade-key".to_owned(), ROOMY, IDLE, PARALLEL);
@@ -1775,6 +1971,7 @@ mod tests {
                 r#"l8s_gateway_first_token_seconds_count{kind="agent"} 0"#,
                 r#"l8s_gateway_first_token_seconds_count{kind="chat"} 0"#,
                 r#"l8s_gateway_first_token_seconds_bucket{le="2.0",kind="chat"} 0"#,
+                r#"l8s_gateway_request_duration_seconds_count{route="audio_speech"} 0"#,
             ] {
                 assert!(text.lines().any(|line| line == sample), "{sample}\n{text}");
             }
@@ -1783,6 +1980,9 @@ mod tests {
                 r#"l8s_gateway_requests_total{route="responses",tags="finance",outcome="ok"} 0"#,
                 r#"l8s_gateway_requests_total{route="messages",tags="finance",outcome="ok"} 0"#,
                 r#"l8s_gateway_requests_total{route="models",tags="finance",outcome="ok"} 0"#,
+                r#"l8s_gateway_requests_total{route="embeddings",tags="finance",outcome="ok"} 0"#,
+                r#"l8s_gateway_requests_total{route="audio_transcriptions",tags="finance",outcome="ok"} 0"#,
+                r#"l8s_gateway_requests_total{route="images_generations",tags="finance",outcome="ok"} 0"#,
                 r#"l8s_gateway_tokens_total{engine="engine-finance",kind="prompt"} 0"#,
                 r#"l8s_gateway_tokens_total{engine="engine-finance",kind="completion"} 0"#,
                 r#"l8s_gateway_engine_requests{engine="engine-finance",state="running"} 0"#,

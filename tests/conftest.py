@@ -1,6 +1,7 @@
 """Fixtures for the end-to-end tests, which run against a live Lemonnetes install."""
 
 import dataclasses
+import email.message
 import json
 import os
 import ssl
@@ -25,6 +26,8 @@ class Lemonade:
         path: str,
         body: dict | None = None,
         *,
+        data: bytes | None = None,
+        content_type: str = "application/json",
         key: str | None = None,
         authorized: bool = True,
         method: str | None = None,
@@ -35,6 +38,8 @@ class Lemonade:
             path: Relative to the base URL, such as `health`, or from the server's
                 root, such as `/internal/config`.
             body: The JSON body of a POST, or `None` for a GET.
+            data: A body of another type, in place of `body`.
+            content_type: The body's media type.
             key: The API key to send instead of the install's.
             authorized: Whether to send a key.
             method: The method, if not GET or POST.
@@ -42,15 +47,35 @@ class Lemonade:
         Returns:
             The request, for `urlopen` with this client's TLS context.
         """
-        headers = {"Content-Type": "application/json"}
+        headers = {"Content-Type": content_type}
         if authorized:
             headers["Authorization"] = f"Bearer {key or self.key}"
         return urllib.request.Request(
             urllib.parse.urljoin(self.base_url, path),
-            data=None if body is None else json.dumps(body).encode(),
+            data=data if body is None else json.dumps(body).encode(),
             headers=headers,
             method=method,
         )
+
+    def send(
+        self, request: urllib.request.Request, *, timeout: float = 60
+    ) -> tuple[int, email.message.Message, bytes]:
+        """Sends one request and returns its answer as it came.
+
+        Args:
+            request: From `request`.
+            timeout: Seconds to wait for the answer.
+
+        Returns:
+            The HTTP status, the response headers, and the body.
+        """
+        try:
+            with urllib.request.urlopen(
+                request, timeout=timeout, context=self.context
+            ) as response:
+                return response.status, response.headers, response.read()
+        except urllib.error.HTTPError as error:
+            return error.code, error.headers, error.read()
 
     def call(
         self,
@@ -78,13 +103,8 @@ class Lemonade:
         request = self.request(
             path, body, key=key, authorized=authorized, method=method
         )
-        try:
-            with urllib.request.urlopen(
-                request, timeout=timeout, context=self.context
-            ) as response:
-                return response.status, json.load(response), dict(response.headers)
-        except urllib.error.HTTPError as error:
-            return error.code, json.loads(error.read() or b"{}"), dict(error.headers)
+        status, headers, answer = self.send(request, timeout=timeout)
+        return status, json.loads(answer or b"{}"), dict(headers)
 
     def gpu_gb_used(self) -> float | None:
         """Sums the memory in use on every GPU Lemonade sees.
@@ -150,11 +170,53 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     )
 
 
-def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line(
+        "markers", "slow: downloads more than 1 GB, so CI runs it in one job only"
+    )
+    config.addinivalue_line(
+        "markers",
+        "engines(*names): needs these engines; deselected where the install lacks any of them",
+    )
+
+
+def declared_engines() -> set[str] | None:
+    """The engines the install declares in its values.
+
+    Returns:
+        Their names, or `None` if Helm can't read the install.
+    """
+    read = subprocess.run(
+        ["helm", "-n", "lemonade", "get", "values", "lemonade", "-o", "json"],
+        check=False,
+        capture_output=True,
+        encoding="utf-8",
+    )
+    if read.returncode != 0:
+        return None
+    return {engine["name"] for engine in json.loads(read.stdout).get("engines") or []}
+
+
+def pytest_collection_modifyitems(
+    config: pytest.Config, items: list[pytest.Item]
+) -> None:
     # A thread, unlike a signal, also ends a hung test on Windows.
     for item in items:
         if item.get_closest_marker("timeout") is None:
             item.add_marker(pytest.mark.timeout(600, method="thread"))
+    needing = [item for item in items if item.get_closest_marker("engines")]
+    declared = declared_engines() if needing else None
+    if declared is None:
+        return
+    missing = [
+        item
+        for item in needing
+        if not {name for m in item.iter_markers("engines") for name in m.args}
+        <= declared
+    ]
+    if missing:
+        config.hook.pytest_deselected(items=missing)
+        items[:] = [item for item in items if item not in missing]
 
 
 def pytest_runtest_logreport(report: pytest.TestReport) -> None:

@@ -9,7 +9,7 @@ inputs:
     description: The cluster cluster.sh started, for loading the gateway's image into it.
     default: ""
   gateway:
-    description: Build the gateway, install it with two engines, and test through it with keys from the CLI.
+    description: Build the gateway, install it with the engines in tests/e2e/engines.json, and test through it with keys from the CLI.
     default: "true"
   install-as:
     description: Who installs the chart, cluster-admin or namespace-admin, after a cluster admin applies the cluster-scoped objects as the playbook says.
@@ -20,6 +20,12 @@ inputs:
   hosts:
     description: Install on a k3d server and two agents with tests/e2e/hosts.yaml, a Lemonade on each agent, with the registry's certificate in $RUNNER_TEMP/registry.
     default: "false"
+  slow:
+    description: Also run the tests marked slow, which download more than 1 GB.
+    default: "false"
+  engines:
+    description: The engines in tests/e2e/engines.json to install, by name, separated by spaces, or empty for all; with hosts, only those whose recipe is llamacpp. A test marked with engines the install doesn't declare is deselected.
+    default: ""
 
 runs:
   using: composite
@@ -39,6 +45,8 @@ runs:
         FLAVOR: ${{ inputs.flavor }}
         LOAD_BALANCER: ${{ inputs.load-balancer }}
         INSTALL_AS: ${{ inputs.install-as }}
+        ENGINES: ${{ inputs.engines }}
+        HOSTS: ${{ inputs.hosts }}
       run: |
         # On Windows, the job has already loaded the image and the CLI that a Linux job built.
         if [ "$RUNNER_OS" != Windows ]; then
@@ -60,6 +68,27 @@ runs:
             echo "tls: {dnsNames: [localhost]}"
           fi
         } > "$RUNNER_TEMP/gateway.yaml"
+        # The engines asked for, with only the models they serve; Helm replaces lists, so both are written whole.
+        python - > "$RUNNER_TEMP/engines.json" <<'EOF'
+        import json
+        import os
+
+        with open("tests/e2e/engines.json", encoding="utf-8") as file:
+            values = json.load(file)
+        engines = {engine["name"]: engine for engine in values["engines"]}
+        keep = os.environ["ENGINES"].split() or list(engines)
+        unknown = set(keep) - set(engines)
+        if unknown:
+            raise SystemExit(f"tests/e2e/engines.json has no engines {sorted(unknown)}")
+        if os.environ["HOSTS"] == "true":
+            # Hosts serve llamacpp models only, for now, and hosts.yaml places their engines.
+            recipes = {model["name"]: model["recipe"] for model in values["models"]}
+            keep = [name for name in keep if recipes[engines[name]["model"]] == "llamacpp"]
+        values["engines"] = [engine for engine in values["engines"] if engine["name"] in keep]
+        served = {engine["model"] for engine in values["engines"]}
+        values["models"] = [model for model in values["models"] if model["name"] in served]
+        print(json.dumps(values))
+        EOF
 
     - name: Install Lemonnetes on the CPU with the test model, and the gateway unless the base chart comes first
       shell: bash
@@ -74,7 +103,7 @@ runs:
         kubectl label namespace lemonade pod-security.kubernetes.io/enforce=restricted
         values=(-f tests/e2e/models.yaml)
         if [ -z "$UPGRADE_FROM" ] && [ "$GATEWAY" = true ]; then
-          values+=(-f tests/e2e/gateway.yaml -f "$RUNNER_TEMP/gateway.yaml")
+          values+=(-f tests/e2e/gateway.yaml -f "$RUNNER_TEMP/engines.json" -f "$RUNNER_TEMP/gateway.yaml")
         else
           values+=(--set gateway.enabled=false)
         fi
@@ -119,7 +148,7 @@ runs:
         # Helm installs crds/ only on a first install, so an upgrade applies them as the playbook says.
         kubectl apply --server-side --force-conflicts --field-manager=helm -f deploy/chart/lemonnetes/crds/
         helm -n lemonade upgrade lemonade deploy/chart/lemonnetes --reset-then-reuse-values --set "devices.amd\.com/gpu=0" --set backend=cpu -f tests/e2e/models.yaml \
-          -f tests/e2e/gateway.yaml -f "$RUNNER_TEMP/gateway.yaml"
+          -f tests/e2e/gateway.yaml -f "$RUNNER_TEMP/engines.json" -f "$RUNNER_TEMP/gateway.yaml"
         kubectl -n lemonade rollout status deploy/lemonade-gateway --timeout=5m
         [ -z "$(kubectl -n lemonade get deploy lemonade -o jsonpath='{.spec.template.spec.containers[0].resources.limits}')" ]
         kubectl -n lemonade rollout status deploy/lemonade --timeout=15m
@@ -234,6 +263,7 @@ runs:
       shell: bash
       env:
         LOAD_BALANCER: ${{ inputs.load-balancer }}
+        SLOW: ${{ inputs.slow }}
         HOSTS: ${{ inputs.hosts }}
       run: |
         export PATH="$RUNNER_TEMP/bin:$PATH"
@@ -303,14 +333,28 @@ runs:
         # Control deletes an expired session once it sees it, after every session made before it: then the tests' keys are all known.
         kubectl -n lemonade wait --for=delete "session/$expired" --timeout=2m
         kubectl -n lemonade get modeldeployments
+        if [ "$SLOW" = true ]; then markers=""; else markers="not slow"; fi
         if [ "$HOSTS" = true ]; then
           export REGISTRY_CA=$RUNNER_TEMP/registry/ca.crt
-          python -m pytest tests/e2e/test_gateway.py tests/e2e/test_hosts.py --backend cpu --model Qwen3-0.6B --gateway "$url" --hosts
+          python -m pytest tests/e2e/test_gateway.py tests/e2e/test_hosts.py --backend cpu --model Qwen3-0.6B --gateway "$url" --hosts -m "$markers"
         else
-          python -m pytest tests/e2e/test_gateway.py --backend cpu --model Qwen3-0.6B --gateway "$url" --upgrades
+          python -m pytest tests/e2e/test_gateway.py --backend cpu --model Qwen3-0.6B --gateway "$url" --upgrades -m "$markers"
         fi
 
     - name: The download Job, which takes turns with Lemonade; a wrong pin fails the upgrade, and an added model downloads before Lemonade serves it
       if: inputs.hosts != 'true'
       shell: bash
       run: python -m pytest tests/e2e/test_download.py --upgrades
+
+    - name: The node's memory and CPU, when a step before failed
+      if: failure()
+      shell: bash
+      run: |
+        # On Windows, Kubernetes runs in Rancher Desktop's WSL VM, whose memory the runner's free doesn't show.
+        if [ "$RUNNER_OS" = Windows ]; then
+          timeout 60 rdctl shell free -m || true
+        else
+          timeout 60 free -m || true
+        fi
+        timeout 60 kubectl top node --request-timeout=30s || true
+        timeout 60 kubectl top pod -A --request-timeout=30s || true

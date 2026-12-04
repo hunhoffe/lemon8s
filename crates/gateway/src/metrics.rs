@@ -297,7 +297,7 @@ impl Metrics {
             bodies_held,
             body_budget,
         } = *scrape;
-        for route in [Route::ChatCompletions, Route::Responses, Route::Messages] {
+        for route in Route::ALL {
             drop(self.duration.get_or_create(&RouteName {
                 route: route.as_str(),
             }));
@@ -348,10 +348,7 @@ impl Metrics {
             let Some(tags) = engine.tags else {
                 continue;
             };
-            let routes = [Route::ChatCompletions, Route::Responses, Route::Messages]
-                .map(Route::as_str)
-                .into_iter()
-                .chain([MODELS]);
+            let routes = Route::ALL.map(Route::as_str).into_iter().chain([MODELS]);
             for route in routes {
                 drop(self.requests.get_or_create(&Answered {
                     route,

@@ -619,6 +619,86 @@ tests:
         template: engines.yaml
         documentIndex: 0
 
+  - it: gives an engine of the other engines' recipes no context, and an embedding one a llama.cpp engine's slots and cache settings
+    template: download.yaml
+    documentIndex: 0
+    set:
+      models:
+        - name: Whisper-Tiny
+          recipe: whispercpp
+          checkpoints:
+            main:
+              checkpoint: ggerganov/whisper.cpp:ggml-tiny.bin
+              files:
+                ggml-tiny.bin: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        - name: nomic-embed-text-v1-GGUF
+          recipe: llamacpp
+          labels: [embeddings]
+          checkpoints:
+            main:
+              checkpoint: nomic-ai/nomic-embed-text-v1-GGUF:Q4_K_S
+              files:
+                nomic-embed-text-v1.Q4_K_S.gguf: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      engines:
+        - name: speech
+          model: Whisper-Tiny
+          tags: [finance]
+        - name: embed
+          model: nomic-embed-text-v1-GGUF
+          tags: [finance]
+          ctxSize: 2048
+    asserts:
+      - matchRegex:
+          path: data["engine-0.json"]
+          pattern: '"recipe": "whispercpp",\n  "recipe_options": \{\n    "auto_update": false\n  \}'
+      - matchRegex:
+          path: data["engine-1.json"]
+          pattern: '"labels": \[\n    "embeddings"\n  \],'
+      - matchRegex:
+          path: data["engine-1.json"]
+          pattern: '"ctx_size": 8192,\n    "llamacpp_args": "--cache-ram 0 --no-cache-idle-slots --parallel 4"'
+
+  - it: refuses a context for an engine whose recipe takes none
+    template: download.yaml
+    set:
+      models:
+        - name: Whisper-Tiny
+          recipe: whispercpp
+          checkpoints:
+            main:
+              checkpoint: ggerganov/whisper.cpp:ggml-tiny.bin
+              files:
+                ggml-tiny.bin: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        - name: Qwen3-0.6B
+          recipe: llamacpp
+          checkpoints:
+            main:
+              checkpoint: unsloth/Qwen3-0.6B-GGUF:Q4_0
+              files:
+                Qwen3-0.6B-Q4_0.gguf: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      engines:
+        - name: speech
+          model: Whisper-Tiny
+          tags: [finance]
+          ctxSize: 4096
+        - name: chat
+          model: Qwen3-0.6B
+          tags: [finance]
+    asserts:
+      - failedTemplate:
+          errorPattern: "engine speech sets ctxSize, but its model's recipe, whispercpp, takes no context size"
+
+  - it: needs a context for an engine whose recipe takes one
+    template: download.yaml
+    set:
+      engines:
+        - name: chat
+          model: Qwen3-0.6B
+          tags: [finance]
+    asserts:
+      - failedTemplate:
+          errorPattern: "engine chat needs ctxSize: its model's recipe, llamacpp, takes a context size"
+
   - it: refuses a model whose own arguments set the engines' slots
     template: download.yaml
     set:

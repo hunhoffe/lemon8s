@@ -72,7 +72,7 @@ Lemonnetes aims to run on any host Lemonade serves from, with a GPU, an NPU, or 
 
 ### Several hosts
 
-- **What it is:** the rest of several hosts, beyond the chart's `hosts`, which already serves from several hosts behind one gateway with models shared over the LAN. Hosts join and leave with one command; admins set each host's trust and owner labels, checked against the owner's clearance; a workstation's owner consents at join; and a conformance check keeps engines off a host until it passes.
+- **What it is:** the rest of several hosts, beyond the chart's `hosts`, which already serves from several hosts behind one gateway with models shared over the LAN. Hosts join and leave with one command; admins set each host's trust and owner labels, checked against the owner's clearance; a workstation's owner consents at join; a conformance check keeps engines off a host until it passes; and every recipe the chart serves on one host served across hosts too, where `hosts` takes `llamacpp` models only.
 - **Why:** one host is a single point of failure, and one host's GPU memory caps a team's engines: a Strix Halo's 62.5 GiB of GTT fits three Qwen3-30B-A3B engines, each taking 4 requests of 8,192 tokens. On the prototype, one such engine took 19.4 GiB of GTT (in Docker, one run), so three take 58.2 GiB (derived).
 - **Evidence:** on the prototype, with two Strix Halos over 1 GbE, a new host answered its first request 180 s after its join, 158.5 s of it pulling a 17.4 GB model from a peer ([more in the proposal](docs/proposals/several-hosts.md#the-evidence)).
 - **Brought in by:** a second host joining.
@@ -117,9 +117,9 @@ Lemonnetes aims to run on any host Lemonade serves from, with a GPU, an NPU, or 
 
 ### More routes
 
-- **What it is:** `/v1/completions` and embeddings, for Continue's autocomplete and indexing; reranking, speech, and images, as label-checked routes with an engine per label; and CORS for Open WebUI's direct connections.
+- **What it is:** `/v1/completions`, for Continue's autocomplete; Lemonade's routes that take an image, such as image edits; streamed speech; and CORS for Open WebUI's direct connections.
 - **Why:** clients a team uses need them.
-- **Evidence:** on the prototype, embedding, reranking, speech, and image engines answered from a pod.
+- **Evidence:** Lemonade 2026.48.3 serves each of them: `/v1/completions`, image edits, variations, and upscaling, and speech streamed as it's made.
 - **Brought in by:** a client a team uses needing the route.
 
 ### Models larger than one host
