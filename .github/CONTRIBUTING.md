@@ -37,9 +37,70 @@ Before you ask for review, check your change the way reviewers will:
 
 ## Tests
 
-Every pull request runs [the checks](workflows/check.yml): spelling, Markdown, and links; Python lint and format; the chart's lint, schema, with every model in its [catalog](../deploy/chart/lemonnetes/catalog.yaml), and [unit tests](../deploy/chart/lemonnetes/tests), run offline in the agents workspace's image without its Claude Code, so an agent there can run them too, its alerts' and the dashboard's queries' tests, and the monitoring stack's recording rules', in promtool, and that the image's Helm and typos are the versions CI runs, and until February 2027 its lint and render with Helm 3; the Rust crates' format, lints, and tests, control's and the CLI's also against a kind cluster, and the CLI's natively on Windows, on x64 and Arm, their licenses, advisories, and notices, and that the chart's custom resource definitions are the ones control defines; the workflows and scripts, with actionlint, shellcheck, and [zizmor](https://docs.zizmor.sh/); and Lemonade's [comment check](https://github.com/lemonade-sdk/lemonade/blob/main/tools/check_comment_slop.py) on the lines a pull request changes. The chart must render the same twice with `apiKey.existingSecret` set, as GitOps users need; without it, each render generates new keys. Among other things, zizmor refuses triggers, such as `pull_request_target`, that run with the repository's secrets on events outsiders can start. On the CPU, the end-to-end tests below and a check that the chart's NetworkPolicy keeps other pods out run on Linux in K3s, kind, k0s, minikube, RKE2, and kubeadm, each started by [cluster.sh](scripts/cluster.sh), and on Windows in [Rancher Desktop](https://rancherdesktop.io). Each job also builds the gateway and the `l8s` CLI, loads the gateway's image with [load-image.sh](scripts/load-image.sh) (for Windows, a Linux job builds the image and the Windows CLI, and the Windows job loads the image into Rancher Desktop with `nerdctl`), installs it with the chat engines in [gateway.yaml](../tests/e2e/gateway.yaml) and Lemonade's other engines in [engines.json](../tests/e2e/engines.json), adds people with `l8s user add`, issues keys with `l8s key create` as a member of `l8s:operators`, reaches the gateway with `l8s env` and, without a load balancer, `l8s forward`, and runs [the gateway's tests](../tests/e2e/test_gateway.py) and, with agent-sandbox installed, [the tools' tests](../tests/e2e/test_tools.py) through it over TLS, with the certificate from cert-manager on kind and from the chart's own self-signed certificate elsewhere. On K3s, the gateway is reached through K3s's built-in load balancer at the host's address, and on k0s a namespace admin installs the chart, after a cluster admin applies its cluster-scoped objects, as the playbook's second install path says, and then installs it once more without the gateway, with `--skip-crds` and `gateway.enabled=false` alone. That check removes the policy to prove other pods then get through, and restores it before the tests. A second check applies the [playbook's](../docs/playbooks/lemonade-on-kubernetes.md#collect-its-metrics) metrics NetworkPolicy as written: a pod it admits must read `/metrics`, and another pod in its namespace must stay out. Then each of these jobs runs the [agents playbook](../docs/playbooks/agents-with-coder.md)'s demo, [demo.sh](../deploy/coder/demo.sh), as a person does, but with [a small workspace](../tests/e2e/workspace) of its own in place of Claude Code's, since CI doesn't build or run Claude Code. From that workspace, with a person's key, a streamed request with a tool to the gateway's Messages API, as an agent sends it, must get its answer, and the internet and Lemonade's pod must stay out of reach. On kind, the job then installs Open WebUI as the [Connect apps](../docs/playbooks/connect-apps.md#open-webui) playbook says, gets a streamed answer through its API, checks that its model connections and its MCP client trust only the gateway's CA, and checks that its pod reaches the gateway, but not the internet or Lemonade's pod. On kind and on Windows, the job then installs Prometheus and Perses with the [dashboards playbook](../docs/playbooks/dashboards.md)'s commands as written, with [dashboards.sh](scripts/dashboards.sh), and each query of the dashboard Perses loaded must answer through Perses as its panel needs, reading only metrics Prometheus knows: a graph's must return data, a stat's one number, and the tables of what's wrong one row reading None, since CI's cluster is healthy; the queries of the GPU and the host's sensors need only succeed, since runners have neither, as do the one for restarts and the percentiles and shares, which have no requests to measure once the stack is up. A query that reads the View is checked for each of its five values, every pod cAdvisor reports must have a scope, and no series stored in the workspaces', sandboxes', or Open WebUI's namespaces may carry a label beyond a short allowlist, so no pod, owner, or Job name. Two more jobs run the install steps as written, with the pull request's chart, on the CPU, and check the model's answer: the README's [Try it](../README.md#try-it), its Linux steps on K3s, and its Windows steps in PowerShell, in Rancher Desktop, with the image and CLI that the Windows build job makes. The tests marked `slow`, which download more than 1 GB, such as image generation's model, run on K3s only. Windows installs every engine but Kokoro, the largest, and has whisper.cpp transcribe a recording in [speech.wav](../tests/e2e/speech.wav) in place of Kokoro's speech, to stay within its time limit; the Linux jobs on one host run them all, and the job across hosts runs the `llamacpp` ones, chat, embeddings, and rerank, where its hosts.yaml places them. A third runs the [demo playbook](../docs/playbooks/run-the-demo.md)'s steps as written, on the CPU, on kind: it checks Open WebUI's answer, a program the code runner runs through `/mcp` with a person's key, and `demo.sh` reaching the gateway from its workspace. A pull request can merge once the **Checks** job passes, which needs all of these. Each pull request also runs the [Release](workflows/release.yml) workflow's dry run, which builds what a release publishes and publishes nothing: the gateway's image for amd64 and arm64, the CLI for Linux, macOS, and Windows, each on amd64 and arm64, and the third-party notices. It builds each twice, on different runners, and fails unless both match byte for byte, as a release needs, and it runs each CLI on its own platform. On your first pull request, the checks start once a maintainer approves them.
+A pull request can merge once the **Checks** job passes, which needs every check under the next three headings. On your first pull request, the checks start once a maintainer approves them.
 
-Every week, and whenever `main`'s values.yaml changes, [a scan](workflows/scan.yml) checks the chart's Lemonade image with Trivy and lists its HIGH and CRITICAL vulnerabilities that have a fix on the repository's **Security** tab. On a pull request that changes the chart's values or its test values, the scan fails on any such vulnerability instead, since a fork's read-only token can't upload results.
+### What every pull request runs
+
+[The checks](workflows/check.yml) run:
+
+- **Text:** spelling, Markdown, and links, and Lemonade's [comment check](https://github.com/lemonade-sdk/lemonade/blob/main/tools/check_comment_slop.py) on the lines a pull request changes.
+- **Python:** lint and format.
+- **Workflows and scripts:** actionlint, shellcheck, and [zizmor](https://docs.zizmor.sh/), which, among other things, refuses triggers, such as `pull_request_target`, that run with the repository's secrets on events outsiders can start.
+- **The chart:**
+  - lint, and the schema, with every model in its [catalog](../deploy/chart/lemonnetes/catalog.yaml);
+  - [unit tests](../deploy/chart/lemonnetes/tests), run offline in the agents workspace's image without its Claude Code, so an agent there can run them too, and a check that the image's Helm and typos are the versions CI runs;
+  - its alerts' and the dashboard's queries' tests, and the monitoring stack's recording rules', in promtool;
+  - two renders with `apiKey.existingSecret` set, which must match, as GitOps users need; without it, each render generates new keys;
+  - until February 2027, its lint and render with Helm 3.
+- **The Rust crates:** format, lints, and tests, control's and the CLI's also against a kind cluster, and the CLI's natively on Windows, on x64 and Arm; their licenses, advisories, and notices; and that the chart's custom resource definitions are the ones control defines.
+
+### The end-to-end tests, on the CPU
+
+On Linux in K3s, kind, k0s, minikube, RKE2, kubeadm, and across hosts in k3d, each started by [cluster.sh](scripts/cluster.sh), and on Windows in [Rancher Desktop](https://rancherdesktop.io), each job:
+
+1. builds the gateway and the `l8s` CLI, and loads the gateway's image with [load-image.sh](scripts/load-image.sh) (for Windows, a Linux job builds the image and the Windows CLI, and the Windows job loads the image into Rancher Desktop with `nerdctl`);
+2. installs it with the chat engines in [gateway.yaml](../tests/e2e/gateway.yaml) and Lemonade's other engines in [engines.json](../tests/e2e/engines.json);
+3. adds people with `l8s user add`, and issues keys with `l8s key create` as a member of `l8s:operators`;
+4. reaches the gateway with `l8s env` and, without a load balancer, `l8s forward`;
+5. checks that the chart's NetworkPolicy keeps other pods out, removing the policy to prove other pods then get through and restoring it before the tests, and applies the [playbook's](../docs/playbooks/lemonade-on-kubernetes.md#collect-its-metrics) metrics NetworkPolicy as written: a pod it admits must read `/metrics`, and another pod in its namespace must stay out;
+6. runs [the gateway's tests](../tests/e2e/test_gateway.py) and, with agent-sandbox installed, [the tools' tests](../tests/e2e/test_tools.py), through the gateway over TLS;
+7. runs the [agents playbook](../docs/playbooks/agents-with-coder.md)'s demo, [demo.sh](../deploy/coder/demo.sh), as a person does, but with [a small workspace](../tests/e2e/workspace) of its own in place of Claude Code's, since CI doesn't build or run Claude Code: from that workspace, with a person's key, a streamed request with a tool to the gateway's Messages API, as an agent sends it, must get its answer, and the internet and Lemonade's pod must stay out of reach.
+
+| Cluster | The gateway's certificate | Also |
+| --- | --- | --- |
+| K3s | The chart's own, self-signed | The gateway through K3s's built-in load balancer at the host's address; the tests after an upgrade from the base branch's chart, as [Run the checks yourself](#run-the-checks-yourself) describes; the tests marked `slow`, which download more than 1 GB, such as image generation's model |
+| kind | cert-manager's | Open WebUI and the dashboards, below |
+| k0s | The chart's own | A namespace admin installs the chart, after a cluster admin applies its cluster-scoped objects, as the playbook's second install path says, and then installs it once more without the gateway, with `--skip-crds` and `gateway.enabled=false` alone |
+| minikube, RKE2, and kubeadm | The chart's own | — |
+| Several hosts, in k3d | The chart's own | Only the `llamacpp` engines' tests, chat, embeddings, and rerank, where its hosts.yaml places them |
+| Rancher Desktop, on Windows | The chart's own | Every engine but Kokoro, the largest, with whisper.cpp transcribing a recording in [speech.wav](../tests/e2e/speech.wav) in place of Kokoro's speech, to stay within its time limit; the dashboards, below |
+
+The other Linux jobs on one host run every engine's tests.
+
+- **Open WebUI, on kind:** the job installs it as the [Connect apps](../docs/playbooks/connect-apps.md#open-webui) playbook says, gets a streamed answer through its API, checks that its model connections and its MCP client trust only the gateway's CA, and checks that its pod reaches the gateway, but not the internet or Lemonade's pod.
+- **The dashboards, on kind and on Windows:** the job installs Prometheus and Perses with the [dashboards playbook](../docs/playbooks/dashboards.md)'s commands as written, with [dashboards.sh](scripts/dashboards.sh), and each query of the dashboard Perses loaded must answer through Perses as its panel needs, reading only metrics Prometheus knows:
+  - a graph's must return data, a stat's one number, and the tables of what's wrong one row reading None, since CI's cluster is healthy;
+  - the queries of the GPU and the host's sensors need only succeed, since runners have neither, as do the one for restarts and the percentiles and shares, which have no requests to measure once the stack is up;
+  - a query that reads the View is checked for each of its five values;
+  - every pod cAdvisor reports must have a scope;
+  - no series stored in the workspaces', sandboxes', or Open WebUI's namespaces may carry a label beyond a short allowlist, so no pod, owner, or Job name.
+
+### The install steps as written
+
+Three more jobs run install steps as written, with the pull request's chart, on the CPU:
+
+- the README's [Try it](../README.md#try-it), its Linux steps on K3s, and its Windows steps in PowerShell, in Rancher Desktop, with the image and CLI that the Windows build job makes, each checking the model's answer;
+- the [demo playbook](../docs/playbooks/run-the-demo.md)'s steps, on kind: Open WebUI's answer, a program the code runner runs through `/mcp` with a person's key, and `demo.sh` reaching the gateway from its workspace.
+
+### The release's dry run
+
+Each pull request also runs the [Release](workflows/release.yml) workflow's dry run, which builds what a release publishes and publishes nothing: the gateway's and the docs fetcher's images for amd64 and arm64, the CLI for Linux, macOS, and Windows, each on amd64 and arm64, and the third-party notices. It builds each twice, on different runners, and fails unless both match byte for byte, as a release needs, and it runs each CLI on its own platform.
+
+### Every week
+
+Every week, and whenever `main`'s values.yaml or the chart's test values change, [a scan](workflows/scan.yml) checks every image the chart runs with every value set and with several hosts, with Trivy, and lists their HIGH and CRITICAL vulnerabilities that have a fix on the repository's **Security** tab. The gateway's and the docs fetcher's images, which `main`'s values.yaml leaves empty, are scanned when a release builds them. On a pull request that changes those values, the scan fails on any such vulnerability instead, since a fork's read-only token can't upload results.
+
+### Run the checks yourself
 
 To run the checks yourself, you need Docker, kubectl, [kind](https://kind.sigs.k8s.io) 0.33.0, [Helm](https://helm.sh/docs/intro/install/) 4.3.2, Python 3.12, `jq`, and `openssl`; none needs a GPU. Run the commands below in one shell, from the repository's root. `pin` prints the image or URL CI uses, from check.yml or the file you name, so they stay in step with CI. Set up, then check spelling, Python, Markdown, and links, with the versions check.yml's actions run:
 
@@ -87,8 +148,6 @@ docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD/
   l8s-workspace-tools helm unittest lemonnetes
 ```
 
-Turning a chart value off must never need `null`: an upgrade with `--reset-then-reuse-values` drops a `null` that overrides a stored value, and the chart's default comes back, so use 0, `false`, or an empty string.
-
 The workflows and scripts:
 
 ```bash
@@ -98,7 +157,7 @@ docker run --rm -v "$PWD:/repo" -w /repo --entrypoint shellcheck "$(pin docker.i
 docker run --rm -v "$PWD:/repo:ro" -w /repo "$(pin ghcr.io/zizmorcore/zizmor:)" --offline .
 ```
 
-In K3s, the end-to-end tests run after an upgrade: the job installs the base branch's chart, downloads a model, applies the pull request's custom resource definitions, and upgrades to its chart, with the gateway, using the [playbook's](../docs/playbooks/lemonade-on-kubernetes.md#change-a-setting) command for running on the CPU only. It then installs the PodMonitor CRD and turns on the chart's PodMonitor with the playbook's command. After the tests, it rolls back, upgrades again, uninstalls, and installs again, checking that the model stays on its volume throughout and the keys stay the same until the uninstall. So a chart change must keep what an install of `main`'s chart relies on: the values `main` accepts, the selector labels, the PersistentVolumeClaim's name, and the Secret's name and keys. A change that has to break one of these starts with an issue. To try an upgrade yourself, in a test cluster with a namespace `lemonade` labeled `pod-security.kubernetes.io/enforce=restricted`, as the run on kind below makes it:
+In K3s, the end-to-end tests run after an upgrade: the job installs the base branch's chart, downloads a model, applies the pull request's custom resource definitions, and upgrades to its chart, with the gateway, using the [playbook's](../docs/playbooks/lemonade-on-kubernetes.md#change-a-setting) command for running on the CPU only. It then installs the PodMonitor CRD and turns on the chart's PodMonitor with the playbook's command. After the tests, it rolls back, upgrades again, uninstalls, and installs again, checking that the model stays on its volume throughout and the keys stay the same until the uninstall. To try an upgrade yourself, in a test cluster with a namespace `lemonade` labeled `pod-security.kubernetes.io/enforce=restricted`, as the run on kind below makes it:
 
 ```bash
 base=$(mktemp -d)
@@ -108,8 +167,6 @@ kubectl -n lemonade rollout status deploy/lemonade --timeout=15m
 kubectl apply --server-side --force-conflicts --field-manager=helm -f deploy/chart/lemonnetes/crds/
 helm -n lemonade upgrade lemonade deploy/chart/lemonnetes --reset-then-reuse-values --set "devices.amd\.com/gpu=0" --set backend=cpu --set gateway.enabled=false
 ```
-
-Lemonnetes supports Kubernetes 1.35 to 1.37. CI runs 1.35 on kind and 1.37 everywhere else, and checks the chart against 1.35, 1.36, and 1.37, so use only APIs that 1.35 serves. The chart's `kubeVersion` refuses older clusters.
 
 The end-to-end tests in [`tests/e2e`](../tests/e2e) run against a live install. They unload every model, so use a test install. Each test has 10 minutes: past that, pytest prints every thread's stack and ends the run. Each failure prints as it happens, and again in pytest's summary, so a timeout doesn't lose it. Against the README's install on a GPU, through a port-forward to Lemonade's pod with its own key, as below, pass the backend and the model it declares:
 
@@ -205,7 +262,25 @@ The chart's [custom resource definitions](../deploy/chart/lemonnetes/crds) are c
 
 Install or upgrade with the backend you mean to test, such as `--set backend=vulkan`, and pass the same name to `--backend`. CI runs the end-to-end tests only on the CPU, so a pull request that changes the chart should also state which GPU backends and hardware they passed on. If you have no GPU to test on, say so, and a maintainer will run them.
 
-Dependabot updates the actions, the test requirements, the Rust crates, and Lemonade's image in [values.yaml](../deploy/chart/lemonnetes/values.yaml), its tag and digest together. The other pins, such as the zizmor, Trivy, and yq images and the cargo-deny and cargo-about releases in [check.yml](workflows/check.yml) and [scan.yml](workflows/scan.yml), Helm, BuildKit, syft, the registry image, and Xcode in [release.yml](workflows/release.yml), Rust in rust-toolchain.toml and in the gateway's Dockerfile, the Dockerfile's zig, cargo-zigbuild, cargo-auditable, and cargo-about, Helm, typos, and Claude Code in the agents workspace's [Dockerfile](../deploy/coder/claude-code/Dockerfile), and the versions in [cluster.sh](scripts/cluster.sh), the [end-to-end action](actions/e2e-cpu/action.yml), the README, [Connect apps](../docs/playbooks/connect-apps.md), with Open WebUI's image in its [values](../deploy/open-webui/values.yaml), and the [dashboards playbook](../docs/playbooks/dashboards.md), with its images' digests in [deploy/monitoring](../deploy/monitoring), are updated by hand, along with the checksum or digest beside each. A new Rust or zig, or a new MinGW-w64 or GCC in the Dockerfile's Debian, also updates the versions and license texts in [about.hbs](../crates/about.hbs). Keep kind, the schema check, and the chart's `kubeVersion` on the oldest supported Kubernetes.
+### Rules for chart changes
+
+- **Never need `null` to turn a value off.** An upgrade with `--reset-then-reuse-values` drops a `null` that overrides a stored value, and the chart's default comes back, so use 0, `false`, or an empty string.
+- **Keep what an install of `main`'s chart relies on:** the values `main` accepts, the selector labels, the PersistentVolumeClaim's name, and the Secret's name and keys, as the upgrade test on K3s checks. A change that has to break one of these starts with an issue.
+- **Use only APIs that Kubernetes 1.35 serves.** Lemonnetes supports Kubernetes 1.35 to 1.37. CI runs 1.35 on kind and 1.37 everywhere else, and checks the chart against 1.35, 1.36, and 1.37. The chart's `kubeVersion` refuses older clusters.
+
+### Pinned versions
+
+| Updated by | Pins |
+| --- | --- |
+| Dependabot | The actions; the test requirements and the docs fetcher's; the Rust crates and the toolchain in rust-toolchain.toml; the base images of the Dockerfiles in crates, deploy/coder/claude-code, deploy/docs-fetch, and tests/e2e/workspace; Lemonade's image in [values.yaml](../deploy/chart/lemonnetes/values.yaml), its tag and digest together; and the agents template's Terraform providers |
+| Hand, in [check.yml](workflows/check.yml) and [scan.yml](workflows/scan.yml) | The zizmor, Trivy, and yq images, Helm, and the cargo-deny and cargo-about releases |
+| Hand, in [release.yml](workflows/release.yml) | Helm, BuildKit, syft, the registry image, and Xcode |
+| Hand, in the gateway's [Dockerfile](../crates/Dockerfile) | Rust's version, `RUSTUP_TOOLCHAIN`, with each Dependabot bump of rust-toolchain.toml; zig, cargo-zigbuild, cargo-auditable, which the macOS build also installs, and cargo-about |
+| Hand, in the agents workspace's [Dockerfile](../deploy/coder/claude-code/Dockerfile) | Helm, typos, and Claude Code |
+| Hand, in [sources.txt](../deploy/docs-fetch/sources.txt) | The sources of the docs fetcher's copyleft code, with each change of its lxml or base image; the Release workflow fails until they match |
+| Hand, elsewhere | The versions in [cluster.sh](scripts/cluster.sh), the [end-to-end action](actions/e2e-cpu/action.yml), the CLI's [install.rs](../crates/cli/src/install.rs), the README, the playbooks, with Open WebUI's image in its [values](../deploy/open-webui/values.yaml), and the dashboards' images in [deploy/monitoring](../deploy/monitoring) |
+
+Each pin by hand changes with the checksum or digest beside it. A new Rust or zig, or a new MinGW-w64 or GCC in the Dockerfile's Debian, also updates the versions and license texts in [about.hbs](../crates/about.hbs). Keep kind, the schema check, and the chart's `kubeVersion` on the oldest supported Kubernetes.
 
 Admins release from the browser, as [RELEASING.md](RELEASING.md) describes. Once the chart's version is an alpha, every pull request checks that the README and the playbook install that version, of the chart and of the CLI.
 
