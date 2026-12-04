@@ -112,6 +112,13 @@ Without a GPU, take [On one host](#on-one-host), with two changes: install with 
 
 On Windows, Lemonnetes runs on the CPU in Rancher Desktop, as the README's [Try it](../../README.md#try-it) says, so take [On the CPU](#on-the-cpu). The install and step 5 work there with their PowerShell commands, and `demo.sh` and steps 3, 4, 6, and 7 in Git Bash, with `--distribution rancher-desktop` for `demo.sh`. Every pull request runs the README's Windows steps, `demo.sh`, and the code runner's tests in Rancher Desktop, but not this playbook's steps as written. The dashboard's GPU graphs stay empty, and the coding task needs the GPU's model. A Windows host can't join several hosts with a GPU, since WSL2 gives pods none.
 
+## The demo's settings
+
+- **Model:** Qwen3.6-35B-A3B, unsloth's UD-Q4_K_XL GGUF with its F16 `mmproj` file, pinned by the chart's [catalog](../../deploy/chart/lemonnetes/catalog.yaml).
+- **Engines:** two, `qwen-1` and `qwen-2`, one on each of two hosts, for keys with no tags, each with a `ctxSize` of 32,768 and `engineParallel` 1, as step 1 sets them.
+- **Claude Code:** the release the workspace's [Dockerfile](../../deploy/coder/claude-code/Dockerfile) pins, with each answer capped at 4,096 tokens, the template's `max_output_tokens`, and its context, `context_tokens`, at the engine's `ctxSize`.
+- **Docs fetcher:** its hosts `kubernetes.io`, `helm.sh`, and `docs.github.com`.
+
 ## Troubleshooting
 
 **`l8s forward` says another service answers on its port.** If the computer also runs K3s's load balancer for a gateway on port 13308, connections to `localhost:13308` reach that gateway instead. Give `l8s forward --port` another port, and `l8s env --gateway-url https://localhost:<port>/v1` the same one.
