@@ -1021,7 +1021,7 @@ tests:
         template: gateway.yaml
         documentIndex: 3
 
-  - it: runs the gateway locked down, ready over HTTPS and live on a port of its own, Guaranteed, and with its priority
+  - it: runs the gateway locked down, ready over HTTPS and live on a port of its own, requesting near its use within its limits, and with its priority
     template: gateway.yaml
     documentIndex: 3
     asserts:
@@ -1052,7 +1052,7 @@ tests:
           value: {cpu: "1", memory: 1Gi}
       - equal:
           path: spec.template.spec.containers[0].resources.requests
-          value: {cpu: "1", memory: 1Gi}
+          value: {cpu: 100m, memory: 128Mi}
       - equal:
           path: spec.template.spec.priorityClassName
           value: l8s-lemonade-lemonade-100000

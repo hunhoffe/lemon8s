@@ -47,6 +47,14 @@
               "source": {
                 "type": "string"
               },
+              "weightsMiB": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "kvCacheKiBPerToken": {
+                "type": "integer",
+                "minimum": 0
+              },
               "approvedFor": {
                 "type": "array",
                 "items": {
