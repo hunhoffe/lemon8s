@@ -200,8 +200,7 @@ def declared_engines() -> set[str] | None:
 def pytest_collection_modifyitems(
     config: pytest.Config, items: list[pytest.Item]
 ) -> None:
-    # A hung test fails with its name and its threads' stacks, in time for the job to report it;
-    # a thread, unlike a signal, also ends one on Windows.
+    # A thread, unlike a signal, also ends a hung test on Windows.
     for item in items:
         if item.get_closest_marker("timeout") is None:
             item.add_marker(pytest.mark.timeout(600, method="thread"))
@@ -218,6 +217,12 @@ def pytest_collection_modifyitems(
     if missing:
         config.hook.pytest_deselected(items=missing)
         items[:] = [item for item in items if item not in missing]
+
+
+def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    # A timeout ends the run before pytest's summary, so each failure also prints when it happens.
+    if report.failed:
+        print(f"\n{report.nodeid}\n{report.longreprtext}", flush=True)
 
 
 @pytest.fixture(scope="session")
