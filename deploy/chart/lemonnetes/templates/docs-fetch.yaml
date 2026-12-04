@@ -120,7 +120,7 @@ spec:
         - port: proxy
   egress:
     {{- include "l8s.clusterDNS" . | nindent 4 }}
-    {{- $excluded := .Values.tools.docsFetch.proxy.excludedCIDRs | default list }}
+    {{- $excluded := .Values.egress.excludedCIDRs | default list }}
     - to:
         {{- range $all := list "0.0.0.0/0" "::/0" }}
         - ipBlock:
