@@ -97,6 +97,14 @@ impl Control {
         ]
     }
 
+    /// Whether `key`'s session may use the tools at all now: its label still within its person's
+    /// clearance, as for listing models. Returns the label.
+    pub fn check_tools(&self, key: &KeyHash) -> Result<Label, ErrorReply> {
+        let holder = self.holder(key)?;
+        policy::within_clearance(&holder.label, &Label::new(&holder.user.spec.clearance))?;
+        Ok(holder.label)
+    }
+
     /// Whether `key`'s session may call `tool` now, audited: its label within its person's
     /// clearance, and the tool served and approved for each of its tags. Returns the label.
     pub fn check_tool(&self, key: &KeyHash, tool: &Name) -> Result<Label, ErrorReply> {
