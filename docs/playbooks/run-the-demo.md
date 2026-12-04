@@ -17,13 +17,13 @@ Every request goes through the gateway, with the person's own key, to Lemonade o
 
 Run these on the K3s server, from a clone of the repository at the release's tag, as the agents playbook's [Run the demo](agents-with-coder.md#run-the-demo) makes.
 
-1. Download the `l8s` CLI, as the README's [Try it](../../README.md#try-it) does. Then install Lemonnetes on the hosts, as [Run it on several hosts](several-hosts.md) steps 1 to 6 do, with these `models`, `engines`, and `engineParallel` in step 5's values. Name your nodes, from `kubectl get nodes`, in place of `workstation-1` and `workstation-2`:
+1. Download the `l8s` CLI, as the README's [Try it](../../README.md#try-it) does. Then install Lemonnetes on the hosts, as [Run it on several hosts](several-hosts.md) steps 1 to 6 do, with these `models`, `engines`, and `engineParallel` in step 5's values. Name your nodes, from `kubectl get nodes`, in place of `host-2` and `host-3`:
 
    ```yaml
    models: [Qwen3.6-35B-A3B]
    engines:
-     - {name: qwen-1, model: Qwen3.6-35B-A3B, tags: [], ctxSize: 32768, host: workstation-1}
-     - {name: qwen-2, model: Qwen3.6-35B-A3B, tags: [], ctxSize: 32768, host: workstation-2}
+     - {name: qwen-1, model: Qwen3.6-35B-A3B, tags: [], ctxSize: 32768, host: host-2}
+     - {name: qwen-2, model: Qwen3.6-35B-A3B, tags: [], ctxSize: 32768, host: host-3}
    engineParallel: 1
    ```
 
@@ -31,7 +31,7 @@ Run these on the K3s server, from a clone of the repository at the release's tag
 2. Put the same `models`, `engines`, and `engineParallel` in [demo.yaml](../../deploy/coder/demo.yaml), since the demo's script replaces the release's engines with its own. Then run the script with the first engine's host. It installs Coder, makes ana its first user, gives ana a Lemonnetes User and a key, and creates ana's workspace, `demo`, with each answer capped at 4,096 tokens, the template's `max_output_tokens`, and Claude Code's context, `context_tokens`, at the engine's `ctxSize`:
 
    ```bash
-   deploy/coder/demo.sh --distribution k3s --release lemonade --host workstation-1
+   deploy/coder/demo.sh --distribution k3s --release lemonade --host host-2
    ```
 
 3. Turn on the code runner: install agent-sandbox, as [Give keys shared tools](shared-tools.md#turn-tools-on) step 1 does, then turn tools on without tags, so they serve keys with no tags, such as ana's:
