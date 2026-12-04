@@ -192,6 +192,73 @@ function Wait-Http {
     }
 }
 
+function Install-SpikeService {
+    <#
+    .SYNOPSIS
+    Runs $Executable as a Windows service through WinSW, since K3s has no service mode of its own (k3s-io/k3s#9298),
+    and starts it. A process a step starts doesn't outlive the step; a service does.
+
+    .DESCRIPTION
+    The service's stdout and stderr go to $env:RUNNER_TEMP\<Name>.out.log and <Name>.err.log, and WinSW's own record
+    of the process, with its exit code, to <Name>.wrapper.log. It runs as LocalSystem, in the workspace, so K3s keeps
+    its data and kubeconfig on the workspace's drive.
+    #>
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][string]$Executable,
+        [string[]]$Arguments
+    )
+    $dir = Join-Path 'C:\l8s\services' $Name
+    $wrapper = Join-Path $dir "$Name.exe"
+    Get-Pinned -Uri "https://github.com/winsw/winsw/releases/download/$env:WINSW_VERSION/WinSW-x64.exe" -Sha256 $env:WINSW_SHA256 -OutFile $wrapper
+    $quoted = foreach ($argument in $Arguments) { if ($argument -match '\s') { "`"$argument`"" } else { $argument } }
+    $xml = [Security.SecurityElement]
+    @(
+        '<service>'
+        "  <id>$Name</id>"
+        "  <name>$Name</name>"
+        "  <description>The Windows node spike's $Name</description>"
+        "  <executable>$($xml::Escape($Executable))</executable>"
+        "  <arguments>$($xml::Escape($quoted -join ' '))</arguments>"
+        "  <workingdirectory>$($xml::Escape($env:GITHUB_WORKSPACE))</workingdirectory>"
+        "  <logpath>$($xml::Escape($env:RUNNER_TEMP))</logpath>"
+        '  <log mode="append"/>'
+        '  <onfailure action="none"/>'
+        '  <stoptimeout>15 sec</stoptimeout>'
+        '</service>'
+    ) | Set-Content -Encoding utf8NoBOM (Join-Path $dir "$Name.xml")
+    Invoke-Checked $wrapper install | Out-Null
+    Invoke-Checked $wrapper start | Out-Null
+    Assert-SpikeService $Name
+}
+
+function Assert-SpikeService {
+    <#
+    .SYNOPSIS
+    Throws, with WinSW's record and the last lines the service wrote, unless the service is running.
+    #>
+    param([Parameter(Mandatory)][string]$Name)
+    $status = (Get-Service -Name $Name -ErrorAction SilentlyContinue).Status
+    if ($status -ne 'Running') {
+        $record = Get-Content -Tail 10 -ErrorAction SilentlyContinue (Join-Path $env:RUNNER_TEMP "$Name.wrapper.log")
+        $written = Get-Content -Tail 30 -ErrorAction SilentlyContinue (Join-Path $env:RUNNER_TEMP "$Name.err.log")
+        throw (@("the $Name service is $(if ($status) { $status } else { 'not installed' })", 'WinSW:') + $record + @('Its last lines:') + $written) -join "`n"
+    }
+    "the $Name service is running"
+}
+
+function Add-SpikeServiceEvidence {
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [int]$Tail = 150
+    )
+    Add-SpikeEvidence "The $Name service: its status, WinSW's record, and its last $Tail lines" {
+        "Status: $((Get-Service -Name $Name -ErrorAction SilentlyContinue).Status)"
+        Get-Content -Tail 20 -ErrorAction Continue (Join-Path $env:RUNNER_TEMP "$Name.wrapper.log")
+        Get-Content -Tail $Tail -ErrorAction Continue (Join-Path $env:RUNNER_TEMP "$Name.err.log")
+    }
+}
+
 function Install-Lemonade {
     <#
     .SYNOPSIS
@@ -231,8 +298,7 @@ function Start-ModelRegistry {
         http = @{ address = '127.0.0.1'; port = '5000' }
         log = @{ level = 'info' }
     } | ConvertTo-Json | Set-Content -Encoding utf8NoBOM $config
-    Start-Process -FilePath $zot -ArgumentList 'serve', $config -NoNewWindow `
-        -RedirectStandardOutput (Join-Path $env:RUNNER_TEMP 'zot.out.log') -RedirectStandardError (Join-Path $env:RUNNER_TEMP 'zot.log')
+    Install-SpikeService -Name zot -Executable $zot -Arguments 'serve', $config | Out-Null
     Wait-Http -Uri 'http://127.0.0.1:5000/v2/' -Seconds 60
 
     $push = 'C:\l8s\push'

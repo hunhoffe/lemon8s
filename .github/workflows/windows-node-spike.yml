@@ -29,6 +29,9 @@ env:
   MODEL_REF: 127.0.0.1:5000/models/qwen3-0.6b:q4_0
   UBUNTU_WSL_URL: https://cloud-images.ubuntu.com/wsl/releases/24.04/20240423/ubuntu-noble-wsl-amd64-wsl.rootfs.tar.gz
   UBUNTU_WSL_SHA256: 8251e27ffff381a4af5f41dcb94d867de3e0d9774a9241908ab34555d99315ea
+  # K3s has no Windows service mode, so WinSW runs k3s.exe and zot as services.
+  WINSW_VERSION: v2.12.0
+  WINSW_SHA256: 05b82d46ad331cc16bdc00de5c6332c1ef818df8ceefcd49c726553209b3a0da
 
 defaults:
   run:
@@ -168,15 +171,17 @@ jobs:
           Invoke-SpikeCheck "zot at 127.0.0.1:5000 holds $env:MODEL_FILE, pushed with ORAS" { Start-ModelRegistry }
 
       - &k3s-server
-        name: k3s.exe server, as K3s's Windows CI starts it
+        name: k3s.exe server, with K3s's Windows CI's flags, as a Windows service
         run: |
           Import-Module ./.github/windows-node-spike/spike.psm1
-          Invoke-SpikeCheck 'k3s.exe server starts and registers its node' {
-            Start-Process -FilePath "$env:RUNNER_TEMP\k3s\k3s.exe" -ArgumentList 'server', '--token=spike', '--disable=metrics-server' -NoNewWindow `
-              -RedirectStandardOutput "$env:RUNNER_TEMP\k3s.out.log" -RedirectStandardError "$env:RUNNER_TEMP\k3s.log"
+          Invoke-SpikeCheck 'The k3s.exe server service starts' {
+            Install-SpikeService -Name k3s-server -Executable "$env:RUNNER_TEMP\k3s\k3s.exe" -Arguments 'server', '--token=spike', '--disable=metrics-server'
+          }
+          Invoke-SpikeCheck 'k3s.exe server answers /readyz and registers its node' {
             $deadline = (Get-Date).AddMinutes(5)
-            while (-not ((Test-Path $K3sBin) -and (& $K3sBin kubectl get nodes -o name 2>$null))) {
-              if ((Get-Date) -gt $deadline) { throw 'no node after 5 minutes' }
+            while (-not ((Test-Path $K3sBin) -and (& $K3sBin kubectl get --raw /readyz 2>$null) -eq 'ok' -and (& $K3sBin kubectl get nodes -o name 2>$null))) {
+              Assert-SpikeService k3s-server | Out-Null
+              if ((Get-Date) -gt $deadline) { throw 'no ready API server with a node after 5 minutes' }
               Start-Sleep -Seconds 5
             }
             Invoke-Checked $K3sBin kubectl get nodes -o wide
@@ -189,6 +194,10 @@ jobs:
         run: |
           Import-Module ./.github/windows-node-spike/spike.psm1
           $model = 'extra.' + ($env:MODEL_FILE -replace '\.gguf$')
+          Invoke-SpikeCheck 'The k3s.exe server and zot services are still running' {
+            Assert-SpikeService k3s-server
+            Assert-SpikeService zot
+          }
           Invoke-SpikeCheck 'The HostProcess DaemonSet rolls out: an oras pull init container, then lemond.exe' {
             Get-SpikeManifest lemonade-hostprocess.yaml | Invoke-Checked $K3sBin kubectl apply -f -
             Invoke-Checked $K3sBin kubectl rollout status ds/lemonade-windows --timeout=10m
@@ -219,8 +228,8 @@ jobs:
           Add-SpikeEvidence 'The model init container, last 50 lines' { & $K3sBin kubectl logs ds/lemonade-windows -c model --tail=50 }
           Add-SpikeEvidence 'Events' { & $K3sBin kubectl get events -A --sort-by=.lastTimestamp }
           Add-SpikeEvidence 'HNS networks' { hnsdiag list networks }
-          Add-SpikeEvidence 'k3s.exe server, last 150 lines' { Get-Content -Tail 150 "$env:RUNNER_TEMP\k3s.log" }
-          Add-SpikeEvidence 'zot' { Get-Content -Tail 50 "$env:RUNNER_TEMP\zot.log" }
+          Add-SpikeServiceEvidence k3s-server
+          Add-SpikeServiceEvidence zot -Tail 50
           Write-SpikeSummary "2. k3s.exe single-node, Lemonade in a HostProcess pod, on $env:RUNNER_LABEL"
 
   windows-builds:
@@ -305,6 +314,7 @@ jobs:
           $l8s = "$env:RUNNER_TEMP\l8s\l8s.exe"
           $secrets = "$env:RUNNER_TEMP\secrets"
           New-Item -ItemType Directory -Force $secrets | Out-Null
+          Invoke-SpikeCheck 'The k3s.exe server service is still running' { Assert-SpikeService k3s-server }
           Invoke-SpikeCheck 'l8s crds: the four custom resource definitions, Established' {
             Invoke-Checked $l8s crds | Invoke-Checked $K3sBin kubectl apply --server-side -f -
             Invoke-Checked $K3sBin kubectl wait --for=condition=Established --timeout=1m `
@@ -383,6 +393,7 @@ jobs:
           $curl = "$env:ProgramFiles\Git\mingw64\bin\curl.exe"
           $body = "$env:RUNNER_TEMP\chat.json"
           Get-ChatBody Qwen3-0.6B | Set-Content -NoNewline -Path $body
+          Invoke-SpikeCheck 'The k3s.exe server service is still running' { Assert-SpikeService k3s-server }
           Invoke-SpikeCheck 'l8s user add alice' {
             Invoke-Checked $l8s user add alice
             Invoke-Checked $K3sBin kubectl -n lemonade get users.l8s.io alice -o name
@@ -422,7 +433,7 @@ jobs:
           Add-SpikeEvidence 'The gateway, last 100 lines' { & $K3sBin kubectl -n lemonade logs deploy/lemonade-gateway --tail=100 }
           Add-SpikeEvidence 'Lemonade, last 100 lines' { & $K3sBin kubectl -n lemonade logs deploy/lemonade --tail=100 }
           Add-SpikeEvidence 'Events' { & $K3sBin kubectl get events -A --sort-by=.lastTimestamp }
-          Add-SpikeEvidence 'k3s.exe server, last 150 lines' { Get-Content -Tail 150 "$env:RUNNER_TEMP\k3s.log" }
+          Add-SpikeServiceEvidence k3s-server
           Write-SpikeSummary "5. Lemonnetes natively on k3s.exe, no WSL and no Linux node, on $env:RUNNER_LABEL"
 
   mixed:
@@ -482,11 +493,18 @@ jobs:
             if (-not $test.TcpTestSucceeded) { throw "$($env:WSL_IP):6443 doesn't answer from this host" }
             "$($env:WSL_IP):6443 answers"
           }
+          Invoke-SpikeCheck "The k3s.exe agent service starts, with --server https://$($env:WSL_IP):6443 and --node-ip $env:WINDOWS_IP" {
+            Install-SpikeService -Name k3s-agent -Executable "$env:RUNNER_TEMP\k3s\k3s.exe" `
+              -Arguments 'agent', '--server', "https://$($env:WSL_IP):6443", '--token', 'spike', '--node-ip', $env:WINDOWS_IP
+          }
           Invoke-SpikeCheck 'k3s.exe agent registers a Windows node with the server in WSL2' {
-            Start-Process -FilePath "$env:RUNNER_TEMP\k3s\k3s.exe" -NoNewWindow `
-              -ArgumentList 'agent', '--server', "https://$($env:WSL_IP):6443", '--token', 'spike', '--node-ip', $env:WINDOWS_IP `
-              -RedirectStandardOutput "$env:RUNNER_TEMP\k3s-agent.out.log" -RedirectStandardError "$env:RUNNER_TEMP\k3s-agent.log"
-            Invoke-Checked wsl.exe -d $Distro -u root -e l8s-spike wait-node kubernetes.io/os=windows 600
+            $deadline = (Get-Date).AddMinutes(10)
+            while (-not (Invoke-Checked wsl.exe -d $Distro -u root -e k3s kubectl get nodes -l kubernetes.io/os=windows -o name)) {
+              Assert-SpikeService k3s-agent | Out-Null
+              if ((Get-Date) -gt $deadline) { throw 'no Windows node after 10 minutes, with the agent service still running' }
+              Start-Sleep -Seconds 5
+            }
+            Invoke-Checked wsl.exe -d $Distro -u root -e k3s kubectl get nodes -o wide
           }
           Invoke-SpikeCheck 'The Windows node is Ready, with flannel''s win-overlay network' -NonFatal {
             Invoke-Checked wsl.exe -d $Distro -u root -e k3s kubectl wait --for=condition=Ready node -l kubernetes.io/os=windows --timeout=5m
@@ -497,6 +515,10 @@ jobs:
           Import-Module ./.github/windows-node-spike/spike.psm1
           $model = 'extra.' + ($env:MODEL_FILE -replace '\.gguf$')
           $url = "http://$($env:WINDOWS_IP):13305/v1/chat/completions"
+          Invoke-SpikeCheck 'The k3s.exe agent and zot services are still running' {
+            Assert-SpikeService k3s-agent
+            Assert-SpikeService zot
+          }
           Invoke-SpikeCheck 'The HostProcess DaemonSet, applied on the Linux side, rolls out on the Windows node' {
             Get-SpikeManifest lemonade-hostprocess.yaml | Invoke-Checked wsl.exe -d $Distro -u root -e k3s kubectl apply -f -
             Invoke-Checked wsl.exe -d $Distro -u root -e k3s kubectl rollout status ds/lemonade-windows --timeout=15m
@@ -537,7 +559,7 @@ jobs:
             wsl.exe -d $Distro -u root -e ip -4 addr
             wsl.exe -d $Distro -u root -e ip -4 route
           }
-          Add-SpikeEvidence 'k3s.exe agent, last 150 lines' { Get-Content -Tail 150 "$env:RUNNER_TEMP\k3s-agent.log" }
+          Add-SpikeServiceEvidence k3s-agent
           Add-SpikeEvidence 'K3s server in WSL2, last 100 lines' { wsl.exe -d $Distro -u root -e tail -n 100 /var/log/k3s.log }
           Write-SpikeSummary '3. Mixed cluster: K3s server in WSL2, k3s.exe agent on the windows-2025 host'
 
