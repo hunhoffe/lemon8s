@@ -515,6 +515,15 @@ in Lemonade's JSON, and each role's pins, for sha256sum -c. */}}
 {{- $_ := set $checkpoints $role $checkpoint.checkpoint }}
 {{- end }}
 {{- $options := mergeOverwrite (deepCopy ($model.recipeOptions | default dict)) (dict "auto_update" false) }}
+{{- $argsOption := get (dict "llamacpp" "llamacpp_args" "llamacpp-hrx" "hrx_args") $model.recipe }}
+{{- if $argsOption }}
+{{- $args := get ($model.recipeOptions | default dict) $argsOption | default "" }}
+{{- if regexMatch "(^|\\s)[\"']?(--cache-ram|-cram)[\"']?(\\s|=|$)" $args }}
+{{- fail (printf "model %s sets llama-server's host-memory prompt cache, which the chart turns off (llama.cpp issue 27148)" $model.name) }}
+{{- end }}
+{{- /* llama-server's default prompt cache takes up to 8 GiB of host memory, beyond the pod's own. */}}
+{{- $_ := set $options $argsOption (join " " (compact (list $args "--cache-ram 0"))) }}
+{{- end }}
 {{- $definition := dict "model_name" (printf "user.%s" $model.name) "recipe" $model.recipe "checkpoints" $checkpoints "recipe_options" $options }}
 {{- with $model.source }}
 {{- $_ := set $definition "source" . }}
@@ -557,7 +566,7 @@ in Lemonade's JSON, and each role's pins, for sha256sum -c. */}}
 {{- fail (printf "model %s sets llama-server's slots; set engineParallel instead" $model.name) }}
 {{- end }}
 {{- if regexMatch "(^|\\s)[\"']?(--cache-ram|-cram|--cache-idle-slots)[\"']?(\\s|=|$)" $args }}
-{{- fail (printf "model %s sets llama-server's host-memory prompt cache, which engines run without (llama.cpp issue 27148)" $model.name) }}
+{{- fail (printf "model %s sets llama-server's host-memory prompt cache, which the chart turns off (llama.cpp issue 27148)" $model.name) }}
 {{- end }}
 {{- /* As many slots as the gateway sends at once, each with the engine's whole context. */}}
 {{- $slots := printf "--parallel %d" (int $root.Values.engineParallel) }}

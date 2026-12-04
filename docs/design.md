@@ -95,7 +95,7 @@ Within a label's engine, a request reuses any earlier request's cached prefix. A
 
 ### llama.cpp's host-memory cache, off
 
-Engines on `llamacpp` and `llamacpp-hrx` run with `--cache-ram 0 --no-cache-idle-slots`: llama-server's host-memory prompt cache, up to 8 GiB per engine by default, can put one conversation into another's answer ([llama.cpp issue 27148](https://github.com/ggml-org/llama.cpp/issues/27148)). The chart puts the flags after a model's own arguments, so they win, and refuses a model that sets them, quoted or not.
+Engines on `llamacpp` and `llamacpp-hrx` run with `--cache-ram 0 --no-cache-idle-slots`: llama-server's host-memory prompt cache, up to 8 GiB per engine by default, can put one conversation into another's answer ([llama.cpp issue 27148](https://github.com/ggml-org/llama.cpp/issues/27148)). Every other model on those recipes, which Lemonade's Service serves without the gateway, runs with `--cache-ram 0` too, since that cache's host memory lies outside the pod's memory budget. The chart puts the flags after a model's own arguments, so they win, and refuses a model that sets them, quoted or not.
 
 ### The back end, and GPU local memory cleared
 

@@ -486,7 +486,7 @@ tests:
           pattern: '"max_loaded_models": 2'
         template: configmap.yaml
 
-  - it: keeps a model's own arguments for its engines, before the chart's cache and slot settings, which win
+  - it: keeps a model's own arguments, before the chart's cache and slot settings, which win
     template: download.yaml
     documentIndex: 0
     set:
@@ -505,7 +505,7 @@ tests:
           pattern: '"llamacpp_args": "-fa on --cache-ram 0 --no-cache-idle-slots --parallel 4"'
       - matchRegex:
           path: data["model-0.json"]
-          pattern: '"llamacpp_args": "-fa on"'
+          pattern: '"llamacpp_args": "-fa on --cache-ram 0"'
 
   - it: refuses a model whose own arguments turn the host-memory prompt cache back on
     template: download.yaml
@@ -521,7 +521,7 @@ tests:
                 Qwen3-0.6B-Q4_0.gguf: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     asserts:
       - failedTemplate:
-          errorPattern: "model Qwen3-0.6B sets llama-server's host-memory prompt cache, which engines run without"
+          errorPattern: "model Qwen3-0.6B sets llama-server's host-memory prompt cache, which the chart turns off"
 
   - it: refuses a model whose own arguments turn the host-memory prompt cache back on with a quoted flag
     template: download.yaml
@@ -537,7 +537,43 @@ tests:
                 Qwen3-0.6B-Q4_0.gguf: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     asserts:
       - failedTemplate:
-          errorPattern: "model Qwen3-0.6B sets llama-server's host-memory prompt cache, which engines run without"
+          errorPattern: "model Qwen3-0.6B sets llama-server's host-memory prompt cache, which the chart turns off"
+
+  - it: gives a model the chart loads itself no host-memory prompt cache, with the gateway on, and keeps its own slots
+    template: download.yaml
+    documentIndex: 0
+    set:
+      models:
+        - name: Qwen3-0.6B
+          recipe: llamacpp
+          checkpoints:
+            main:
+              checkpoint: unsloth/Qwen3-0.6B-GGUF:Q4_0
+              files:
+                Qwen3-0.6B-Q4_0.gguf: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    asserts:
+      - matchRegex:
+          path: data["model-0.json"]
+          pattern: '"llamacpp_args": "--cache-ram 0"'
+
+  - it: gives a model no host-memory prompt cache with the gateway off
+    template: download.yaml
+    documentIndex: 0
+    set:
+      gateway.enabled: false
+      models:
+        - name: Qwen3-0.6B
+          recipe: llamacpp-hrx
+          recipeOptions: {hrx_args: "-fa on"}
+          checkpoints:
+            main:
+              checkpoint: unsloth/Qwen3-0.6B-GGUF:Q4_0
+              files:
+                Qwen3-0.6B-Q4_0.gguf: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    asserts:
+      - matchRegex:
+          path: data["model-0.json"]
+          pattern: '"hrx_args": "-fa on --cache-ram 0"'
 
   - it: refuses a model whose own arguments set llama-server's slots with a quoted flag
     template: download.yaml
