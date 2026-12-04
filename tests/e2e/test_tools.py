@@ -364,8 +364,11 @@ def test_a_key_runs_at_most_two_tool_calls_at_once(gateway, keys):
         status, _, messages = third.post(
             {"jsonrpc": "2.0", "id": 99, "method": "tools/call", "params": call}
         )
-        assert status == 429, messages
-        assert messages[0]["error"]["message"].startswith("too_many_tool_calls")
+        assert status == 200, messages
+        assert messages[0]["result"]["isError"], messages
+        assert messages[0]["result"]["structuredContent"]["error"].startswith(
+            "this key already runs 2 tool calls"
+        ), messages
         for done in running:
             assert ran(done.result())["exitCode"] == 0
 

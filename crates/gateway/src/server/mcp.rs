@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use control::{KeyHash, Name, TAGS_HEADER};
-use http::header::{ACCEPT, CACHE_CONTROL, CONTENT_TYPE, RETRY_AFTER};
+use http::header::{ACCEPT, CACHE_CONTROL, CONTENT_TYPE};
 use http::{HeaderName, HeaderValue, Method, Request, Response, StatusCode};
 use http_body::Frame;
 use http_body_util::{BodyExt, Full};
@@ -439,14 +439,18 @@ impl Gateway {
             return Err(Box::new(refused(status, &refusal, &message.id)));
         }
         let Some(held) = tools.admit(key) else {
-            let refusal = Refusal::new(
-                StatusCode::TOO_MANY_REQUESTS,
-                "too_many_tool_calls",
-                format!("this key has {CALLS_PER_KEY} tool calls running; try again once one ends"),
-            );
-            let mut busy = refused(refusal.status, &refusal, &message.id);
-            busy.headers_mut()
-                .insert(RETRY_AFTER, HeaderValue::from_static("1"));
+            // A tool's own failure, as the code runner answers when it's busy: MCP clients throw
+            // an HTTP error away as a transport failure, but show a model this.
+            let why =
+                format!("this key already runs {CALLS_PER_KEY} tool calls; try again shortly");
+            let result = json!({
+                "content": [{"type": "text", "text": json!({"error": why}).to_string()}],
+                "structuredContent": {"error": why},
+                "isError": true,
+            });
+            let body = json!({"jsonrpc": "2.0", "id": message.id, "result": result});
+            let mut busy = full(StatusCode::OK, "application/json", body.to_string());
+            busy.extensions_mut().insert(Refused("too_many_tool_calls"));
             return Err(Box::new(busy));
         };
         Ok((received.body, message.id, Some(held)))
@@ -1052,6 +1056,43 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let body = response.into_body().collect().await.unwrap().to_bytes();
         assert!(body.starts_with(b"data: "), "{body:?}");
+    }
+
+    #[tokio::test]
+    async fn a_call_past_the_keys_limit_is_a_tools_error_the_model_reads() {
+        let (gateway, received) = gateway(StatusCode::OK).await;
+        gateway
+            .clone()
+            .handle(post(KEY, None, INITIALIZE))
+            .await
+            .unwrap();
+        let tools = gateway.tools.as_ref().unwrap();
+        let key = KeyHash::of(KEY);
+        let _running = [tools.admit(&key).unwrap(), tools.admit(&key).unwrap()];
+        let call = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"runner","arguments":{}}}"#;
+
+        let response = gateway
+            .clone()
+            .handle(post(KEY, Some("session-1"), call))
+            .await
+            .unwrap();
+        assert_eq!(
+            response.extensions().get::<Refused>().map(|r| r.0),
+            Some("too_many_tool_calls")
+        );
+        let (status, answer) = answer(response).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(answer["id"], 7);
+        assert_eq!(answer["result"]["isError"], true);
+        assert_eq!(
+            answer["result"]["structuredContent"]["error"],
+            "this key already runs 2 tool calls; try again shortly"
+        );
+        assert_eq!(
+            received.lock().unwrap().len(),
+            1,
+            "only initialize reached the tools"
+        );
     }
 
     #[tokio::test]
