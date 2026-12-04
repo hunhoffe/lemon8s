@@ -297,7 +297,8 @@ pub fn plan(
 }
 
 /// With `device_groups`, the device plugin and Lemonade on the GPU, else on the CPU, and the
-/// chart, on the cluster `installed` reaches; empty groups keep the release's own.
+/// chart, on the cluster `installed` reaches; empty groups keep the release's own, and on the GPU,
+/// the release's `devices` stay, such as a GPU named by product, else the chart's.
 fn chart_steps(
     installed: &Settings,
     chart: String,
@@ -363,7 +364,6 @@ fn chart_steps(
         set("gateway.image", json!(image));
     }
     if let Some(groups) = device_groups {
-        set("devices", json!({"amd.com/gpu": 1}));
         if !groups.is_empty() {
             set("deviceGroups", json!(groups));
         }
@@ -663,6 +663,33 @@ mod tests {
         );
         let both = ok(settings("moby", true, "1.34.6")).unwrap_err();
         golden("install-rancher-desktop-changed", &format!("{both}\n"));
+    }
+
+    #[test]
+    fn a_gpu_install_leaves_the_release_s_devices_as_they_are() {
+        // With devices: {amd.com/gpu-pro-w7900: 1} kept by Helm, the upgrade must set no devices.
+        let gpu = plan(
+            &linux(),
+            &Options::default(),
+            &linux_settings(local_chart()),
+            None,
+        )
+        .unwrap()
+        .0
+        .to_string();
+        assert!(!gpu.contains("devices"), "{gpu}");
+        let cpu = Options {
+            cpu: true,
+            ..Options::default()
+        };
+        let cpu = plan(&linux(), &cpu, &linux_settings(local_chart()), None)
+            .unwrap()
+            .0
+            .to_string();
+        assert!(
+            cpu.contains(r#"--set-json 'devices={"amd.com/gpu":0}'"#),
+            "{cpu}"
+        );
     }
 
     #[test]
