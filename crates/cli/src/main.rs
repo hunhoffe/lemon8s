@@ -404,6 +404,7 @@ impl ModelsCommand {
                 options,
             } => {
                 models::check_load(&name, &options)?;
+                models::check_engine_load_live(settings, &name, &options).await?;
                 let args = ["load".to_owned(), name.clone()]
                     .into_iter()
                     .chain(options)
