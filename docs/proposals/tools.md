@@ -30,12 +30,16 @@ Part 4 adds the Tool's `approval` field, its approval rule: `never`, `always`, o
 
 A Session gains an optional agent name and tool list, never wider than the person's clearance, and the audit shows "agent X for person Y". Every tool call and sandbox carries the caller's kind, never an identity: `person`, `agent-supervised` (an agent with a person present to approve, such as Claude Code in a Coder workspace), `agent-unattended`, or `unknown`. The key carries it, set when it's issued, as in `l8s key create --agent NAME [--unattended]`, and a Coder workspace's key is supervised by default. Approval rules may depend on it: always ask for an unattended agent's call, and ask a supervised session's person inline. Part 1 already passes the kind from the gateway to the tool servers, which label each sandbox with it, as `unknown`; part 4 fills it in.
 
+### Tools that hold a credential
+
+A Tool that needs a credential, such as a search API's key, keeps it in a Secret of its own, which only its server mounts: never the gateway, agentgateway, or another tool. For each call, the gateway also passes the tool a short-lived token that names the person and the Session the call comes from, so the tool can act for that person and the audit can name them. The token comes with part 4, with agents' keys.
+
 ## Four parts
 
 1. **The core (built):** the Tool resource, control's rule and configuration, the gateway's `/mcp`, agentgateway, and the code runner, per call, with CI on the CPU.
 2. **Per-label instances,** with team documents search.
 3. **An internet tool (built):** a docs fetcher for the sites an operator lists, public only, with untrusted results, behind an egress proxy that connects only to those sites; its approval rule becomes `agent` with part 4. Web search, through a self-hosted SearXNG or a search API, stays an option.
-4. **Approvals and agents' keys:** the gateway's hold, `l8s approvals`, MCP elicitation, and the caller's kind.
+4. **Approvals and agents' keys:** the gateway's hold, `l8s approvals`, MCP elicitation, the caller's kind, and the per-call token for tools that hold a credential.
 
 ## Open
 
