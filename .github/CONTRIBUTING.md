@@ -71,7 +71,7 @@ A pull request merges once the **Checks** job passes, which needs the checks in 
 
 - Lemonade's [comment check](https://github.com/lemonade-sdk/lemonade/blob/main/tools/check_comment_slop.py) on changed lines;
 - promtool tests of the chart's alerts', the dashboard's, and the recording rules' queries;
-- a check that the agents workspace's image has CI's Helm and typos, since its unit tests run there;
+- a check that the agents workspace's image has CI's Helm, since its unit tests run there, and CI's spelling check runs its typos;
 - a check that the gateway's Dockerfile builds with the Rust that rust-toolchain.toml pins, as the macOS CLI does;
 - the chart's lint and render with Helm 3 too;
 - the CLI natively on Windows, on x64 and Arm, and the crates' licenses, advisories, and notices.
@@ -124,7 +124,7 @@ pin() { grep -om1 -- "$1[^ \"']*" "${2:-.github/pins/Dockerfile}"; }
 python3 -m venv .venv
 .venv/bin/pip install --require-hashes -r tests/requirements.txt
 .venv/bin/pip install "ruff==$(sed -n 's/^  RUFF_VERSION: //p' .github/workflows/check.yml)" \
-  "typos==$(sed -n 's|.*crate-ci/typos@[0-9a-f]* # v||p' .github/workflows/check.yml)"
+  "typos==$(sed -n 's|.*crate-ci/typos/releases/download/v\([0-9.]*\)/.*|\1|p' deploy/coder/claude-code/Dockerfile)"
 .venv/bin/typos --config .github/typos.toml
 .venv/bin/ruff check
 .venv/bin/ruff format --check

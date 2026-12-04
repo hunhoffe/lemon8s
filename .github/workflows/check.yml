@@ -36,10 +36,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Spelling
-        uses: crate-ci/typos@276087d9a4f06398b3e04825487805e2d7375888 # v1.52.2
-        with:
-          config: .github/typos.toml
+      - name: Spelling, with the agents workspace's typos
+        run: |
+          docker build --target tools -t l8s-workspace-tools deploy/coder/claude-code
+          docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD:/repo:ro" -w /repo l8s-workspace-tools typos --config .github/typos.toml
 
       - name: Markdown
         uses: DavidAnson/markdownlint-cli2-action@3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7 # v25.1.0
@@ -110,14 +110,12 @@ jobs:
           docker run --rm -v "$PWD/deploy/monitoring/tests:/tests:ro" -v "$RUNNER_TEMP/rules:/rules:ro" -w /tests --entrypoint /bin/promtool \
             "$prometheus" test rules scopes.promtool.yaml
 
-      - name: The agents workspace's Helm and typos are the versions CI runs
+      - name: The agents workspace's Helm is the version CI runs
         run: |
           dockerfile=deploy/coder/claude-code/Dockerfile
           helm=$(sed -n 's|.*get\.helm\.sh/helm-\(v[0-9.]*\)-linux-amd64\.tar\.gz.*|\1|p' "$dockerfile")
-          typos=$(sed -n 's|.*crate-ci/typos/releases/download/v\([0-9.]*\)/.*|\1|p' "$dockerfile")
-          ci_typos=$(sed -n 's|.*crate-ci/typos@[0-9a-f]* # v||p' .github/workflows/check.yml)
-          echo "Helm: $helm in $dockerfile, $HELM_VERSION in CI; typos: $typos in $dockerfile, $ci_typos in CI"
-          [ -n "$helm" ] && [ "$helm" = "$HELM_VERSION" ] && [ -n "$typos" ] && [ "$typos" = "$ci_typos" ]
+          echo "Helm: $helm in $dockerfile, $HELM_VERSION in CI"
+          [ -n "$helm" ] && [ "$helm" = "$HELM_VERSION" ]
 
       - name: The gateway's image builds with the Rust that rust-toolchain.toml pins, as the macOS CLI does
         run: |
