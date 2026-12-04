@@ -12,8 +12,8 @@
 
 One private AI endpoint for your team: Lemonade's easy local models, with Kubernetes' controls and scale.
 
-- **A key per person,** over HTTPS, with each tag of data on its own engines.
-- **One URL for several hosts,** where the gateway spreads the load and keeps each conversation's cache.
+- **A key per person,** over HTTPS, with each set of data tags on its own engines.
+- **One URL for several hosts,** where the gateway spreads the load and routes each conversation back to its cache.
 - **Agents and tools, self-hosted:** Claude Code in Coder workspaces, a sandboxed code runner, and an allowlisted docs fetcher.
 - **A dashboard** of every host, engine, and request.
 
@@ -21,9 +21,9 @@ One private AI endpoint for your team: Lemonade's easy local models, with Kubern
 
 ## Try it
 
-Runs on Linux with K3s and an AMD GPU, and on Windows with Rancher Desktop, both tested in CI on every pull request. On Windows, the `l8s.exe` CLI runs natively in PowerShell, and engines run on the CPU for now. Check the [requirements](docs/playbooks/lemonade-on-kubernetes.md#requirements) first.
+Runs on Linux with K3s and an AMD GPU, and on Windows with Rancher Desktop, both tested in CI on the CPU on every pull request. On Windows, the `l8s.exe` CLI runs natively in PowerShell, and engines run on the CPU for now. Linux needs `sudo`, `curl`, and Helm; Windows needs Rancher Desktop installed first, which brings Helm. The [requirements](docs/playbooks/lemonade-on-kubernetes.md#requirements) say more.
 
-On Linux, `l8s install` installs K3s and AMD's GPU device plugin, then Lemonnetes, from the chart of the CLI's own release:
+On Linux, `l8s install` installs K3s and AMD's GPU device plugin, then Lemonnetes, from the chart of the CLI's own release. Without an AMD GPU, add `--cpu` to the install:
 
 ```bash
 curl -fsSL -o l8s https://github.com/lemonade-sdk/lemonnetes/releases/download/v0.1.0-alpha/l8s-linux-amd64 && chmod +x l8s
@@ -33,7 +33,7 @@ export L8S_KEY=$(./l8s key create --user ana) && eval "$(./l8s env)"
 curl --cacert "$L8S_CA" "$OPENAI_BASE_URL/chat/completions" -H "Authorization: Bearer $OPENAI_API_KEY" -H "Content-Type: application/json" -d '{"model": "Qwen3-4B-Instruct-2507", "messages": [{"role": "user", "content": "Hello"}]}'
 ```
 
-On Windows, `l8s install` starts Rancher Desktop's Kubernetes. Before the last line, first run `.\l8s.exe forward` in a second PowerShell window, which serves the gateway at `localhost` until you close it:
+On Windows, with Rancher Desktop installed, `l8s install` starts its Kubernetes. Before the last line, first run `.\l8s.exe forward` in a second PowerShell window, in the folder that holds `l8s.exe`; it serves the gateway at `localhost` until you close it:
 
 ```powershell
 curl.exe -fsSL -o l8s.exe https://github.com/lemonade-sdk/lemonnetes/releases/download/v0.1.0-alpha/l8s-windows-amd64.exe
