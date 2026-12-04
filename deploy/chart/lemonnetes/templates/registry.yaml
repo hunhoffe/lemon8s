@@ -1,0 +1,77 @@
+{{- if .Values.zot.enabled }}
+{{- if not .Values.hosts }}
+{{- fail "zot holds the images hosts mount: set hosts, or zot.enabled=false" }}
+{{- end }}
+{{- if not .Values.registry.clients }}
+{{- fail "with zot, set registry.clients to the addresses nodes pull from, such as the hosts' subnet" }}
+{{- end }}
+{{- if not .Values.registry.existingSecret }}
+{{- /* Kept across upgrades, so a push never needs a new password. */}}
+{{- $password := dig "data" "password" "" (lookup "v1" "Secret" .Release.Namespace "l8s-registry-push" | default dict) | b64dec }}
+{{- $htpasswd := dig "data" "htpasswd" "" (lookup "v1" "Secret" .Release.Namespace "l8s-registry-htpasswd" | default dict) | b64dec }}
+{{- if not $password }}
+{{- $password = randAlphaNum 32 }}
+{{- $htpasswd = "" }}
+{{- end }}
+{{- if not $htpasswd }}
+{{- $htpasswd = htpasswd "l8s-push" $password }}
+{{- end }}
+# The download Job's credential, which only it mounts.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: l8s-registry-push
+  labels:
+    {{- include "l8s.downloadSelectorLabels" . | nindent 4 }}
+    {{- include "l8s.chartLabels" . | nindent 4 }}
+type: kubernetes.io/basic-auth
+data:
+  username: {{ "l8s-push" | b64enc }}
+  password: {{ $password | b64enc }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: l8s-registry-htpasswd
+  labels:
+    app.kubernetes.io/name: zot
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    {{- include "l8s.chartLabels" . | nindent 4 }}
+data:
+  htpasswd: {{ printf "%s\n" $htpasswd | b64enc }}
+---
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: l8s-registry
+  labels:
+    app.kubernetes.io/name: zot
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    {{- include "l8s.chartLabels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: zot
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes:
+    - Ingress
+    - Egress
+  # The nodes' container runtimes pull, the download and ROCm build Jobs push, the registry-status
+  # Job reads, and zot reaches nothing.
+  ingress:
+    - from:
+        {{- range .Values.registry.clients }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+        - podSelector:
+            matchLabels:
+              {{- include "l8s.downloadSelectorLabels" . | nindent 14 }}
+        - podSelector:
+            matchLabels:
+              {{- include "l8s.statusSelectorLabels" . | nindent 14 }}
+      ports:
+        - port: 5000
+          protocol: TCP
+{{- end }}

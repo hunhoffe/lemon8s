@@ -15,67 +15,75 @@
     "models": {
       "type": ["array", "null"],
       "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["name", "recipe", "checkpoints"],
-        "if": {"properties": {"recipe": {"enum": ["llamacpp", "llamacpp-hrx"]}}},
-        "then": {"properties": {"checkpoints": {"additionalProperties": {"required": ["files"]}}}},
-        "else": {"properties": {"checkpoints": {"additionalProperties": {"not": {"required": ["files"]}}}}},
-        "properties": {
-          "name": {
+        "anyOf": [
+          {
             "type": "string",
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
           },
-          "recipe": {
-            "enum": ["llamacpp", "llamacpp-hrx", "vllm", "flm"]
-          },
-          "recipeOptions": {
-            "type": "object"
-          },
-          "labels": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "source": {
-            "type": "string"
-          },
-          "approvedFor": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "checkpoints": {
+          {
             "type": "object",
-            "required": ["main"],
-            "propertyNames": {
-              "pattern": "^[a-z0-9_]+$"
-            },
-            "additionalProperties": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["checkpoint"],
-              "properties": {
-                "checkpoint": {
+            "additionalProperties": false,
+            "required": ["name", "recipe", "checkpoints"],
+            "if": {"properties": {"recipe": {"not": {"enum": ["vllm", "flm"]}}}},
+            "then": {"properties": {"checkpoints": {"additionalProperties": {"required": ["files"]}}}},
+            "else": {"properties": {"checkpoints": {"additionalProperties": {"not": {"required": ["files"]}}}}},
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+              },
+              "recipe": {
+                "enum": ["llamacpp", "llamacpp-hrx", "vllm", "flm", "whispercpp", "kokoro", "sd-cpp"]
+              },
+              "recipeOptions": {
+                "type": "object"
+              },
+              "labels": {
+                "type": "array",
+                "items": {
                   "type": "string"
+                }
+              },
+              "source": {
+                "type": "string"
+              },
+              "approvedFor": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "checkpoints": {
+                "type": "object",
+                "required": ["main"],
+                "propertyNames": {
+                  "pattern": "^[a-z0-9_]+$"
                 },
-                "files": {
+                "additionalProperties": {
                   "type": "object",
-                  "minProperties": 1,
-                  "propertyNames": {
-                    "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$"
-                  },
-                  "additionalProperties": {
-                    "type": "string",
-                    "pattern": "^[0-9a-f]{64}$"
+                  "additionalProperties": false,
+                  "required": ["checkpoint"],
+                  "properties": {
+                    "checkpoint": {
+                      "type": "string"
+                    },
+                    "files": {
+                      "type": "object",
+                      "minProperties": 1,
+                      "propertyNames": {
+                        "pattern": "^[.]?[A-Za-z0-9_-][A-Za-z0-9._-]*(/[.]?[A-Za-z0-9_-][A-Za-z0-9._-]*)*$"
+                      },
+                      "additionalProperties": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}$"
+                      }
+                    }
                   }
                 }
               }
             }
           }
-        }
+        ]
       }
     },
     "engines": {
@@ -83,7 +91,7 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["name", "model", "tags", "ctxSize"],
+        "required": ["name", "model", "tags"],
         "properties": {
           "name": {
             "type": "string",
@@ -102,12 +110,79 @@
           "ctxSize": {
             "type": "integer",
             "minimum": 512
+          },
+          "host": {
+            "type": "string"
           }
         }
       }
     },
     "node": {
       "type": "string"
+    },
+    "hosts": {
+      "type": ["array", "null"],
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["node"],
+        "properties": {
+          "node": {
+            "type": "string",
+            "minLength": 1
+          },
+          "backend": {
+            "enum": ["vulkan", "cpu", "rocm"]
+          },
+          "family": {
+            "type": "string",
+            "pattern": "^gfx[0-9a-f]+$"
+          },
+          "devices": {
+            "type": ["object", "null"],
+            "additionalProperties": {
+              "type": ["integer", "null"],
+              "minimum": 0
+            }
+          },
+          "deviceGroups": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      }
+    },
+    "registry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "address": {
+          "type": "string"
+        },
+        "clients": {
+          "type": ["array", "null"],
+          "items": {
+            "type": "string"
+          }
+        },
+        "orasImage": {
+          "type": "string"
+        },
+        "existingSecret": {
+          "type": "string"
+        }
+      }
+    },
+    "zot": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
     },
     "engineParallel": {
       "type": "integer",
@@ -161,6 +236,124 @@
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 65535
+              }
+            }
+          }
+        }
+      }
+    },
+    "tools": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "agentgateway": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "image": {
+              "type": "string"
+            },
+            "existingSecret": {
+              "type": "string"
+            },
+            "resources": {
+              "type": ["object", "null"]
+            }
+          }
+        },
+        "sandboxNamespace": {
+          "type": "string",
+          "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$",
+          "maxLength": 63
+        },
+        "codeRunner": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "approvedFor": {
+              "type": ["array", "null"],
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._:/-]+$"
+              }
+            },
+            "runSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 480
+            },
+            "parallel": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 64
+            },
+            "warmSandboxes": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 64
+            },
+            "resources": {
+              "type": ["object", "null"]
+            },
+            "sandbox": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "image": {
+                  "type": "string"
+                },
+                "runtimeClassName": {
+                  "type": "string"
+                },
+                "dnsServiceIP": {
+                  "type": "string",
+                  "pattern": "^([0-9.]+|[0-9a-fA-F:]+)?$"
+                },
+                "resources": {
+                  "type": ["object", "null"]
+                }
+              }
+            }
+          }
+        },
+        "docsFetch": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "hosts": {
+              "type": ["array", "null"],
+              "items": {
+                "type": "string",
+                "maxLength": 253,
+                "pattern": "^(\\*\\.)?([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\\.)+[a-z]([-a-z0-9]{0,61}[a-z0-9])?$"
+              }
+            },
+            "image": {
+              "type": "string"
+            },
+            "resources": {
+              "type": ["object", "null"]
+            },
+            "proxy": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "image": {
+                  "type": "string"
+                },
+                "excludedCIDRs": {
+                  "type": ["array", "null"],
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[0-9a-fA-F.:]+/[0-9]{1,3}$"
+                  }
+                },
+                "resources": {
+                  "type": ["object", "null"]
+                }
               }
             }
           }
@@ -229,6 +422,9 @@
         },
         "type": {
           "enum": ["LoadBalancer", "NodePort", "ClusterIP"]
+        },
+        "externalTrafficPolicy": {
+          "enum": ["", "Cluster", "Local"]
         }
       }
     },
@@ -284,6 +480,22 @@
               }
             }
           }
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "prometheusLabels": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "gatewayPodMonitor": {
+          "type": "boolean"
+        },
+        "dashboard": {
+          "type": "boolean"
         }
       }
     }

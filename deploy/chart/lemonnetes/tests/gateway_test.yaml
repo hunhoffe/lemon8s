@@ -79,6 +79,63 @@ tests:
           path: spec.selector["app.kubernetes.io/component"]
           value: gateway
 
+  - it: leaves the gateway's externalTrafficPolicy to Kubernetes unless told
+    template: service.yaml
+    documentIndex: 0
+    asserts:
+      - notExists:
+          path: spec.externalTrafficPolicy
+
+  - it: keeps clients' addresses with externalTrafficPolicy Local on a LoadBalancer
+    template: service.yaml
+    documentIndex: 0
+    set:
+      service.externalTrafficPolicy: Local
+    asserts:
+      - equal:
+          path: spec.externalTrafficPolicy
+          value: Local
+      - equal:
+          path: spec.type
+          value: LoadBalancer
+
+  - it: keeps clients' addresses with externalTrafficPolicy Local on a NodePort
+    template: service.yaml
+    documentIndex: 0
+    set:
+      service.type: NodePort
+      service.externalTrafficPolicy: Local
+    asserts:
+      - equal:
+          path: spec.externalTrafficPolicy
+          value: Local
+
+  - it: refuses externalTrafficPolicy on a ClusterIP Service, which Kubernetes rejects
+    template: service.yaml
+    set:
+      service.type: ClusterIP
+      service.externalTrafficPolicy: Local
+    asserts:
+      - failedTemplate:
+          errorPattern: "service.externalTrafficPolicy needs service.type LoadBalancer or NodePort"
+
+  - it: refuses externalTrafficPolicy without the gateway, whose Service it sets
+    template: service.yaml
+    set:
+      gateway.enabled: false
+      service.externalTrafficPolicy: Local
+    asserts:
+      - failedTemplate:
+          errorPattern: "service.externalTrafficPolicy sets the gateway's Service"
+
+  - it: refuses an externalTrafficPolicy Kubernetes doesn't have
+    template: service.yaml
+    set:
+      service.externalTrafficPolicy: local
+    asserts:
+      - failedTemplate:
+          errorPattern: "at '/service/externalTrafficPolicy'"
+
   - it: labels Lemonade's own Service as an engine's, so control sees its readiness
     template: service.yaml
     documentIndex: 1
@@ -152,6 +209,45 @@ tests:
                 matchLabels: {kubernetes.io/metadata.name: kube-system}
               podSelector:
                 matchLabels: {k8s-app: kube-dns}
+
+  - it: admits Prometheus's pods alone to the gateway's metrics, once told their namespace
+    template: networkpolicy.yaml
+    documentIndex: 1
+    set:
+      metrics.namespace: monitoring
+    asserts:
+      - equal:
+          path: spec.ingress
+          value:
+            - ports:
+                - port: https
+            - from:
+                - namespaceSelector:
+                    matchLabels: {kubernetes.io/metadata.name: monitoring}
+                  podSelector:
+                    matchLabels: {app.kubernetes.io/name: prometheus}
+              ports:
+                - port: metrics
+
+  - it: names Prometheus's namespace as a string, even one YAML would read as a number
+    template: networkpolicy.yaml
+    documentIndex: 1
+    set:
+      metrics.namespace: "123"
+    asserts:
+      - equal:
+          path: spec.ingress[1].from[0].namespaceSelector.matchLabels["kubernetes.io/metadata.name"]
+          value: "123"
+
+  - it: admits no pod to the gateway's metrics without Prometheus's labels, even from values an older release kept
+    template: networkpolicy.yaml
+    set:
+      metrics:
+        namespace: monitoring
+        prometheusLabels: null
+    asserts:
+      - failedTemplate:
+          errorPattern: "set metrics.prometheusLabels"
 
   - it: needs the API server's address where Helm can't read it
     template: networkpolicy.yaml
@@ -523,6 +619,86 @@ tests:
         template: engines.yaml
         documentIndex: 0
 
+  - it: gives an engine of the other engines' recipes no context, and an embedding one a llama.cpp engine's slots and cache settings
+    template: download.yaml
+    documentIndex: 0
+    set:
+      models:
+        - name: Whisper-Tiny
+          recipe: whispercpp
+          checkpoints:
+            main:
+              checkpoint: ggerganov/whisper.cpp:ggml-tiny.bin
+              files:
+                ggml-tiny.bin: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        - name: nomic-embed-text-v1-GGUF
+          recipe: llamacpp
+          labels: [embeddings]
+          checkpoints:
+            main:
+              checkpoint: nomic-ai/nomic-embed-text-v1-GGUF:Q4_K_S
+              files:
+                nomic-embed-text-v1.Q4_K_S.gguf: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      engines:
+        - name: speech
+          model: Whisper-Tiny
+          tags: [finance]
+        - name: embed
+          model: nomic-embed-text-v1-GGUF
+          tags: [finance]
+          ctxSize: 2048
+    asserts:
+      - matchRegex:
+          path: data["engine-0.json"]
+          pattern: '"recipe": "whispercpp",\n  "recipe_options": \{\n    "auto_update": false\n  \}'
+      - matchRegex:
+          path: data["engine-1.json"]
+          pattern: '"labels": \[\n    "embeddings"\n  \],'
+      - matchRegex:
+          path: data["engine-1.json"]
+          pattern: '"ctx_size": 8192,\n    "llamacpp_args": "--cache-ram 0 --no-cache-idle-slots --parallel 4"'
+
+  - it: refuses a context for an engine whose recipe takes none
+    template: download.yaml
+    set:
+      models:
+        - name: Whisper-Tiny
+          recipe: whispercpp
+          checkpoints:
+            main:
+              checkpoint: ggerganov/whisper.cpp:ggml-tiny.bin
+              files:
+                ggml-tiny.bin: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        - name: Qwen3-0.6B
+          recipe: llamacpp
+          checkpoints:
+            main:
+              checkpoint: unsloth/Qwen3-0.6B-GGUF:Q4_0
+              files:
+                Qwen3-0.6B-Q4_0.gguf: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      engines:
+        - name: speech
+          model: Whisper-Tiny
+          tags: [finance]
+          ctxSize: 4096
+        - name: chat
+          model: Qwen3-0.6B
+          tags: [finance]
+    asserts:
+      - failedTemplate:
+          errorPattern: "engine speech sets ctxSize, but its model's recipe, whispercpp, takes no context size"
+
+  - it: needs a context for an engine whose recipe takes one
+    template: download.yaml
+    set:
+      engines:
+        - name: chat
+          model: Qwen3-0.6B
+          tags: [finance]
+    asserts:
+      - failedTemplate:
+          errorPattern: "engine chat needs ctxSize: its model's recipe, llamacpp, takes a context size"
+
   - it: refuses a model whose own arguments set the engines' slots
     template: download.yaml
     set:
@@ -539,13 +715,13 @@ tests:
       - failedTemplate:
           errorPattern: "model Qwen3-0.6B sets llama-server's slots; set engineParallel instead"
 
-  - it: refuses engines without the Node they run on
+  - it: refuses engines without the Node they run on, where Helm can't read the cluster's Nodes
     template: engines.yaml
     set:
       node: ""
     asserts:
       - failedTemplate:
-          errorPattern: "engines need node"
+          errorPattern: "set node to the Node Lemonade and its engines run on: the chart picks the cluster's only Node, but the cluster has more than one, or Helm can't read them here, as with helm template"
 
   - it: refuses an engine of a model that models doesn't list
     template: download.yaml
@@ -593,7 +769,7 @@ tests:
       - hasDocuments:
           count: 0
 
-  - it: grants l8s:operators what l8s session needs
+  - it: grants l8s:operators what l8s key needs
     template: operator.yaml
     documentIndex: 0
     asserts:
@@ -784,6 +960,7 @@ tests:
           value:
             - {name: https, containerPort: 13308}
             - {name: health, containerPort: 13309}
+            - {name: metrics, containerPort: 13310}
       - equal:
           path: spec.template.spec.containers[0].livenessProbe
           value:

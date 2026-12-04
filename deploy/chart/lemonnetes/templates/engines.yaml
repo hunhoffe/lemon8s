@@ -1,12 +1,18 @@
-{{- if .Values.engines }}
-{{- if not .Values.node }}
-{{- fail "engines need node: set it to the Node Lemonade runs on, from kubectl get nodes" }}
+{{- $engines := include "l8s.engines" . | fromJsonArray }}
+{{- if $engines }}
+{{- $node := include "l8s.node" . }}
+{{- $services := dict }}
+{{- range include "l8s.lemonades" . | fromJsonArray }}
+{{- $_ := set $services .node .service }}
+{{- end }}
+{{- if not $node }}
+{{- fail "set node to the Node Lemonade and its engines run on: the chart picks the cluster's only Node, but the cluster has more than one, or Helm can't read them here, as with helm template; kubectl get nodes lists them" }}
 {{- end }}
 {{- $served := dict }}
-{{- range .Values.engines }}
+{{- range $engines }}
 {{- $_ := set $served .model true }}
 {{- end }}
-{{- range .Values.models }}
+{{- range include "l8s.models" $ | fromJsonArray }}
 {{- if hasKey $served .name }}
 ---
 apiVersion: l8s.io/v1alpha1
@@ -32,7 +38,7 @@ spec:
   approvedFor: {{ include "l8s.approvedFor" (list $ .name) }}
 {{- end }}
 {{- end }}
-{{- range .Values.engines }}
+{{- range $engines }}
 ---
 apiVersion: l8s.io/v1alpha1
 kind: ModelDeployment
@@ -41,10 +47,10 @@ metadata:
   labels:
     {{- include "l8s.labels" $ | nindent 4 }}
 spec:
-  node: {{ $.Values.node | quote }}
+  node: {{ .host | default $node | quote }}
   model: {{ include "l8s.modelObject" (list $ .model) }}
   trustedFor: {{ .tags | uniq | sortAlpha | toJson }}
   engineService:
-    name: {{ $.Release.Name }}-lemonade
+    name: {{ get $services (.host | default $node) }}
 {{- end }}
 {{- end }}

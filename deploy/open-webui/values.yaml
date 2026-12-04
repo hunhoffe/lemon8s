@@ -1,0 +1,83 @@
+image:
+  tag: 0.13.5@sha256:e0dc5a8bf5c71cadf339d1e7b9408b357da75fb2854f82cad57a1609fadf2a22
+ollama:
+  enabled: false
+pipelines:
+  enabled: false
+websocket:
+  manager: ""
+  redis:
+    enabled: false
+openaiBaseApiUrl: https://lemonade.lemonade.svc:13308/v1
+openaiApiKeyExistingSecret: l8s-key
+openaiApiKeyExistingSecretKey: key
+extraEnvVars:
+  - name: AIOHTTP_CLIENT_SSL_CERT_FILE
+    value: /etc/l8s/ca.crt
+  - name: OFFLINE_MODE
+    value: "true"
+  - name: ENABLE_PERSISTENT_CONFIG
+    value: "false"
+  # On the volume, since without root Open WebUI can't write it beside its code, the default.
+  - name: WEBUI_SECRET_KEY_FILE
+    value: /app/backend/data/.webui_secret_key
+  # Otherwise Open WebUI looks for Ollama at host.docker.internal when it starts.
+  - name: OLLAMA_BASE_URL
+    value: http://localhost:11434
+volumes:
+  - name: l8s-ca
+    configMap:
+      name: l8s-ca
+volumeMounts:
+  container:
+    - name: l8s-ca
+      mountPath: /etc/l8s
+      readOnly: true
+readinessProbe:
+  httpGet:
+    path: /health
+    port: http
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  runAsGroup: 1000
+  fsGroup: 1000
+  seccompProfile:
+    type: RuntimeDefault
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop: [ALL]
+extraResources:
+  - apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    metadata:
+      name: open-webui
+    spec:
+      podSelector: {}
+      # No ingress: the first account made administers Open WebUI. A port-forward doesn't pass through NetworkPolicy.
+      policyTypes: [Ingress, Egress]
+      egress:
+        - to:
+            - namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: kube-system
+              podSelector:
+                matchLabels:
+                  k8s-app: kube-dns
+          ports:
+            - port: 53
+              protocol: UDP
+            - port: 53
+              protocol: TCP
+        - to:
+            - namespaceSelector:
+                matchLabels:
+                  kubernetes.io/metadata.name: lemonade
+              podSelector:
+                matchLabels:
+                  app.kubernetes.io/name: l8s
+                  app.kubernetes.io/instance: lemonade
+                  app.kubernetes.io/component: gateway
+          ports:
+            - port: 13308

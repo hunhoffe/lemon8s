@@ -170,9 +170,111 @@ tests:
       - equal:
           path: data["models.txt"]
           value: |
-            user.Gemma-3-4b main model-0-main.sha256
-            user.Gemma-3-4b mmproj model-0-mmproj.sha256
-            user.Qwen3-0.6B main model-1-main.sha256
+            user.Gemma-3-4b main listed model-0-main.sha256
+            user.Gemma-3-4b mmproj listed model-0-mmproj.sha256
+            user.Qwen3-0.6B main listed model-1-main.sha256
+
+  - it: pins the other engines' models, kokoro's by its index and the files the index names
+    template: download.yaml
+    set:
+      models:
+        - name: Whisper-Tiny
+          recipe: whispercpp
+          checkpoints:
+            main:
+              checkpoint: ggerganov/whisper.cpp:ggml-tiny.bin
+              files:
+                ggml-tiny.bin: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        - name: kokoro-v1
+          recipe: kokoro
+          checkpoints:
+            main:
+              checkpoint: mikkoph/kokoro-onnx
+              files:
+                index.json: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+        - name: SD-Turbo-GGUF
+          recipe: sd-cpp
+          recipeOptions:
+            sd-cpp_backend: cpu
+          checkpoints:
+            main:
+              checkpoint: Green-Sky/SD-Turbo-GGUF:sd_turbo-f16-q8_0.gguf
+              files:
+                sd_turbo-f16-q8_0.gguf: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+    asserts:
+      - equal:
+          path: data["models.txt"]
+          value: |
+            user.Whisper-Tiny main listed model-0-main.sha256
+            user.kokoro-v1 main index model-1-main.sha256
+            user.SD-Turbo-GGUF main listed model-2-main.sha256
+        documentIndex: 0
+      - equal:
+          path: data["model-1-main.sha256"]
+          value: |
+            cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc  index.json
+        documentIndex: 0
+      - matchRegex:
+          path: data["model-2.json"]
+          pattern: '"recipe": "sd-cpp",\n  "recipe_options": \{\n    "auto_update": false,\n    "sd-cpp_backend": "cpu"\n  \}'
+        documentIndex: 0
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: '\[ "\$scope" = listed \] \|\| listed=\$\(printf ''%s\\n'' "\$listed"; DIR=\$\{listed%/\*\} perl -MJSON::PP [^\n]*qw\(model voices\)'' "\$listed" \|\| true\)\n'
+        documentIndex: 2
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'while read -r path; do find -L "\$path" -type f; done'
+        documentIndex: 2
+
+  - it: takes a model the catalog names, with the catalog's pins, into the download Job
+    template: download.yaml
+    documentIndex: 0
+    set:
+      models: [Qwen3-4B-Instruct-2507]
+    asserts:
+      - matchRegex:
+          path: data["model-0.json"]
+          pattern: '"main": "unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M"'
+      - equal:
+          path: data["model-0-main.sha256"]
+          value: |
+            3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597  Qwen3-4B-Instruct-2507-Q4_K_M.gguf
+      - equal:
+          path: data["models.txt"]
+          value: |
+            user.Qwen3-4B-Instruct-2507 main listed model-0-main.sha256
+
+  - it: takes a full entry under a catalog name in place of the catalog's
+    template: download.yaml
+    documentIndex: 0
+    set:
+      models:
+        - name: Qwen3-4B-Instruct-2507
+          recipe: llamacpp
+          checkpoints:
+            main:
+              checkpoint: unsloth/Qwen3-4B-Instruct-2507-GGUF:Q8_0
+              files:
+                Qwen3-4B-Instruct-2507-Q8_0.gguf: eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+        - Qwen3-0.6B
+    asserts:
+      - equal:
+          path: data["model-0-main.sha256"]
+          value: |
+            eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee  Qwen3-4B-Instruct-2507-Q8_0.gguf
+      - equal:
+          path: data["model-1-main.sha256"]
+          value: |
+            33bcc57074ec7b6eada5a90651ee546ec0c2b271002c22baf9f1b2dd1e8f75cb  Qwen3-0.6B-Q4_0.gguf
+
+  - it: refuses a name the catalog doesn't have
+    template: download.yaml
+    set:
+      models: [Qwen3-5B]
+    asserts:
+      - failedTemplate:
+          errorPattern: "models names Qwen3-5B, which isn't in the chart's catalog.yaml"
 
   - it: refuses a model listed twice
     template: download.yaml
@@ -240,6 +342,46 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "'../../etc/passwd' does not match pattern"
+
+  - it: pins a hidden file, as a kokoro index may name one
+    template: download.yaml
+    documentIndex: 0
+    set:
+      models:
+        - name: kokoro-v1
+          recipe: kokoro
+          checkpoints:
+            main:
+              checkpoint: mikkoph/kokoro-onnx
+              files:
+                index.json: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                .voices.bin: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+                onnx/.model.onnx: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+    asserts:
+      - equal:
+          path: data["model-0-main.sha256"]
+          value: |
+            bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  .voices.bin
+            aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  index.json
+            cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc  onnx/.model.onnx
+
+  - it: refuses a file path with a part that is . or starts with ..
+    template: configmap.yaml
+    set:
+      models:
+        - name: Qwen3-0.6B
+          recipe: llamacpp
+          checkpoints:
+            main:
+              checkpoint: unsloth/Qwen3-0.6B-GGUF:Q4_0
+              files:
+                onnx/./model.onnx: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+                ..hidden: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+    asserts:
+      - failedTemplate:
+          errorPattern: "'onnx/./model.onnx' does not match pattern"
+      - failedTemplate:
+          errorPattern: "'..hidden' does not match pattern"
 
   - it: refuses a name with a space
     template: configmap.yaml
@@ -314,15 +456,15 @@ tests:
       - failedTemplate:
           errorPattern: "at '/models/0/checkpoints/main': missing property 'files'"
 
-  - it: refuses a recipe that isn't Lemonade's, or serves no chat on Linux outside a container
+  - it: refuses a recipe that isn't Lemonade's, or that Lemonade runs as a container of its own
     template: configmap.yaml
     set:
       models:
-        - name: Whisper-Tiny
-          recipe: whispercpp
+        - name: Qwen3-0.6B-Halogen
+          recipe: halogen
           checkpoints:
             main:
-              checkpoint: ggerganov/whisper.cpp:ggml-tiny.bin
+              checkpoint: Qwen/Qwen3-0.6B
         - name: Qwen3-0.6B
           recipe: ollama
           checkpoints:
@@ -330,6 +472,19 @@ tests:
               checkpoint: qwen3:0.6b
     asserts:
       - failedTemplate:
-          errorPattern: "at '/models/0/recipe': value must be one of 'llamacpp', 'llamacpp-hrx', 'vllm', 'flm'"
+          errorPattern: "at '/models/0/recipe': value must be one of 'llamacpp', 'llamacpp-hrx', 'vllm', 'flm', 'whispercpp', 'kokoro', 'sd-cpp'"
       - failedTemplate:
           errorPattern: "at '/models/1/recipe': value must be one of"
+
+  - it: refuses a model of the other engines without pins
+    template: configmap.yaml
+    set:
+      models:
+        - name: kokoro-v1
+          recipe: kokoro
+          checkpoints:
+            main:
+              checkpoint: mikkoph/kokoro-onnx
+    asserts:
+      - failedTemplate:
+          errorPattern: "at '/models/0/checkpoints/main': missing property 'files'"

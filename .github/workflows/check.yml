@@ -65,25 +65,56 @@ jobs:
       - name: Chart
         run: |
           every=deploy/chart/lemonnetes/tests/all-values.yaml
-          helm lint --strict deploy/chart/lemonnetes --set "deviceGroups={992}"
+          helm lint --strict deploy/chart/lemonnetes --set "deviceGroups={992}" --set gateway.enabled=false
           helm lint --strict deploy/chart/lemonnetes -f "$every"
+          helm lint --strict deploy/chart/lemonnetes -f deploy/chart/lemonnetes/tests/hosts-values.yaml --kube-version "${K3S_VERSION%%+*}"
+          # Catalog entries join models after the schema checks values, so each goes through it here.
+          catalog=$(docker run --rm -i docker.io/mikefarah/yq:4.54.3@sha256:7834187596ad56fd5a81436114e0b0b9dd54c91bb43946d1f7145b2be5f9c3d2 -o=json -I=0 .models < deploy/chart/lemonnetes/catalog.yaml)
+          helm lint --strict deploy/chart/lemonnetes --set gateway.enabled=false --set "deviceGroups={992}" \
+            --set "gateway.apiServer.cidrs={192.0.2.1/32}" --set "gateway.apiServer.ports={6443}" --set-json "models=$catalog"
           {
-            helm template lemonade deploy/chart/lemonnetes --set "deviceGroups={992}"
+            helm template lemonade deploy/chart/lemonnetes --set "deviceGroups={992}" --set gateway.enabled=false
             echo ---
             helm template lemonade deploy/chart/lemonnetes -f "$every" | tee "$RUNNER_TEMP/every.yaml"
+            echo ---
+            helm template lemonade deploy/chart/lemonnetes -f deploy/chart/lemonnetes/tests/hosts-values.yaml --kube-version "${K3S_VERSION%%+*}"
           } > "$RUNNER_TEMP/chart.yaml"
           # With apiKey.existingSecret set, as GitOps tools need it, a second render matches the first.
           helm template lemonade deploy/chart/lemonnetes -f "$every" | diff "$RUNNER_TEMP/every.yaml" -
-          # The PodMonitor's schema comes from the CRDs catalog, pinned to a commit. Lemonnetes's own kinds have
-          # none there; the API server validates them in the end-to-end jobs.
+          # The PodMonitor's schema comes from the CRDs catalog, pinned to a commit. Lemonnetes's own kinds and
+          # agent-sandbox's have none there; the API server validates them in the end-to-end jobs.
           crds='https://raw.githubusercontent.com/datreeio/CRDs-catalog/b50f3fbc45169a14b6d2d3f767b32fd96ef4a3fa/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
           for kubernetes in 1.35.0 1.36.0 "${K3S_VERSION%%+*}"; do
             docker run --rm -i ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e \
               -strict -summary -kubernetes-version "${kubernetes#v}" -schema-location default -schema-location "$crds" \
-              -skip Model,ModelDeployment - < "$RUNNER_TEMP/chart.yaml"
+              -skip Model,ModelDeployment,Tool,SandboxTemplate,SandboxWarmPool - < "$RUNNER_TEMP/chart.yaml"
           done
-          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD/deploy/chart:/apps" \
-            docker.io/helmunittest/helm-unittest:4.3.0-1.2.1@sha256:28ea86c3e0b07f501f0c2e9c08b9f41e240f4a4b571cb5106b36cf0f0607e989 lemonnetes
+          # The unit tests run in the agents' workspace image, without its Claude Code, offline, as an agent there runs them.
+          docker build --target tools -t l8s-workspace-tools deploy/coder/claude-code
+          docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD/deploy/chart:/chart" -w /chart \
+            l8s-workspace-tools helm unittest lemonnetes
+          # promtool from the Prometheus the dashboards playbook installs, on the chart's alerts, the dashboard's queries, and
+          # the stack's recording rules; the dashboard's tests must use its queries word for word.
+          prometheus=quay.io/prometheus/prometheus:v3.16.0-distroless@sha256:9764044e09eb2c9e1abdb12d0f0188d4efb7384b0262d3c080f0fc59045c89ba
+          yq -r '.. | select(has("query")) | .query' deploy/chart/lemonnetes/files/dashboard.yaml > "$RUNNER_TEMP/queries.txt"
+          yq -r '.tests[].promql_expr_test[]?.expr' deploy/chart/lemonnetes/tests/dashboard.promtool.yaml | while read -r expr; do
+            grep -qxF "$expr" "$RUNNER_TEMP/queries.txt" || { echo "not the dashboard's query: $expr"; exit 1; }
+          done
+          docker run --rm -v "$PWD/deploy/chart/lemonnetes:/chart:ro" -w /chart/tests --entrypoint /bin/promtool \
+            "$prometheus" test rules alerts.promtool.yaml dashboard.promtool.yaml
+          mkdir "$RUNNER_TEMP/rules"
+          yq '.additionalPrometheusRulesMap["l8s-scopes"]' deploy/monitoring/kube-prometheus-stack.yaml > "$RUNNER_TEMP/rules/scopes.yaml"
+          docker run --rm -v "$PWD/deploy/monitoring/tests:/tests:ro" -v "$RUNNER_TEMP/rules:/rules:ro" -w /tests --entrypoint /bin/promtool \
+            "$prometheus" test rules scopes.promtool.yaml
+
+      - name: The agents workspace's Helm and typos are the versions CI runs
+        run: |
+          dockerfile=deploy/coder/claude-code/Dockerfile
+          helm=$(sed -n 's|.*get\.helm\.sh/helm-\(v[0-9.]*\)-linux-amd64\.tar\.gz.*|\1|p' "$dockerfile")
+          typos=$(sed -n 's|.*crate-ci/typos/releases/download/v\([0-9.]*\)/.*|\1|p' "$dockerfile")
+          ci_typos=$(sed -n 's|.*crate-ci/typos@[0-9a-f]* # v||p' .github/workflows/check.yml)
+          echo "Helm: $helm in $dockerfile, $HELM_VERSION in CI; typos: $typos in $dockerfile, $ci_typos in CI"
+          [ -n "$helm" ] && [ "$helm" = "$HELM_VERSION" ] && [ -n "$typos" ] && [ "$typos" = "$ci_typos" ]
 
       - name: Workflows and scripts
         run: |
@@ -93,6 +124,27 @@ jobs:
             docker.io/rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 .github/scripts/*.sh deploy/coder/*.sh deploy/coder/claude-code/*.sh tests/e2e/workspace/*.sh
           docker run --rm -v "$PWD:/repo:ro" -w /repo \
             ghcr.io/zizmorcore/zizmor:1.33.1@sha256:ecd3ffe6158de1322e05a044ed43749bee12b1dccb7e1a7859bc6ac4b2a1c516 --offline .
+
+  cli-windows:
+    name: CLI tests on ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2025, windows-11-arm]
+    defaults:
+      run:
+        working-directory: crates
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test the CLI natively, its paths, shells, and install plans included
+        run: |
+          rustup toolchain install
+          cargo test -p cli --locked
 
   helm3:
     name: Chart on Helm 3
@@ -112,9 +164,9 @@ jobs:
         run: |
           [ "$(helm version --template '{{.Version}}')" = v3.22.1 ]
           every=deploy/chart/lemonnetes/tests/all-values.yaml
-          helm lint --strict deploy/chart/lemonnetes --set "deviceGroups={992}"
+          helm lint --strict deploy/chart/lemonnetes --set "deviceGroups={992}" --set gateway.enabled=false
           helm lint --strict deploy/chart/lemonnetes -f "$every"
-          helm template lemonade deploy/chart/lemonnetes --set "deviceGroups={992}" >/dev/null
+          helm template lemonade deploy/chart/lemonnetes --set "deviceGroups={992}" --set gateway.enabled=false >/dev/null
           helm template lemonade deploy/chart/lemonnetes -f "$every" >/dev/null
 
   rust:
@@ -161,12 +213,13 @@ jobs:
       - name: Lints
         run: |
           cargo clippy --workspace --all-targets --locked -- -D warnings
-          cargo clippy -p control --all-targets --features shuttle --locked -- -D warnings
+          cargo clippy -p control -p gateway --all-targets --features shuttle --locked -- -D warnings
 
       - name: Tests
         run: |
           cargo test --workspace --locked
           cargo test -p control --features shuttle --lib --locked
+          cargo test -p gateway --features shuttle --bins --locked
 
       - name: The chart's custom resource definitions are control's
         run: cargo run -q --locked -p cli -- crds | diff - ../deploy/chart/lemonnetes/crds/l8s.yaml
@@ -175,7 +228,7 @@ jobs:
         timeout-minutes: 10
         run: bash ../.github/scripts/cluster.sh kind
 
-      - name: Control against the API server
+      - name: Control and the CLI against the API server
         run: L8S_KUBECONFIG=$KUBECONFIG cargo test --workspace --locked --test kube -- --ignored
 
       - name: Licenses, advisories, and sources
@@ -280,6 +333,7 @@ jobs:
           flavor: k3s
           # K3s's built-in ServiceLB serves the gateway at the host's address, as the README installs it.
           load-balancer: "true"
+          slow: "true"
 
       - name: The agents playbook's demo, with CI's own workspace in place of Claude Code's
         timeout-minutes: 20
@@ -295,19 +349,51 @@ jobs:
 
       - name: Upgrade again, then uninstall and install again, keeping the models' volume
         run: |
-          helm -n lemonade upgrade lemonade deploy/chart/lemonnetes --reset-then-reuse-values
+          helm -n lemonade upgrade lemonade deploy/chart/lemonnetes --reset-then-reuse-values --set gateway.enabled=false
           kubectl -n lemonade rollout status deploy/lemonade --timeout=15m
           helm -n lemonade uninstall lemonade --cascade foreground
           # The Deployment stays until its pods are gone; Helm's own --wait sometimes returns before then (helm/helm#32261).
           kubectl -n lemonade wait --for=delete deploy/lemonade --timeout=5m
           kubectl -n lemonade get pvc lemonade-models
-          helm install lemonade deploy/chart/lemonnetes --namespace lemonade --set devices=null --set backend=cpu
+          helm install lemonade deploy/chart/lemonnetes --namespace lemonade --set devices=null --set backend=cpu --set gateway.enabled=false
           kubectl -n lemonade rollout status deploy/lemonade --timeout=15m
           kubectl -n lemonade exec deploy/lemonade -- lemonade list --downloaded | grep -w "$MODEL"
 
       - name: Cluster state
         if: ${{ !success() }}
         run: bash .github/scripts/cluster-state.sh k3s
+
+  readme:
+    name: The README's steps, on K3s on the CPU
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - name: Try it's steps as written, with this checkout in place of the clone, and the CPU in place of the GPU
+        timeout-minutes: 40
+        run: |
+          script=$RUNNER_TEMP/try-it.sh
+          awk '/^## /{on = $0 == "## Try it"} on && /^   ```$/{code = 0} on && code{print substr($0, 4)} on && /^   ```bash$/{code = 1}' README.md > "$script"
+          clone='git clone https://github.com/lemonade-sdk/lemonnetes && cd lemonnetes'
+          install='./l8s install '
+          if ! grep -qxF "$clone" "$script" || ! grep -qF "$install" "$script"; then
+            echo "::error::Try it no longer clones the repository and installs with l8s as this job expects; update the job with it"
+            exit 1
+          fi
+          grep -vxF "$clone" "$script" | sed "s#^$install#&--cpu #" > "$script.ci"
+          bash -euo pipefail "$script.ci" | tee "$RUNNER_TEMP/try-it.log"
+          grep -q '"object": *"chat.completion"' "$RUNNER_TEMP/try-it.log"
+
+      - name: Cluster state
+        if: ${{ !success() }}
+        run: KUBECONFIG=~/.config/l8s/kubeconfig bash .github/scripts/cluster-state.sh k3s
 
   windows-builds:
     name: Gateway image and CLI for Windows
@@ -318,11 +404,13 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Build the gateway's image and the CLI for Windows, where the runner's Docker builds only Windows images
+      - name: Build the gateway's and the docs fetcher's images and the CLI for Windows, where the runner's Docker builds only Windows images
         run: |
           mkdir "$RUNNER_TEMP/windows"
           docker build -t l8s-gateway:ci crates
           docker save l8s-gateway:ci -o "$RUNNER_TEMP/windows/gateway.tar"
+          docker build -t l8s-docs-fetch:ci deploy/docs-fetch
+          docker save l8s-docs-fetch:ci -o "$RUNNER_TEMP/windows/docs-fetch.tar"
           docker build --target cli-windows --output "type=local,dest=$RUNNER_TEMP/windows" crates
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -341,14 +429,16 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Download Rancher Desktop
+      - &download-rancher-desktop
+        name: Download Rancher Desktop
         run: |
           curl -fsSL -o rancher-desktop.msi \
             https://github.com/rancher-sandbox/rancher-desktop/releases/download/v1.25.0/Rancher.Desktop.Setup.1.25.0.msi
           echo "4d75ded96424bcf0429fa310cbf61fb057fbd7860f6376eecbc20ed2623372a393f5fb242efd6767ccb4b0091b096ee77e62c07097011864cc4be30014275ff0  rancher-desktop.msi" |
             sha512sum -c -
 
-      - name: Install Rancher Desktop
+      - &install-rancher-desktop
+        name: Install Rancher Desktop
         shell: pwsh
         run: |
           $log = "$env:RUNNER_TEMP\rancher-desktop-install.log"
@@ -358,34 +448,52 @@ jobs:
           # The CLIs the job builds and downloads, as cluster.sh puts them on PATH on Linux.
           "$env:RUNNER_TEMP\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
 
-      - name: Start Kubernetes in Rancher Desktop
-        timeout-minutes: 10
+      - &start-rancher-desktop
+        name: Start Kubernetes in Rancher Desktop
+        id: start-rancher-desktop
+        timeout-minutes: 20
+        shell: pwsh
         env:
           RD_LOGS_DIR: ${{ runner.temp }}/rd-logs
-        run: |
-          rdctl start --no-modal-dialogs --application.updater.enabled=false --application.telemetry.enabled=false \
-            --kubernetes.enabled --kubernetes.version=1.37.1 \
-            --container-engine.name=containerd --wait --wait-timeout 8m
-          timeout 120 bash -c 'until kubectl get nodes | grep -q " Ready"; do sleep 5; done' || { kubectl get nodes -o wide; exit 1; }
+        run: ./.github/scripts/start-rancher-desktop.ps1
+
+      - &rancher-desktop-diagnostics
+        name: Rancher Desktop's diagnostics, when it failed to start or needed a second try
+        if: ${{ failure() || steps.start-rancher-desktop.outputs.retried == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rancher-desktop-${{ github.job }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/rd-logs
+            ${{ runner.temp }}/rd-diagnostics
+          retention-days: 7
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows
           path: ${{ runner.temp }}/windows
 
-      - name: Load the gateway's image into Rancher Desktop, and put the CLI with the job's others
+      - name: Load the images into Rancher Desktop, and put the CLI with the job's others
         run: |
           nerdctl --namespace k8s.io load < "$RUNNER_TEMP/windows/gateway.tar"
+          nerdctl --namespace k8s.io load < "$RUNNER_TEMP/windows/docs-fetch.tar"
           mkdir -p "$RUNNER_TEMP/bin"
           cp "$RUNNER_TEMP/windows/l8s.exe" "$RUNNER_TEMP/bin/"
 
       - name: Install Lemonnetes and run the end-to-end tests
         uses: ./.github/actions/e2e-cpu # zizmor: ignore[self-repository] actionlint 1.7.12 rejects $/
-        timeout-minutes: 20
+        timeout-minutes: 35
+        # Kokoro, the largest engine, runs on Linux only; Windows keeps an audio route through whisper.cpp.
+        with:
+          engines: finance finance-legal embeddings rerank transcriptions
 
       - name: The agents playbook's demo, with CI's own workspace in place of Claude Code's
         timeout-minutes: 20
         run: bash deploy/coder/demo.sh --distribution rancher-desktop --workspace tests/e2e/workspace --gateway-image l8s-gateway:ci --release lemonade
+
+      - name: The dashboards playbook's Prometheus and Perses, and data for each of the dashboard's queries
+        timeout-minutes: 10
+        run: bash .github/scripts/dashboards.sh
 
       - name: Cluster state
         if: ${{ !success() }}
@@ -396,8 +504,69 @@ jobs:
           kubectl -n lemonade logs -l 'app.kubernetes.io/component in (download,scale)' --prefix --tail=200 || true
           kubectl -n lemonade logs deploy/lemonade-gateway --tail=200 || true
           kubectl -n coder logs deploy/coder --tail=200 || true
+          kubectl -n monitoring get pods,events || true
           kubectl -n agents describe pods || true
-          cat "$RUNNER_TEMP/port-forward.log" "$RUNNER_TEMP/port-forward-gateway.log" .demo/port-forward.log || true
+          cat "$RUNNER_TEMP/port-forward.log" "$RUNNER_TEMP/port-forward-gateway.log" .demo/port-forward.log "$RUNNER_TEMP/port-forward-perses.log" || true
+          tail -n 200 "$RUNNER_TEMP"/rd-logs/{k3s,background,wsl}.log || true
+
+  readme-windows:
+    name: The README's Windows steps, in Rancher Desktop
+    needs: windows-builds
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - *download-rancher-desktop
+      - *install-rancher-desktop
+      - *start-rancher-desktop
+      - *rancher-desktop-diagnostics
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows
+          path: ${{ runner.temp }}/windows
+
+      - name: Try it's Windows steps as written, in PowerShell, with this checkout and windows-builds' image and CLI in place of the clone and the build
+        timeout-minutes: 40
+        run: |
+          script=$RUNNER_TEMP/try-it.ps1
+          # Windows checks the README out with CRLF.
+          tr -d '\r' < README.md |
+            awk '/^## /{on = $0 == "## Try it"} on && /^   ```$/{code = 0} on && code{print substr($0, 4)} on && /^   ```powershell$/{code = 1}' > "$script"
+          replaced=(
+            'git clone https://github.com/lemonade-sdk/lemonnetes; cd lemonnetes'
+            'nerdctl --namespace k8s.io build -t l8s-gateway:dev crates'
+            'nerdctl build --target cli-windows --output type=local,dest=. crates'
+          )
+          for line in "${replaced[@]}"; do
+            grep -qxF "$line" "$script" ||
+              { echo "::error::Try it no longer has '$line' for this job to replace; update the job with it"; exit 1; }
+          done
+          forward="first run \`.\\l8s.exe forward\` in a second PowerShell window"
+          grep -qF "$forward" README.md ||
+            { echo "::error::Try it no longer says '$forward', which this job does in the background; update the job with it"; exit 1; }
+          nerdctl --namespace k8s.io load < "$RUNNER_TEMP/windows/gateway.tar"
+          nerdctl --namespace k8s.io tag l8s-gateway:ci l8s-gateway:dev
+          cp "$RUNNER_TEMP/windows/l8s.exe" .
+          ./l8s.exe forward >"$RUNNER_TEMP/forward.log" 2>&1 &
+          {
+            echo "\$ErrorActionPreference = 'Stop'; \$PSNativeCommandUseErrorActionPreference = \$true"
+            grep -vxF "${replaced[@]/#/-e}" "$script"
+          } > "$script.ci.ps1"
+          pwsh -NoProfile -File "$script.ci.ps1" | tee "$RUNNER_TEMP/windows.log"
+          grep -q '"object": *"chat.completion"' "$RUNNER_TEMP/windows.log"
+
+      - name: Cluster state
+        if: ${{ !success() }}
+        run: |
+          kubectl get pods,pvc,events -A || true
+          kubectl -n lemonade describe pod,pvc || true
+          kubectl -n lemonade logs deploy/lemonade --tail=200 || true
+          kubectl -n lemonade logs -l 'app.kubernetes.io/component in (download,scale)' --prefix --tail=200 || true
+          kubectl -n lemonade logs deploy/lemonade-gateway --tail=200 || true
           tail -n 200 "$RUNNER_TEMP"/rd-logs/{k3s,background,wsl}.log || true
 
   e2e-flavors:
@@ -462,14 +631,217 @@ jobs:
           K0S: docker exec -i k0s k0s
         run: bash deploy/coder/demo.sh --distribution "$FLAVOR" --workspace tests/e2e/workspace --gateway-image l8s-gateway:ci --release lemonade
 
+      - name: On kind, the Connect apps playbook's Open WebUI as written, an answer through its API, and what its pod reaches
+        if: matrix.flavor == 'kind'
+        timeout-minutes: 20
+        run: |
+          script=$RUNNER_TEMP/open-webui.sh
+          awk '/^## /{on = $0 == "## Open WebUI"} on && /^   ```$/{code = 0} on && code{print substr($0, 4)} on && /^   ```bash$/{code = 1}' docs/playbooks/connect-apps.md > "$script"
+          grep -qF 'helm install open-webui ' "$script" ||
+            { echo "::error::Connect apps no longer installs Open WebUI as this job expects; update the job with it"; exit 1; }
+          cp "$RUNNER_TEMP/bin/l8s" .
+          export L8S_AS=ci-operator L8S_AS_GROUPS=l8s:operators
+          bash -euo pipefail "$script"
+          # Open WebUI's model connections (aiohttp) and its MCP client (httpx2) each trust only the gateway's CA, and the MCP client verifies the gateway.
+          # The probe imports Open WebUI's settings, which need a secret key; the server's own stays in its process.
+          trust=$(kubectl -n open-webui exec -i open-webui-0 -c open-webui -- env WEBUI_SECRET_KEY=ci PYTHONPATH=/app/backend python3 - <<'EOF'
+          import asyncio
+          import ssl
+
+          from open_webui import env
+          from open_webui.utils.mcp.client import create_httpx_client
+
+          gateway = ssl.create_default_context(cafile="/etc/l8s/ca.crt").get_ca_certs()
+
+
+          async def mcp():
+              async with create_httpx_client() as client:
+                  trusted = client._transport._pool._ssl_context.get_ca_certs()
+                  return trusted, (await client.get("https://lemonade.lemonade.svc:13308/readyz")).status_code
+
+
+          trusted, status = asyncio.run(mcp())
+          models = env.AIOHTTP_CLIENT_SESSION_SSL.get_ca_certs() == gateway
+          print(f"models trust only the gateway's CA: {models}; MCP trusts only the gateway's CA: {trusted == gateway}; MCP to the gateway: {status}")
+          EOF
+          )
+          echo "$trust"
+          grep -qxF "models trust only the gateway's CA: True; MCP trusts only the gateway's CA: True; MCP to the gateway: 200" <<< "$trust"
+          curl -sf --retry 30 --retry-delay 2 --retry-all-errors -o /dev/null http://localhost:8080/health
+          # The first account administers Open WebUI, as a person makes it in the browser.
+          token=$(curl -sf -H 'Content-Type: application/json' -d '{"name": "Ana", "email": "ana@example.com", "password": "ci-password"}' \
+            http://localhost:8080/api/v1/auths/signup | jq -e -r .token)
+          curl -sfN -H "Authorization: Bearer $token" -H 'Content-Type: application/json' http://localhost:8080/api/chat/completions \
+            -d '{"model": "Qwen3-0.6B", "stream": true, "messages": [{"role": "user", "content": "What is 7 times 6? Answer with the number only."}]}' > "$RUNNER_TEMP/open-webui.sse"
+          answer=$(sed -n 's/^data: //p' "$RUNNER_TEMP/open-webui.sse" | grep -vxF '[DONE]' | jq -j '.choices[0].delta.content // empty')
+          echo "Open WebUI's answer, streamed through the gateway: $answer"
+          grep -q 42 <<< "$answer"
+          lemonade=$(kubectl -n lemonade get pod -l app.kubernetes.io/component=lemonade -o jsonpath='{.items[0].status.podIP}')
+          reach() {
+            kubectl -n open-webui exec open-webui-0 -c open-webui -- curl -s -m 5 -o /dev/null -w '%{http_code}' "$@" || true
+          }
+          gateway=$(reach --cacert /etc/l8s/ca.crt https://lemonade.lemonade.svc:13308/readyz)
+          internet=$(reach https://github.com)
+          direct=$(reach "http://$lemonade:13305/live")
+          echo "From Open WebUI's pod, the gateway answers $gateway, the internet $internet, and Lemonade's pod $direct, where 000 is no answer."
+          [ "$gateway" = 200 ] && [ "$internet" = 000 ] && [ "$direct" = 000 ]
+
+      - name: On kind, the dashboards playbook's Prometheus and Perses, and data for each of the dashboard's queries
+        if: matrix.flavor == 'kind'
+        timeout-minutes: 10
+        run: bash .github/scripts/dashboards.sh
+
       - name: Cluster state
         if: ${{ !success() }}
         run: bash .github/scripts/cluster-state.sh "$FLAVOR"
 
+  e2e-hosts:
+    name: End-to-end across hosts, on k3d
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: The registry's certificate and each host's registries.yaml, with the playbook's own commands
+        run: |
+          section='## Run it on several hosts'
+          block() {
+            awk -v section="$section" -v want="$1" '/^## /{on = $0 == section} on && /^   ```$/{code = 0} on && code == want{print substr($0, 4)} on && /^   ```bash$/{code = ++n}' docs/playbooks/lemonade-on-kubernetes.md
+          }
+          mkdir "$RUNNER_TEMP/registry"
+          block 1 > "$RUNNER_TEMP/certificate.sh"
+          block 2 > "$RUNNER_TEMP/registries.sh"
+          # The server is k3d's, by the name every node resolves, and the hosts' files go where cluster.sh mounts them.
+          for script in certificate registries; do
+            grep -qx 'server=server.example.lan' "$RUNNER_TEMP/$script.sh"
+            sed -i 's/^server=server.example.lan$/server=k3d-l8s-server-0/' "$RUNNER_TEMP/$script.sh"
+          done
+          grep -qx 'sudo install -D -m 644 ca.crt /etc/rancher/k3s/l8s-registry-ca.crt' "$RUNNER_TEMP/registries.sh"
+          grep -qx 'sudo tee /etc/rancher/k3s/registries.yaml >/dev/null <<EOF' "$RUNNER_TEMP/registries.sh"
+          sed -i -e '/^sudo install /d' -e 's#^sudo tee /etc/rancher/k3s/registries.yaml#tee registries.yaml#' "$RUNNER_TEMP/registries.sh"
+          (cd "$RUNNER_TEMP/registry" && bash -euo pipefail "$RUNNER_TEMP/certificate.sh" && bash -euo pipefail "$RUNNER_TEMP/registries.sh")
+          cat "$RUNNER_TEMP/registry/registries.yaml"
+          openssl verify -CAfile "$RUNNER_TEMP/registry/ca.crt" "$RUNNER_TEMP/registry/tls.crt"
+
+      - name: k3d, a server and two agents, each with the registry's CA and registries.yaml before K3s starts
+        timeout-minutes: 15
+        run: REGISTRIES_YAML="$RUNNER_TEMP/registry/registries.yaml" REGISTRY_CA="$RUNNER_TEMP/registry/ca.crt" bash .github/scripts/cluster.sh k3d
+
+      - name: Install Lemonnetes across the agents and run the end-to-end tests
+        uses: ./.github/actions/e2e-cpu # zizmor: ignore[self-repository] actionlint 1.7.12 rejects $/
+        timeout-minutes: 40
+        with:
+          flavor: k3d
+          hosts: "true"
+          # K3s's built-in ServiceLB serves the gateway at its node's address.
+          load-balancer: "true"
+
+      - name: The agents playbook's demo, with CI's own workspace in place of Claude Code's, its engine on one of the hosts
+        timeout-minutes: 20
+        run: bash deploy/coder/demo.sh --distribution k3d --workspace tests/e2e/workspace --gateway-image l8s-gateway:ci --release lemonade
+
+      - name: Cluster state
+        if: ${{ !success() }}
+        run: bash .github/scripts/cluster-state.sh k3d
+
+  run-the-demo:
+    name: The demo's steps, on kind on the CPU
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - name: Cluster
+        timeout-minutes: 15
+        run: bash .github/scripts/cluster.sh kind
+
+      - name: Run the demo's steps as written, on the CPU path, with kind in place of K3s
+        timeout-minutes: 40
+        env:
+          KIND_CLUSTER_NAME: l8s
+        run: |
+          # A step's bash blocks: a numbered step's, all numbered steps' with "all", or the section's own with "flat".
+          step() {
+            awk -v heading="$2" -v n="$3" '/^## /{on = $0 == heading} on && /^[0-9]+\. /{s = $1 + 0}
+              on && code && /^ *```$/{code = 0; next} on && code{print substr($0, indent + 1)}
+              on && /^ *```bash$/{indent = index($0, "`") - 1; code = n == "flat" ? indent == 0 : indent == 3 && (n == "all" || s == n)}' "$1"
+          }
+          demo=docs/playbooks/run-the-demo.md
+          script=$RUNNER_TEMP/run-the-demo.sh
+          {
+            step "$demo" "## On one host" flat
+            step docs/playbooks/lemonade-on-kubernetes.md "## Give keys shared tools" 1
+            step "$demo" "## Set it up" 3
+            step docs/playbooks/connect-apps.md "## Open WebUI" all
+          } > "$script"
+          install='./l8s install --chart deploy/chart/lemonnetes --model Qwen3.6-35B-A3B --gateway-image l8s-gateway:dev --image-archive gateway.tar'
+          agents='deploy/coder/demo.sh --distribution k3s --release lemonade'
+          for line in "$install" "$agents"; do
+            grep -qxF "$line" "$script" || { echo "::error::The demo's steps no longer run \"$line\" as this job expects; update the job with them"; exit 1; }
+          done
+          for part in 'kubectl apply --server-side -f agent-sandbox.yaml' 'tools.enabled=true' 'helm install open-webui '; do
+            grep -qF "$part" "$script" || { echo "::error::The demo's steps no longer run \"$part\" as this job expects; update the job with them"; exit 1; }
+          done
+          # On the CPU, as the playbook's On the CPU says; kind takes the gateway's image from the job, not from K3s's archive.
+          awk -v install="$install" -v agents="$agents" '
+            $0 == install {$0 = "./l8s install --chart deploy/chart/lemonnetes --cpu --model Qwen3-0.6B --no-k3s --gateway-image l8s-gateway:dev"}
+            $0 == agents {$0 = "deploy/coder/demo.sh --distribution kind --workspace tests/e2e/workspace --release lemonade"}
+            {print}' "$script" > "$script.ci"
+          docker build --target cli --output . crates
+          docker build -t l8s-gateway:dev crates
+          kind load docker-image l8s-gateway:dev --name "$KIND_CLUSTER_NAME"
+          (umask 077 && mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/l8s" && cp "$KUBECONFIG" "${XDG_CONFIG_HOME:-$HOME/.config}/l8s/kubeconfig")
+          bash -euo pipefail "$script.ci"
+
+      - name: Open WebUI answers through the gateway, and ana's key runs a program with the code runner through /mcp
+        timeout-minutes: 10
+        run: |
+          export KUBECONFIG=${XDG_CONFIG_HOME:-$HOME/.config}/l8s/kubeconfig
+          curl -sf --retry 30 --retry-delay 2 --retry-all-errors -o /dev/null http://localhost:8080/health
+          token=$(curl -sf -H 'Content-Type: application/json' -d '{"name": "Ana", "email": "ana@example.com", "password": "ci-password"}' \
+            http://localhost:8080/api/v1/auths/signup | jq -e -r .token)
+          # At demo.yaml's 32,768-token context, Qwen3-0.6B's thinking can outlast the gateway's 10 minutes.
+          answer=$(curl -sf -H "Authorization: Bearer $token" -H 'Content-Type: application/json' http://localhost:8080/api/chat/completions \
+            -d '{"model": "Qwen3-0.6B", "max_tokens": 256, "messages": [{"role": "user", "content": "What is 7 times 6? Answer with the number only. /no_think"}]}' |
+            jq -r '.choices[0].message.content')
+          echo "Open WebUI's answer, through the gateway: $answer"
+          grep -q 42 <<< "$answer"
+          L8S_KEY=$(./l8s key create --user ana --expires 1h)
+          export L8S_KEY
+          ./l8s forward > "$RUNNER_TEMP/forward.log" 2>&1 &
+          eval "$(./l8s env)"
+          mcp=${OPENAI_BASE_URL%/v1}/mcp
+          curl -sf --cacert "$L8S_CA" --retry 30 --retry-delay 1 --retry-all-errors -o /dev/null "${OPENAI_BASE_URL%/v1}/readyz"
+          post() {
+            curl -sSf --cacert "$L8S_CA" -H "Authorization: Bearer $L8S_KEY" -H 'Content-Type: application/json' \
+              -H 'Accept: application/json, text/event-stream' "$@" "$mcp"
+          }
+          session=$(post -D - -o /dev/null -d '{"jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "ci", "version": "0"}}}' |
+            tr -d '\r' | sed -n 's/^mcp-session-id: *//Ip')
+          post -H "Mcp-Session-Id: $session" -d '{"jsonrpc": "2.0", "method": "notifications/initialized"}'
+          post -H "Mcp-Session-Id: $session" -d '{"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": "code-runner_run", "arguments": {"language": "python", "code": "print(6 * 7)"}}}' > "$RUNNER_TEMP/mcp.out"
+          ran=$(sed -n 's/^data: *//p' "$RUNNER_TEMP/mcp.out" | grep . || cat "$RUNNER_TEMP/mcp.out")
+          echo "The code runner's answer: $ran"
+          jq -e 'select(.id == 2) | .result.structuredContent | .exitCode == 0 and .stdout == "42\n"' <<< "$ran"
+
+      - name: Cluster state
+        if: ${{ !success() }}
+        run: KUBECONFIG=${XDG_CONFIG_HOME:-$HOME/.config}/l8s/kubeconfig bash .github/scripts/cluster-state.sh kind
+
   checks:
     name: Checks
     if: always()
-    needs: [lint, rust, helm3, comment-slop, release-version, e2e-cpu, windows-builds, e2e-windows, e2e-flavors]
+    needs: [lint, rust, cli-windows, helm3, comment-slop, release-version, e2e-cpu, readme, windows-builds, e2e-windows, readme-windows, e2e-flavors, e2e-hosts, run-the-demo]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

@@ -52,7 +52,7 @@ tests:
       deviceGroups: null
     asserts:
       - notExists:
-          path: spec.template.spec.containers[0].resources
+          path: spec.template.spec.containers[0].resources.limits
       - notExists:
           path: spec.template.spec.securityContext.supplementalGroups
 
@@ -100,7 +100,7 @@ tests:
       backend: cpu
     asserts:
       - notExists:
-          path: spec.template.spec.containers[0].resources
+          path: spec.template.spec.containers[0].resources.limits
       - notExists:
           path: spec.template.spec.securityContext.supplementalGroups
 
@@ -221,6 +221,20 @@ tests:
             timeoutSeconds: 10
             failureThreshold: 30
 
+  - it: starts Lemonade with core dumps off, so no crash writes a prompt to disk
+    template: deployment.yaml
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: '(?m)^ulimit -c 0\n(.*\n)*exec lemond '
+
+  - it: refuses to start Lemonade on a host whose ptrace_scope lets one engine read another's memory
+    template: deployment.yaml
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: '\nelif \[ "\$\(cat "\$scope"\)" = 0 \]; then\n *echo "l8s: set kernel\.yama\.ptrace_scope to 1 or more on the host[^\n]*\n *exit 1\n(.*\n)*exec lemond '
+
   - it: has Vulkan clear the GPU's local memory between engines
     template: deployment.yaml
     asserts:
@@ -329,6 +343,7 @@ tests:
     template: deployment.yaml
     set:
       devices: null
+      gateway.enabled: false
     asserts:
       - notExists:
           path: spec.template.spec.containers[0].resources

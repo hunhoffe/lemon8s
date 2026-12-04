@@ -1,0 +1,161 @@
+# promtool's tests of some of the dashboard's queries in files/dashboard.yaml, which CI runs and
+# checks are the dashboard's own, word for word.
+rule_files: []
+evaluation_interval: 1m
+tests:
+  - name: a table of what's wrong reads None only while kube-state-metrics answers, and No data when it doesn't
+    interval: 1m
+    input_series:
+      - series: kube_node_info{node="node-a"}
+        values: 1x5 _x10
+      - series: kube_node_status_condition{node="node-a", condition="Ready", status="true"}
+        values: 1x5 _x10
+      - series: kube_node_status_condition{node="node-a", condition="Ready", status="false"}
+        values: 0x5 _x10
+      - series: kube_node_spec_unschedulable{node="node-a"}
+        values: 0x5 _x10
+    promql_expr_test:
+      - expr: "(max by (node, status) (kube_node_status_condition{condition=\"Ready\", status!=\"true\"} == 1) or label_replace(max by (node) (kube_node_spec_unschedulable == 1), \"status\", \"cordoned\", \"\", \"\")) or on () (label_replace(vector(1), \"node\", \"None: all Ready\", \"\", \"\") and on () count(kube_node_info)) or on () label_replace(vector(1), \"node\", \"No data from kube-state-metrics\", \"\", \"\")"
+        eval_time: 4m
+        exp_samples:
+          - labels: '{node="None: all Ready"}'
+            value: 1
+      - expr: "(max by (node, status) (kube_node_status_condition{condition=\"Ready\", status!=\"true\"} == 1) or label_replace(max by (node) (kube_node_spec_unschedulable == 1), \"status\", \"cordoned\", \"\", \"\")) or on () (label_replace(vector(1), \"node\", \"None: all Ready\", \"\", \"\") and on () count(kube_node_info)) or on () label_replace(vector(1), \"node\", \"No data from kube-state-metrics\", \"\", \"\")"
+        eval_time: 14m
+        exp_samples:
+          - labels: '{node="No data from kube-state-metrics"}'
+            value: 1
+      - expr: "(max by (modeldeployment, node, reason) (l8s_modeldeployment_condition{type=\"Ready\"} == 0)) or on () (label_replace(vector(1), \"modeldeployment\", \"None: all ready\", \"\", \"\") and on () count(l8s_modeldeployment_condition{type=\"Ready\"})) or on () (label_replace(vector(1), \"modeldeployment\", \"None reported: no ModelDeployment, or kube-state-metrics lacks their config\", \"\", \"\") and on () count(kube_node_info)) or on () label_replace(vector(1), \"modeldeployment\", \"No data from kube-state-metrics\", \"\", \"\")"
+        eval_time: 4m
+        exp_samples:
+          - labels: '{modeldeployment="None reported: no ModelDeployment, or kube-state-metrics lacks their config"}'
+            value: 1
+      - expr: "(max by (modeldeployment, node, reason) (l8s_modeldeployment_condition{type=\"Ready\"} == 0)) or on () (label_replace(vector(1), \"modeldeployment\", \"None: all ready\", \"\", \"\") and on () count(l8s_modeldeployment_condition{type=\"Ready\"})) or on () (label_replace(vector(1), \"modeldeployment\", \"None reported: no ModelDeployment, or kube-state-metrics lacks their config\", \"\", \"\") and on () count(kube_node_info)) or on () label_replace(vector(1), \"modeldeployment\", \"No data from kube-state-metrics\", \"\", \"\")"
+        eval_time: 14m
+        exp_samples:
+          - labels: '{modeldeployment="No data from kube-state-metrics"}'
+            value: 1
+  - name: a node not Ready, a cordoned one, and an engine not ready are listed, without None
+    interval: 1m
+    input_series:
+      - series: kube_node_info{node="node-a"}
+        values: 1x5
+      - series: kube_node_info{node="node-b"}
+        values: 1x5
+      - series: kube_node_status_condition{node="node-a", condition="Ready", status="unknown"}
+        values: 1x5
+      - series: kube_node_spec_unschedulable{node="node-b"}
+        values: 1x5
+      - series: l8s_modeldeployment_condition{modeldeployment="engine-a", node="node-a", type="Ready", reason="NodeNotReady"}
+        values: 0x5
+      - series: l8s_modeldeployment_condition{modeldeployment="engine-b", node="node-b", type="Ready", reason="EngineReady"}
+        values: 1x5
+    promql_expr_test:
+      - expr: "(max by (node, status) (kube_node_status_condition{condition=\"Ready\", status!=\"true\"} == 1) or label_replace(max by (node) (kube_node_spec_unschedulable == 1), \"status\", \"cordoned\", \"\", \"\")) or on () (label_replace(vector(1), \"node\", \"None: all Ready\", \"\", \"\") and on () count(kube_node_info)) or on () label_replace(vector(1), \"node\", \"No data from kube-state-metrics\", \"\", \"\")"
+        eval_time: 4m
+        exp_samples:
+          - labels: '{node="node-a", status="unknown"}'
+            value: 1
+          - labels: '{node="node-b", status="cordoned"}'
+            value: 1
+      - expr: "(max by (modeldeployment, node, reason) (l8s_modeldeployment_condition{type=\"Ready\"} == 0)) or on () (label_replace(vector(1), \"modeldeployment\", \"None: all ready\", \"\", \"\") and on () count(l8s_modeldeployment_condition{type=\"Ready\"})) or on () (label_replace(vector(1), \"modeldeployment\", \"None reported: no ModelDeployment, or kube-state-metrics lacks their config\", \"\", \"\") and on () count(kube_node_info)) or on () label_replace(vector(1), \"modeldeployment\", \"No data from kube-state-metrics\", \"\", \"\")"
+        eval_time: 4m
+        exp_samples:
+          - labels: '{modeldeployment="engine-a", node="node-a", reason="NodeNotReady"}'
+            value: 0
+  - name: the dashboard's Models table, with a registry state for one Model and none for another, as on one host
+    interval: 1m
+    input_series:
+      - series: l8s_model_info{namespace="lemonade", model_object="lemonade-a", model="Qwen3-0.6B", recipe="llamacpp"}
+        values: 1x5
+      - series: l8s_model_info{namespace="lemonade", model_object="lemonade-b", model="Qwen3-4B", recipe="llamacpp"}
+        values: 1x5
+      - series: l8s_model_available{namespace="lemonade", model_object="lemonade-a", status="True", reason="InRegistry"}
+        values: 1x5
+      - series: l8s_model_available{namespace="lemonade", model_object="lemonade-a", status="False", reason="InRegistry"}
+        values: 0x5
+    promql_expr_test:
+      - expr: "(max by (model, recipe, reason) (l8s_model_info * on (namespace, model_object) group_left (reason) (l8s_model_available == 1) or on (namespace, model_object) l8s_model_info)) or on () (label_replace(vector(1), \"model\", \"None reported: no Model, or kube-state-metrics lacks their config\", \"\", \"\") and on () count(kube_node_info)) or on () label_replace(vector(1), \"model\", \"No data from kube-state-metrics\", \"\", \"\")"
+        eval_time: 4m
+        exp_samples:
+          - labels: '{model="Qwen3-0.6B", recipe="llamacpp", reason="InRegistry"}'
+            value: 1
+          - labels: '{model="Qwen3-4B", recipe="llamacpp"}'
+            value: 1
+  - name: the download Job reads succeeded once complete, though two pods failed first, and retrying between them, counting its Models once
+    interval: 1m
+    input_series:
+      - series: kube_job_complete{job_name="lemonade-download", condition="true"}
+        values: 0x5 1x5
+      - series: kube_job_failed{job_name="lemonade-download", condition="true"}
+        values: 0x10
+      - series: kube_job_status_active{job_name="lemonade-download"}
+        values: 1x2 0x2 1 0x5
+      - series: kube_job_status_failed{job_name="lemonade-download"}
+        values: 0x2 2x8
+      - series: kube_pod_info{created_by_kind="Job", created_by_name="lemonade-download", node="node-a", pod="lemonade-download-a"}
+        values: 1x10
+      - series: l8s_model_info{namespace="lemonade", model_object="lemonade-a", model="Qwen3-0.6B", recipe="llamacpp"}
+        values: 1x10
+    promql_expr_test:
+      - expr: "(group by (job_name, state) (label_replace(max by (job_name) (kube_job_complete{job_name=~\".+-download\", condition=\"true\"} == 1), \"state\", \"succeeded\", \"\", \"\") or on (job_name) label_replace(max by (job_name) (kube_job_failed{job_name=~\".+-download\", condition=\"true\"} == 1), \"state\", \"failed\", \"\", \"\") or on (job_name) label_replace(max by (job_name) (kube_job_status_active{job_name=~\".+-download\"} > 0), \"state\", \"running\", \"\", \"\") or on (job_name) label_replace(max by (job_name) (kube_job_status_failed{job_name=~\".+-download\"} > 0), \"state\", \"retrying\", \"\", \"\")) * on (job_name) group_left (node) topk by (job_name) (1, max by (job_name, node) (label_replace(kube_pod_info{created_by_kind=\"Job\", created_by_name=~\".+-download\"}, \"job_name\", \"$1\", \"created_by_name\", \"(.+)\")))) * scalar(count(l8s_model_info) or vector(0))"
+        eval_time: 3m
+        exp_samples:
+          - labels: '{job_name="lemonade-download", node="node-a", state="retrying"}'
+            value: 1
+      - expr: "(group by (job_name, state) (label_replace(max by (job_name) (kube_job_complete{job_name=~\".+-download\", condition=\"true\"} == 1), \"state\", \"succeeded\", \"\", \"\") or on (job_name) label_replace(max by (job_name) (kube_job_failed{job_name=~\".+-download\", condition=\"true\"} == 1), \"state\", \"failed\", \"\", \"\") or on (job_name) label_replace(max by (job_name) (kube_job_status_active{job_name=~\".+-download\"} > 0), \"state\", \"running\", \"\", \"\") or on (job_name) label_replace(max by (job_name) (kube_job_status_failed{job_name=~\".+-download\"} > 0), \"state\", \"retrying\", \"\", \"\")) * on (job_name) group_left (node) topk by (job_name) (1, max by (job_name, node) (label_replace(kube_pod_info{created_by_kind=\"Job\", created_by_name=~\".+-download\"}, \"job_name\", \"$1\", \"created_by_name\", \"(.+)\")))) * scalar(count(l8s_model_info) or vector(0))"
+        eval_time: 8m
+        exp_samples:
+          - labels: '{job_name="lemonade-download", node="node-a", state="succeeded"}'
+            value: 1
+      - expr: "(group by (job_name, state) (label_replace(max by (job_name) (kube_job_complete{job_name=~\".+-download\", condition=\"true\"} == 1), \"state\", \"succeeded\", \"\", \"\") or on (job_name) label_replace(max by (job_name) (kube_job_failed{job_name=~\".+-download\", condition=\"true\"} == 1), \"state\", \"failed\", \"\", \"\") or on (job_name) label_replace(max by (job_name) (kube_job_status_active{job_name=~\".+-download\"} > 0), \"state\", \"running\", \"\", \"\") or on (job_name) label_replace(max by (job_name) (kube_job_status_failed{job_name=~\".+-download\"} > 0), \"state\", \"retrying\", \"\", \"\")) * on (job_name) group_left (node) topk by (job_name) (1, max by (job_name, node) (label_replace(kube_pod_info{created_by_kind=\"Job\", created_by_name=~\".+-download\"}, \"job_name\", \"$1\", \"created_by_name\", \"(.+)\")))) * scalar(count(l8s_model_info) or vector(0))"
+        eval_time: 3m
+        exp_samples:
+          - labels: '{job_name="lemonade-download", node="node-a", state="retrying"}'
+            value: 1
+  - name: an engine's latest speed is the newest gateway's, not an older one's that ran faster, and holds once both are gone
+    interval: 1m
+    input_series:
+      - series: lemonade_model_tokens_per_second{model_name="engine-a", pod="lemonade-gateway-old"}
+        values: 90x10
+      - series: lemonade_model_tokens_per_second{model_name="engine-a", pod="lemonade-gateway-new"}
+        values: _x11 40x10
+    promql_expr_test:
+      - expr: "max by (model_name) (lemonade_model_tokens_per_second) or max by (model_name) (last_over_time((max by (model_name) (lemonade_model_tokens_per_second))[24h:5m]))"
+        eval_time: 18m
+        exp_samples:
+          - labels: '{model_name="engine-a"}'
+            value: 40
+      - expr: "max by (model_name) (lemonade_model_tokens_per_second) or max by (model_name) (last_over_time((max by (model_name) (lemonade_model_tokens_per_second))[24h:5m]))"
+        eval_time: 60m
+        exp_samples:
+          - labels: '{model_name="engine-a"}'
+            value: 40
+  - name: a pod waiting on its init container reads the init container's reason, and its restarts count
+    interval: 1m
+    input_series:
+      - series: kube_pod_status_phase{namespace="lemonade", pod="lemonade-a", phase="Pending"}
+        values: 1x10
+      - series: kube_pod_status_ready{namespace="lemonade", pod="lemonade-a", condition="false"}
+        values: 1x10
+      - series: kube_pod_init_container_status_waiting_reason{namespace="lemonade", pod="lemonade-a", container="download", reason="CrashLoopBackOff"}
+        values: 1x10
+      - series: kube_pod_container_status_waiting_reason{namespace="lemonade", pod="lemonade-a", container="lemonade", reason="PodInitializing"}
+        values: 1x10
+      - series: kube_pod_init_container_status_restarts_total{namespace="lemonade", pod="lemonade-a", container="download"}
+        values: 0+1x10
+      - series: kube_pod_container_status_restarts_total{namespace="lemonade", pod="lemonade-a", container="lemonade"}
+        values: 0x10
+      - series: kube_pod_info{namespace="lemonade", pod="lemonade-a"}
+        values: 1x10
+    promql_expr_test:
+      - expr: "(max by (namespace, pod, phase) (kube_pod_status_phase{phase=~\"Pending|Running|Unknown\"} == 1) * on (namespace, pod) group_left (reason) topk by (namespace, pod) (1, max by (namespace, pod, reason) (kube_pod_init_container_status_waiting_reason == 1) or on (namespace, pod) max by (namespace, pod, reason) (kube_pod_container_status_waiting_reason == 1)) or on (namespace, pod) max by (namespace, pod, phase) (kube_pod_status_phase{phase=~\"Pending|Running|Unknown\"} == 1) * on (namespace, pod) group_left () max by (namespace, pod) (kube_pod_status_ready{condition=\"false\"} == 1)) or on () (label_replace(vector(1), \"namespace\", \"None: all Ready\", \"\", \"\") and on () count(kube_pod_status_phase)) or on () label_replace(vector(1), \"namespace\", \"No data from kube-state-metrics\", \"\", \"\")"
+        eval_time: 5m
+        exp_samples:
+          - labels: '{namespace="lemonade", pod="lemonade-a", phase="Pending", reason="CrashLoopBackOff"}'
+            value: 1
+      - expr: "(round(sum by (namespace, pod) (increase(kube_pod_container_status_restarts_total[1h]) or increase(kube_pod_init_container_status_restarts_total[1h]))) > 0 and on (namespace, pod) kube_pod_info) or on () (label_replace(vector(0), \"namespace\", \"None in the last hour\", \"\", \"\") and on () count(kube_pod_container_status_restarts_total)) or on () label_replace(vector(0), \"namespace\", \"No data from kube-state-metrics\", \"\", \"\")"
+        eval_time: 10m
+        exp_samples:
+          - labels: '{namespace="lemonade", pod="lemonade-a"}'
+            value: 10

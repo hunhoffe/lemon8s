@@ -38,7 +38,7 @@ metadata:
     rbac.authorization.k8s.io/aggregate-to-admin: "true"
 rules:
   - apiGroups: ["l8s.io"]
-    resources: ["users", "sessions", "models", "modeldeployments", "modeldeployments/status"]
+    resources: ["users", "sessions", "models", "modeldeployments", "modeldeployments/status", "tools", "tools/status"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
 ---
 # Only l8s:operators issue keys, each to exactly one User, who never changes.
@@ -93,5 +93,170 @@ value: {{ .Values.priority }}
 preemptionPolicy: Never
 globalDefault: false
 description: Lemonnetes's gateway and Lemonade, in {{ .Release.Namespace }}
+{{- end }}
+{{- if .Values.tools.enabled }}
+{{- $sandboxes := include "l8s.sandboxNamespace" . }}
+{{- $sandbox := .Values.tools.codeRunner.sandbox }}
+---
+# The code runner's sandboxes, in a namespace of their own, so its right to exec reaches only them.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $sandboxes }}
+  labels:
+    {{- include "l8s.codeRunnerLabels" . | nindent 4 }}
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: deny-all
+  namespace: {{ $sandboxes }}
+  labels:
+    {{- include "l8s.codeRunnerLabels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+---
+# Sandboxes past the runs at once are warm, or deleting, each within seconds.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: sandboxes
+  namespace: {{ $sandboxes }}
+  labels:
+    {{- include "l8s.codeRunnerLabels" . | nindent 4 }}
+spec:
+  hard:
+    pods: {{ add (mul .Values.tools.codeRunner.parallel 2) .Values.tools.codeRunner.warmSandboxes | quote }}
+---
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxTemplate
+metadata:
+  name: code-runner
+  namespace: {{ $sandboxes }}
+  labels:
+    {{- include "l8s.codeRunnerLabels" . | nindent 4 }}
+spec:
+  # agent-sandbox's own policy lets sandboxes reach the internet, so this one denies everything.
+  networkPolicy:
+    ingress: []
+    egress: []
+  envVarsInjectionPolicy: Disallowed
+  volumeClaimTemplatesPolicy: Disallowed
+  podTemplate:
+    metadata:
+      labels:
+        {{- include "l8s.sandboxSelectorLabels" . | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 0
+      {{- with $sandbox.runtimeClassName }}
+      runtimeClassName: {{ . }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: sandbox
+          image: {{ $sandbox.image }}
+          command: ["sleep", "infinity"]
+          workingDir: /tmp
+          env:
+            - name: HOME
+              value: /tmp
+          # A network plugin may apply NetworkPolicy to a new pod only after its network is up, so a
+          # sandbox is ready, and takes a program, once it reaches neither cluster DNS's Service, which
+          # leads to pods, nor the internet. Not the API server, nor a node-local DNS cache, which may
+          # run on the node: some plugins always admit a pod's traffic to its node.
+          readinessProbe:
+            exec:
+              command:
+                - python3
+                - -c
+                - |
+                  import socket, sys
+                  for target in [({{ include "l8s.clusterDNSAddress" . | quote }}, 53), ("1.1.1.1", 443)]:
+                      try:
+                          socket.create_connection(target, timeout=0.3).close()
+                      except OSError:
+                          continue
+                      sys.exit(1)
+            periodSeconds: 1
+            timeoutSeconds: 3
+          securityContext:
+            {{- include "l8s.containerSecurityContext" . | nindent 12 }}
+          {{- with $sandbox.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          # In memory, so the limit holds and counts against the sandbox's memory: on disk it's only
+          # a threshold the kubelet evicts past, after a program has written beyond it.
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi
+---
+# Started ahead, so a sandbox's NetworkPolicy applies before a call claims it; each claim takes a pod no
+# call has used, and deleting the claim deletes the pod.
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxWarmPool
+metadata:
+  name: code-runner
+  namespace: {{ $sandboxes }}
+  labels:
+    {{- include "l8s.codeRunnerLabels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.tools.codeRunner.warmSandboxes }}
+  sandboxTemplateRef:
+    name: code-runner
+  # A changed template, such as a new image, replaces the waiting sandboxes at once, not as each is claimed.
+  updateStrategy:
+    type: Recreate
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Release.Name }}-code-runner
+  namespace: {{ $sandboxes }}
+  labels:
+    {{- include "l8s.codeRunnerLabels" . | nindent 4 }}
+rules:
+  - apiGroups: ["extensions.agents.x-k8s.io"]
+    resources: ["sandboxclaims"]
+    verbs: ["create", "delete", "get", "list", "watch"]
+  - apiGroups: ["agents.x-k8s.io"]
+    resources: ["sandboxes"]
+    verbs: ["get"]
+  # Exec over WebSocket opens with a GET, which the API server checks as get; over SPDY, as create.
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["create", "get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Release.Name }}-code-runner
+  namespace: {{ $sandboxes }}
+  labels:
+    {{- include "l8s.codeRunnerLabels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .Release.Name }}-code-runner
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}-code-runner
+    namespace: {{ .Release.Namespace }}
 {{- end }}
 {{- end }}

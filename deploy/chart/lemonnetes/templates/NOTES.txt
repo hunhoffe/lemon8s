@@ -1,26 +1,37 @@
 {{- if .Values.gateway.enabled }}
-The gateway serves HTTPS on port {{ .Values.service.port }}. Wait for it, find its address, and
-save the certificate apps must trust:
+{{- $l8s := printf "l8s%s%s" (ternary "" (printf " -n %s" .Release.Namespace) (eq .Release.Namespace "lemonade")) (ternary "" (printf " --release %s" .Release.Name) (eq .Release.Name "lemonade")) }}
+The gateway serves HTTPS on port {{ .Values.service.port }}. This shows when it's ready, or why not:
 
-  kubectl -n {{ .Release.Namespace }} rollout status deploy/{{ .Release.Name }}-gateway
-  kubectl -n {{ .Release.Namespace }} get service {{ .Release.Name }}
-  kubectl -n {{ .Release.Namespace }} get secret {{ include "l8s.tlsSecret" . }} -o jsonpath='{.data.ca\.crt}' | base64 -d > l8s-ca.pem
+  {{ $l8s }} status
 
-Give each person a User with their clearance, then, as a member of l8s:operators, a key:
+Give each person a User with their clearance, then, as a member of l8s:operators, a key, with
+--label for the tags of their data{{ if not .Values.engines }}; the chart's default engines serve keys with none{{ end }}:
 
-  l8s -n {{ .Release.Namespace }} session create --user ana --label finance
+  {{ $l8s }} user add ana
+  export L8S_KEY=$({{ $l8s }} key create --user ana)
+{{- if not .Values.models }}
 
-The address apps use must be in tls.ipAddresses or tls.dnsNames, or the certificate won't match
-it. Apps connect with OPENAI_BASE_URL=https://<address>:{{ .Values.service.port }}/v1 and the key
-as OPENAI_API_KEY, trusting l8s-ca.pem for this URL only; the playbook shows how, per app.
+Lemonade runs offline and serves only the models in models. Declare some as the playbook's
+"Declare models" section shows, then upgrade.
+{{- end }}
+
+This sets OPENAI_BASE_URL, OPENAI_API_KEY, and the certificate to trust, for apps in this shell;
+the playbook shows how each app trusts it for this URL only. A model's first request loads it,
+so it takes longer:
+
+  eval "$({{ $l8s }} env)"
+
+The address apps use must be in the certificate: {{ if or .Values.tls.ipAddresses .Values.tls.dnsNames }}one in tls.ipAddresses or tls.dnsNames{{ else if include "l8s.node" . }}the node's, unless you set
+tls.ipAddresses or tls.dnsNames{{ else }}set it in tls.ipAddresses or
+tls.dnsNames{{ end }}.
 {{- $source := include "l8s.tlsSource" . }}
 {{- if eq $source "chart" }}
 
-l8s-ca.pem is the gateway's own self-signed certificate. When its names or addresses change,
-or every two years or so, the chart makes a new one, and apps must trust it again.
+The certificate is the gateway's own, self-signed. When its names or addresses change, or
+every two years or so, the chart makes a new one, and apps must trust it again.
 {{- else if eq $source "cert-manager" }}
 
-l8s-ca.pem is a CA that may vouch only for the gateway's names and addresses. When they
+The certificate is a CA that may vouch only for the gateway's names and addresses. When they
 change, cert-manager makes a new CA, and apps must trust it again.
 {{- end }}
 {{- else }}
@@ -28,16 +39,15 @@ Lemonade runs offline: it serves the models in models, which a Job downloads bef
 {{- if not .Values.models }}
 Declare some as the playbook's "Declare models" section shows, then upgrade.
 {{- end }}
-Wait for Lemonade, load a model, then connect your apps through a port-forward, with the API key
-and the model's name:
+Wait for Lemonade, then connect your apps through a port-forward, with the API key and the
+model's name. A model's first request loads it, so it takes longer:
 
   kubectl -n {{ .Release.Namespace }} rollout status deploy/{{ .Release.Name }}
-  kubectl -n {{ .Release.Namespace }} exec deploy/{{ .Release.Name }} -- lemonade load {{ with .Values.models }}{{ (first .).name }}{{ else }}<a model in models>{{ end }}
   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ .Release.Name }} {{ .Values.service.port }} >/dev/null &
   export OPENAI_BASE_URL=http://localhost:{{ .Values.service.port }}/v1
   export OPENAI_API_KEY=$(kubectl -n {{ .Release.Namespace }} get secret {{ .Values.apiKey.existingSecret | default (printf "%s-api-key" .Release.Name) }} -o jsonpath='{.data.api-key}' | base64 -d)
 
 The port-forward ends when the pod restarts, such as after an upgrade, so start it again then.
 {{- end }}
-To change a setting, reach Lemonade from another computer, or troubleshoot, see
+To change a setting, give each person a key, or troubleshoot, see
 https://github.com/lemonade-sdk/lemonnetes/blob/main/docs/playbooks/lemonade-on-kubernetes.md

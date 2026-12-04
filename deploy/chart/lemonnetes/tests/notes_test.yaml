@@ -6,46 +6,149 @@ release:
   namespace: ai
 set:
   service.port: 13310
+  gateway.image: l8s-gateway:test
 tests:
-  - it: names this release, its namespace, its port, and its Secret
+  - it: names this release, its namespace, its port, and its Secret, without the gateway
+    set:
+      gateway.enabled: false
     asserts:
       - matchRegexRaw:
           pattern: "kubectl -n ai rollout status deploy/team-ai\n"
-      - matchRegexRaw:
-          pattern: "kubectl -n ai exec deploy/team-ai -- lemonade load "
       - matchRegexRaw:
           pattern: "kubectl -n ai port-forward svc/team-ai 13310 "
       - matchRegexRaw:
           pattern: "OPENAI_BASE_URL=http://localhost:13310/v1\n"
       - matchRegexRaw:
           pattern: "kubectl -n ai get secret team-ai-api-key -o "
+      - notMatchRegexRaw:
+          pattern: "lemonade load"
 
-  - it: reads the key from a Secret of your own
+  - it: reads the key from a Secret of your own, without the gateway
     set:
+      gateway.enabled: false
       apiKey.existingSecret: team-keys
     asserts:
       - matchRegexRaw:
           pattern: "get secret team-keys -o "
 
-  - it: asks for models when none are declared
+  - it: asks for models when none are declared, without the gateway
+    set:
+      gateway.enabled: false
     asserts:
       - matchRegexRaw:
           pattern: "Declare some as the playbook's \"Declare models\" section shows"
-      - matchRegexRaw:
-          pattern: "lemonade load <a model in models>\n"
 
-  - it: loads the first declared model
+  - it: asks for no models once one is declared, without the gateway
     set:
-      models:
-        - name: Qwen3-0.6B
-          recipe: llamacpp
-          checkpoints:
-            main:
-              checkpoint: unsloth/Qwen3-0.6B-GGUF:Q4_0
-              files:
-                Qwen3-0.6B-Q4_0.gguf: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      gateway.enabled: false
+      models: [Qwen3-0.6B]
     asserts:
-      - matchRegexRaw:
-          pattern: "lemonade load Qwen3-0.6B\n"
       - notMatchRegexRaw:
           pattern: "Declare some"
+
+  - it: names this release and its namespace for l8s's status, user, key, and env
+    asserts:
+      - matchRegexRaw:
+          pattern: "  l8s -n ai --release team-ai status\n"
+      - matchRegexRaw:
+          pattern: "  l8s -n ai --release team-ai user add ana\n"
+      - matchRegexRaw:
+          pattern: "  export L8S_KEY=\\$\\(l8s -n ai --release team-ai key create --user ana\\)\n"
+      - matchRegexRaw:
+          pattern: "  eval \"\\$\\(l8s -n ai --release team-ai env\\)\"\n"
+      - notMatchRegexRaw:
+          pattern: "port-forward"
+
+  - it: leaves out the release named lemonade, l8s's default
+    release:
+      name: lemonade
+    asserts:
+      - matchRegexRaw:
+          pattern: "  l8s -n ai status\n"
+
+  - it: leaves out the namespace lemonade, l8s's default
+    release:
+      name: lemonade
+      namespace: lemonade
+    asserts:
+      - matchRegexRaw:
+          pattern: "  l8s status\n"
+      - notMatchRegexRaw:
+          pattern: "lemonade load"
+
+  - it: says the certificate is the gateway's own without cert-manager
+    asserts:
+      - matchRegexRaw:
+          pattern: "The certificate is the gateway's own, self-signed"
+      - notMatchRegexRaw:
+          pattern: "is a CA that may vouch"
+
+  - it: says the certificate is a CA for the gateway's names alone with cert-manager
+    capabilities:
+      apiVersions:
+        - cert-manager.io/v1
+    asserts:
+      - matchRegexRaw:
+          pattern: "The certificate is a CA that may vouch only for the gateway's names and addresses"
+      - notMatchRegexRaw:
+          pattern: "self-signed"
+
+  - it: says the certificate is the gateway's own when told to use the chart's, even with cert-manager
+    capabilities:
+      apiVersions:
+        - cert-manager.io/v1
+    set:
+      tls.source: chart
+    asserts:
+      - matchRegexRaw:
+          pattern: "The certificate is the gateway's own, self-signed"
+
+  - it: says nothing of the certificate's source with a TLS Secret of your own
+    set:
+      tls.existingSecret: team-cert
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "self-signed"
+      - notMatchRegexRaw:
+          pattern: "may vouch"
+
+  - it: names the node's address as the certificate's unless addresses are set
+    set:
+      node: node-a
+    asserts:
+      - matchRegexRaw:
+          pattern: "must be in the certificate: the node's, unless you set\ntls\\.ipAddresses or tls\\.dnsNames\\."
+
+  - it: names the addresses set as the certificate's
+    set:
+      tls.ipAddresses: [192.0.2.10]
+    asserts:
+      - matchRegexRaw:
+          pattern: "must be in the certificate: one in tls\\.ipAddresses or tls\\.dnsNames"
+
+  - it: asks for the certificate's addresses when it knows no node
+    asserts:
+      - matchRegexRaw:
+          pattern: "must be in the certificate: set it in tls\\.ipAddresses or\ntls\\.dnsNames\\."
+      - notMatchRegexRaw:
+          pattern: "the node's"
+
+  - it: says the default engines serve keys with no tags when no engines are set
+    asserts:
+      - matchRegexRaw:
+          pattern: "--label for the tags of their data; the chart's default engines serve keys with none:"
+
+  - it: says nothing of default engines when engines are set
+    set:
+      node: node-a
+      models: [Qwen3-0.6B]
+      engines:
+        - name: finance
+          model: Qwen3-0.6B
+          tags: [finance]
+          ctxSize: 8192
+    asserts:
+      - matchRegexRaw:
+          pattern: "--label for the tags of their data:\n"
+      - notMatchRegexRaw:
+          pattern: "default engines"
