@@ -382,7 +382,7 @@ impl Gateway {
             }
             _ => {}
         }
-        let mut out = Response::new(Passed::new(incoming, self.idle_timeout, held).boxed());
+        let mut out = Response::new(Passed::new(incoming, TOOL_ANSWER_TIMEOUT, held).boxed());
         *out.status_mut() = parts.status;
         for name in [CONTENT_TYPE, CACHE_CONTROL, SESSION] {
             if let Some(value) = parts.headers.get(&name) {
@@ -982,6 +982,76 @@ mod tests {
         ] {
             assert!(text.lines().any(|line| line == sample), "{sample}\n{text}");
         }
+    }
+
+    /// An answer's body that comes only after `delay`, as from a tool working quietly.
+    struct Late {
+        delay: Pin<Box<Sleep>>,
+        sent: bool,
+    }
+
+    impl http_body::Body for Late {
+        type Data = Bytes;
+        type Error = Infallible;
+
+        fn poll_frame(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+        ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+            if self.sent {
+                return Poll::Ready(None);
+            }
+            match self.delay.as_mut().poll(cx) {
+                Poll::Ready(()) => {
+                    self.sent = true;
+                    Poll::Ready(Some(Ok(Frame::data(Bytes::from_static(
+                        b"data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n\n",
+                    )))))
+                }
+                Poll::Pending => Poll::Pending,
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tools_quiet_stream_outlasts_the_chat_idle_timeout() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let service = service_fn(|_: Request<hyper::body::Incoming>| async {
+                let mut answer = Response::new(Late {
+                    delay: Box::pin(tokio::time::sleep(Duration::from_millis(300))),
+                    sent: false,
+                });
+                answer
+                    .headers_mut()
+                    .insert(CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
+                answer
+                    .headers_mut()
+                    .insert(SESSION, HeaderValue::from_static("session-1"));
+                Ok::<_, Infallible>(answer)
+            });
+            http1::Builder::new()
+                .serve_connection(TokioIo::new(socket), service)
+                .await
+                .unwrap();
+        });
+        let gateway = Arc::new(
+            Gateway::new(
+                control(),
+                "lemonade-key".to_owned(),
+                1 << 30,
+                Duration::from_millis(50),
+                4,
+            )
+            .with_tools(Some(url)),
+        );
+
+        let response = gateway.handle(post(KEY, None, INITIALIZE)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert!(body.starts_with(b"data: "), "{body:?}");
     }
 
     #[tokio::test]
