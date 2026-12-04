@@ -13,7 +13,7 @@
 One private AI endpoint for your team: Lemonade's easy local models, with Kubernetes' controls and scale.
 
 - **A key per person,** over HTTPS, with each set of data tags on its own engines.
-- **One URL for several hosts,** where the gateway spreads the load and routes each conversation back to its cache.
+- **One URL for several hosts,** where the gateway spreads the load and routes each conversation back to the engine that holds its cache.
 - **Agents and tools, self-hosted:** Claude Code in Coder workspaces, a sandboxed code runner, and an allowlisted docs fetcher.
 - **A dashboard** of every host, engine, and request.
 
