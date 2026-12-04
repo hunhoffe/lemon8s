@@ -374,17 +374,29 @@ tests:
             ports:
               - {port: 443, protocol: TCP}
 
-  - it: lets an operator change the ranges the Jobs and the docs fetcher's proxy never reach, in one list
+  - it: adds an operator's ranges to those the Jobs and the docs fetcher's proxy never reach, keeping the defaults
     template: download.yaml
     documentIndex: 1
     set:
-      egress.excludedCIDRs: [10.0.0.0/8, 203.0.113.0/24]
+      egress.extraExcludedCIDRs: [10.0.0.0/8, 203.0.113.0/24, "2001:db8::/32"]
     asserts:
       - equal:
           path: spec.egress[1].to
           value:
-            - ipBlock: {cidr: 0.0.0.0/0, except: [10.0.0.0/8, 203.0.113.0/24]}
-            - ipBlock: {cidr: "::/0"}
+            - ipBlock:
+                cidr: 0.0.0.0/0
+                except: [0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 240.0.0.0/4, 203.0.113.0/24]
+            - ipBlock:
+                cidr: "::/0"
+                except: ["::1/128", "64:ff9b::/96", "fc00::/7", "fe80::/10", "2001:db8::/32"]
+
+  - it: has no value that removes the default ranges
+    template: download.yaml
+    set:
+      egress.excludedCIDRs: []
+    asserts:
+      - failedTemplate:
+          errorPattern: "additional properties 'excludedCIDRs' not allowed"
 
   - it: stops Lemonade before an upgrade or rollback, and waits for its pod to go
     template: scale.yaml

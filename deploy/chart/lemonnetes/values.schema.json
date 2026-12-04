@@ -363,7 +363,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "excludedCIDRs": {
+        "extraExcludedCIDRs": {
           "type": "array",
           "items": {
             "type": "string",
