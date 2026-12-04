@@ -246,6 +246,39 @@ async fn serving(
     .collect())
 }
 
+/// Refuses `lemonade load` options whose `--llamacpp-args` or `--hrx-args` set what the chart
+/// refuses in a model's `llamacpp_args` or `hrx_args`: llama-server's slots, or its host-memory
+/// prompt cache, quoted or not.
+pub fn check_load(model: &str, options: &[String]) -> Result<(), String> {
+    let mut options = options.iter();
+    while let Some(option) = options.next() {
+        let args = match option.split_once('=') {
+            Some(("--llamacpp-args" | "--hrx-args", args)) => args,
+            None if option == "--llamacpp-args" || option == "--hrx-args" => {
+                let Some(args) = options.next() else { break };
+                args
+            }
+            _ => continue,
+        };
+        for flag in args.split_whitespace() {
+            let flag = flag.strip_prefix(['"', '\'']).unwrap_or(flag);
+            let flag = flag.split_once('=').map_or(flag, |(flag, _)| flag);
+            let flag = flag.strip_suffix(['"', '\'']).unwrap_or(flag);
+            if ["--parallel", "-np"].contains(&flag) {
+                return Err(format!(
+                    "l8s models load {model} sets llama-server's slots; set engineParallel instead"
+                ));
+            }
+            if ["--cache-ram", "-cram", "--cache-idle-slots"].contains(&flag) {
+                return Err(format!(
+                    "l8s models load {model} sets llama-server's host-memory prompt cache, which engines run without (llama.cpp issue 27148)"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Runs `lemonade <args>` about `model` in Lemonade's pod, with its admin key, as `kubectl
 /// exec` would: on `host`, else on each host whose engines serve the model.
 pub async fn lemonade(
@@ -396,6 +429,44 @@ mod tests {
         assert_eq!(
             targets(&pods, None, &elsewhere).unwrap_err(),
             "no Lemonade runs on node-c, whose engines serve the model; l8s status says why"
+        );
+    }
+
+    #[test]
+    fn a_load_can_t_set_what_the_chart_refuses_in_llama_server_s_args() {
+        let check = |options: &[&str]| {
+            let options: Vec<String> = options.iter().map(|o| (*o).to_owned()).collect();
+            check_load("Qwen3-0.6B", &options)
+        };
+        let slots =
+            "l8s models load Qwen3-0.6B sets llama-server's slots; set engineParallel instead";
+        let cache = "l8s models load Qwen3-0.6B sets llama-server's host-memory prompt cache, which engines run without (llama.cpp issue 27148)";
+        assert_eq!(check(&["--ctx-size", "8192"]), Ok(()));
+        assert_eq!(
+            check(&["--llamacpp-args", "-fa on --no-cache-idle-slots"]),
+            Ok(())
+        );
+        assert_eq!(check(&["--sdcpp-args", "--parallel 2"]), Ok(()));
+        assert_eq!(
+            check(&["--llamacpp-args", "--parallel 8"]),
+            Err(slots.into())
+        );
+        assert_eq!(check(&["--hrx-args=-fa on -np=2"]), Err(slots.into()));
+        assert_eq!(
+            check(&["--llamacpp-args", "'--parallel' 8"]),
+            Err(slots.into())
+        );
+        assert_eq!(
+            check(&["--llamacpp-args", "\"--cache-ram\" 1024"]),
+            Err(cache.into())
+        );
+        assert_eq!(
+            check(&["--hrx-args", "-fa on -cram=1024"]),
+            Err(cache.into())
+        );
+        assert_eq!(
+            check(&["--ctx-size", "8192", "--llamacpp-args=--cache-idle-slots"]),
+            Err(cache.into())
         );
     }
 

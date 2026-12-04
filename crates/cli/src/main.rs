@@ -398,6 +398,7 @@ impl ModelsCommand {
                 name,
                 options,
             } => {
+                models::check_load(&name, &options)?;
                 let args = ["load".to_owned(), name.clone()]
                     .into_iter()
                     .chain(options)
