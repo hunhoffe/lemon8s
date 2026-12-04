@@ -57,8 +57,8 @@ What's planned after the first release; [docs/design.md](docs/design.md) describ
 
 ## Windows
 
-- **Windows hosts natively:** `k3s.exe` nodes running Lemonade as a HostProcess pod, then the GPU and NPU on Windows 11; when a native spike passes.
-- **More Windows Kubernetes distributions tested:** K3s in WSL2, Docker Desktop, Podman Desktop, and minikube; when a team asks.
+- **Windows hosts natively:** `k3s.exe` nodes running Lemonade as a HostProcess pod, then the GPU and NPU on Windows 11; when a native spike passes ([#82](https://github.com/lemonade-sdk/lemonnetes/issues/82)).
+- **More Windows Kubernetes distributions tested:** K3s in WSL2, Docker Desktop, Podman Desktop, and minikube; when a team asks ([#83](https://github.com/lemonade-sdk/lemonnetes/issues/83)).
 
 ## Operations
 
