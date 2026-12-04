@@ -485,33 +485,57 @@ pub enum Part {
     Download,
 }
 
+impl Part {
+    /// The labels of this part's pods, and the container whose log is its own. Each GPU family's
+    /// build Job shares the download Job's labels, so the download's pods are picked by their
+    /// Job's name.
+    pub fn pods(self, settings: &Settings) -> (String, &'static str) {
+        match self {
+            Part::Lemonade => (settings.selector("lemonade"), "lemonade"),
+            Part::Gateway => (settings.selector("gateway"), "gateway"),
+            Part::Download => (
+                format!("batch.kubernetes.io/job-name={}-download", settings.release),
+                "download",
+            ),
+        }
+    }
+}
+
+/// The newest of `pods`, on the Node `host` if given.
+pub fn newest(pods: &[Pod], host: Option<&str>) -> Option<String> {
+    pods.iter()
+        .filter(|p| {
+            host.is_none_or(|host| {
+                p.spec.as_ref().and_then(|s| s.node_name.as_deref()) == Some(host)
+            })
+        })
+        .max_by(|a, b| {
+            a.metadata
+                .creation_timestamp
+                .cmp(&b.metadata.creation_timestamp)
+        })
+        .and_then(|p| p.metadata.name.clone())
+}
+
 pub async fn logs(
     client: Client,
     settings: &Settings,
     part: Part,
     follow: bool,
     tail: Option<i64>,
+    host: Option<&str>,
 ) -> Result<(), String> {
-    let (component, container) = match part {
-        Part::Lemonade => ("lemonade", "lemonade"),
-        Part::Gateway => ("gateway", "gateway"),
-        Part::Download => ("download", "download"),
-    };
+    let (selector, container) = part.pods(settings);
     let pods: Api<Pod> = Api::namespaced(client, &settings.namespace);
-    let mut listed = pods
-        .list(&ListParams::default().labels(&settings.selector(component)))
+    let listed = pods
+        .list(&ListParams::default().labels(&selector))
         .await
         .map_err(|e| format!("listing pods: {e}"))?
         .items;
-    listed.sort_by(|a, b| {
-        a.metadata
-            .creation_timestamp
-            .cmp(&b.metadata.creation_timestamp)
-    });
-    let pod = listed
-        .last()
-        .and_then(|p| p.metadata.name.clone())
-        .ok_or_else(|| format!("no {component} pod in {}", settings.namespace))?;
+    let pod = newest(&listed, host).ok_or_else(|| match host {
+        Some(host) => format!("no {container} pod on {host} in {}", settings.namespace),
+        None => format!("no {container} pod in {}", settings.namespace),
+    })?;
     let params = LogParams {
         container: Some(container.to_owned()),
         follow,
@@ -790,6 +814,56 @@ mod tests {
         assert!(is_serving(&deployment(1, 4)));
         assert!(!is_serving(&deployment(0, 4)));
         assert!(!is_serving(&deployment(1, 3)));
+    }
+
+    fn pod(name: &str, node: &str, created: &str) -> Pod {
+        serde_json::from_value(serde_json::json!({
+            "metadata": {"name": name, "creationTimestamp": created},
+            "spec": {"nodeName": node, "containers": []},
+            "status": {"phase": "Running"}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_download_s_log_is_its_job_s_own_pod_s_not_a_rocm_build_s() {
+        let settings = Settings::resolve(
+            crate::config::Flags::default(),
+            crate::config::File::default(),
+            crate::config::Dirs {
+                config: PathBuf::new(),
+                cache: PathBuf::new(),
+            },
+        );
+        assert_eq!(
+            Part::Download.pods(&settings),
+            (
+                "batch.kubernetes.io/job-name=lemonade-download".to_owned(),
+                "download"
+            )
+        );
+        assert_eq!(
+            Part::Lemonade.pods(&settings),
+            (
+                "app.kubernetes.io/name=l8s,app.kubernetes.io/instance=lemonade,app.kubernetes.io/component=lemonade".to_owned(),
+                "lemonade"
+            )
+        );
+    }
+
+    #[test]
+    fn a_log_comes_from_the_newest_pod_on_the_host_asked_for() {
+        let pods = [
+            pod("lemonade-a-1", "node-a", "2026-12-03T10:00:00Z"),
+            pod("lemonade-b-1", "node-b", "2026-12-03T11:00:00Z"),
+            pod("lemonade-a-2", "node-a", "2026-12-03T12:00:00Z"),
+        ];
+        assert_eq!(newest(&pods, None).as_deref(), Some("lemonade-a-2"));
+        assert_eq!(
+            newest(&pods, Some("node-b")).as_deref(),
+            Some("lemonade-b-1")
+        );
+        assert_eq!(newest(&pods, Some("node-c")), None);
     }
 
     #[test]

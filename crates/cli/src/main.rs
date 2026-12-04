@@ -157,6 +157,9 @@ enum Command {
         /// Only the last lines.
         #[arg(long)]
         tail: Option<i64>,
+        /// With several hosts, Lemonade's on this Node [default: the newest pod's].
+        #[arg(long, value_name = "NODE")]
+        host: Option<String>,
     },
     /// Print the custom resource definitions.
     Crds,
@@ -338,8 +341,14 @@ async fn run(cli: Cli) -> Result<ExitCode, String> {
         Command::Forward { port } => {
             status::forward(settings.client(false).await?, &settings, port, dry_run).await?;
         }
-        Command::Logs { part, follow, tail } => {
-            status::logs(settings.client(false).await?, &settings, part, follow, tail).await?;
+        Command::Logs {
+            part,
+            follow,
+            tail,
+            host,
+        } => {
+            let client = settings.client(false).await?;
+            status::logs(client, &settings, part, follow, tail, host.as_deref()).await?;
         }
     }
     Ok(ExitCode::SUCCESS)
