@@ -6,6 +6,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+trap { Write-Output "::error title=Rancher Desktop start failed::$($_.InvocationInfo.Line.Trim()): $($_.Exception.Message)"; exit 1 }
 $diagnostics = Join-Path $env:RUNNER_TEMP 'rd-diagnostics'
 
 function Invoke-WithDeadline {

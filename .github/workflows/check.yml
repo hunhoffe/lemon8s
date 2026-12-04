@@ -396,6 +396,7 @@ jobs:
       - name: Try it's steps as written, with this pull request's CLI and packaged chart, through L8S_CHART, in place of the release's, and the CPU in place of the GPU
         timeout-minutes: 40
         run: |
+          source .github/scripts/annotate-failures.sh
           script=$RUNNER_TEMP/try-it.sh
           awk '/^## /{on = $0 == "## Try it"} on && /^```$/{code = 0} on && code{print} on && /^```bash$/{code = 1}' README.md > "$script"
           version=$(sed -n 's/^version: //p' deploy/chart/lemonnetes/Chart.yaml)
@@ -413,8 +414,14 @@ jobs:
           [ "$(grep -c '^  image: ""$' "$values")" = 1 ]
           sed -i 's|^  image: ""$|  image: l8s-gateway:ci|' "$values"
           helm package deploy/chart/lemonnetes -d "$RUNNER_TEMP"
-          grep -vxF "$download" "$script" | sed "s#^$install#&--cpu --image-archive gateway.tar #" > "$script.ci"
-          L8S_CHART=$RUNNER_TEMP/lemonnetes-$version.tgz bash -euo pipefail "$script.ci" | tee "$RUNNER_TEMP/try-it.log"
+          {
+            echo 'source .github/scripts/annotate-failures.sh'
+            grep -vxF "$download" "$script" | sed "s#^$install#&--cpu --image-archive gateway.tar #"
+          } > "$script.ci"
+          if ! L8S_CHART=$RUNNER_TEMP/lemonnetes-$version.tgz bash -euo pipefail "$script.ci" | tee "$RUNNER_TEMP/try-it.log"; then
+            tail -n 40 "$RUNNER_TEMP/try-it.log" | bash .github/scripts/redact-credentials.sh
+            exit 1
+          fi
           grep -q '"object": *"chat.completion"' "$RUNNER_TEMP/try-it.log"
 
       - name: Cluster state
@@ -459,6 +466,7 @@ jobs:
       - &download-rancher-desktop
         name: Download Rancher Desktop
         run: |
+          source .github/scripts/annotate-failures.sh
           curl -fsSL -o rancher-desktop.msi \
             https://github.com/rancher-sandbox/rancher-desktop/releases/download/v1.25.0/Rancher.Desktop.Setup.1.25.0.msi
           echo "4d75ded96424bcf0429fa310cbf61fb057fbd7860f6376eecbc20ed2623372a393f5fb242efd6767ccb4b0091b096ee77e62c07097011864cc4be30014275ff0  rancher-desktop.msi" |
@@ -470,7 +478,7 @@ jobs:
         run: |
           $log = "$env:RUNNER_TEMP\rancher-desktop-install.log"
           $install = Start-Process msiexec.exe -Wait -PassThru -ArgumentList '/i', 'rancher-desktop.msi', '/passive', 'ALLUSERS=1', '/lv*x', $log
-          if ($install.ExitCode -ne 0) { Get-Content $log -Tail 50; exit $install.ExitCode }
+          if ($install.ExitCode -ne 0) { Write-Output "::error title=Rancher Desktop install failed::msiexec exited with $($install.ExitCode)"; Get-Content $log -Tail 50; exit $install.ExitCode }
           'C:\Program Files\Rancher Desktop\resources\resources\win32\bin' | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
           # The CLIs the job builds and downloads, as cluster.sh puts them on PATH on Linux.
           "$env:RUNNER_TEMP\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
@@ -584,6 +592,7 @@ jobs:
       - name: Try it's Windows steps as written, in Windows PowerShell with Windows' own curl, with windows-builds' image and CLI, and this pull request's packaged chart through L8S_CHART, in place of the release's
         timeout-minutes: 40
         run: |
+          source .github/scripts/annotate-failures.sh
           script=$RUNNER_TEMP/try-it.ps1
           # Windows checks the README out with CRLF.
           tr -d '\r' < README.md |
@@ -605,17 +614,27 @@ jobs:
           sed -i 's|^  image: ""\(\r\?\)$|  image: l8s-gateway:ci\1|' "$values"
           helm package deploy/chart/lemonnetes
           # As a person's Windows 11 runs them: in Windows PowerShell 5.1, with System32 ahead of Git's tools on PATH.
-          # Each line checks its exit code, since Windows PowerShell can't stop on a failed command.
+          # Each line checks its exit code, since Windows PowerShell can't stop on a failed command, and names itself
+          # on the run's page when it fails.
           {
             cat <<'EOF'
+          $ErrorActionPreference = 'Stop'
+          trap { Write-Output "::error title=README step failed::$($_.InvocationInfo.Line.Trim()) failed: $($_.Exception.Message)"; exit 1 }
           $env:Path = "$env:SystemRoot\System32;$env:Path"
           $curl = (Get-Command curl.exe).Source
           Write-Output "PowerShell $($PSVersionTable.PSVersion), $curl"
           if ($PSVersionTable.PSVersion.Major -ne 5 -or $curl -ne "$env:SystemRoot\System32\curl.exe") { Write-Output 'Not Windows PowerShell 5.1 with Windows'' own curl'; exit 1 }
           EOF
-            grep -vxF "$download" "$script" | sed "s/\$/\\nif (\$LASTEXITCODE) { exit \$LASTEXITCODE }/"
+            grep -vxF "$download" "$script" | while IFS= read -r line; do
+              printf '%s\n' "$line"
+              # The line in single quotes, as PowerShell reads them, for the annotation.
+              printf "if (\$LASTEXITCODE) { Write-Output ('::error title=README step failed::%s exited with ' + \$LASTEXITCODE); exit \$LASTEXITCODE }\n" "${line//\'/\'\'}"
+            done
           } > "$script.ci.ps1"
-          L8S_CHART=lemonnetes-$version.tgz powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$script.ci.ps1" | tee "$RUNNER_TEMP/windows.log"
+          if ! L8S_CHART=lemonnetes-$version.tgz powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$script.ci.ps1" | tee "$RUNNER_TEMP/windows.log"; then
+            tail -n 40 "$RUNNER_TEMP/windows.log" | bash .github/scripts/redact-credentials.sh
+            exit 1
+          fi
           grep -q '"object": *"chat.completion"' "$RUNNER_TEMP/windows.log"
 
       - name: Cluster state
