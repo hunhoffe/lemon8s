@@ -599,6 +599,7 @@ jobs:
         timeout-minutes: 40
         run: |
           source .github/scripts/annotate-failures.sh
+          trap 'status=$?; [ "$status" = 0 ] || echo "::error title=README step failed::The step ended with $status, its last command: ${BASH_COMMAND:0:300}"' EXIT
           script=$RUNNER_TEMP/try-it.ps1
           # Windows checks the README out with CRLF.
           tr -d '\r' < README.md |
@@ -642,14 +643,20 @@ jobs:
               printf "if (\$LASTEXITCODE) { Write-Output ('::error title=README step failed::%s exited with ' + \$LASTEXITCODE); exit \$LASTEXITCODE }\n" "${line//\'/\'\'}"
             done
           } > "$script.ci.ps1"
-          status=0
-          L8S_CHART=lemonnetes-$version.tgz powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$script.ci.ps1" | tee "$RUNNER_TEMP/windows.log" || status=$?
+          set +e
+          trap - ERR
+          L8S_CHART=lemonnetes-$version.tgz powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$script.ci.ps1" 2>&1 | tee "$RUNNER_TEMP/windows.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          trap annotate_failure ERR
           if [ "$status" != 0 ]; then
-            # A script PowerShell can't parse, or one it ends outside the trap, names no step itself.
-            grep -q '^::error ' "$RUNNER_TEMP/windows.log" ||
-              echo "::error title=README step failed::Windows PowerShell exited with $status before naming a step; the log ends with its last 40 lines"
-            tail -n 40 "$RUNNER_TEMP/windows.log" | bash .github/scripts/redact-credentials.sh
-            exit 1
+            # PowerShell's own annotation can't name a script it can't parse, nor an exit outside its trap.
+            last=$(tail -n 40 "$RUNNER_TEMP/windows.log" | tr -d '\r' | bash .github/scripts/redact-credentials.sh |
+              sed -E 's/l8s[-_][0-9a-f]{16,}/<redacted>/g; s/([Bb]earer)[[:space:]]+[^[:space:]"]+/\1 <redacted>/g')
+            last=${last//%/%25}
+            echo "::error title=README step failed::Windows PowerShell exited with $status. Its last lines:%0A${last//$'\n'/%0A}"
+            trap - EXIT
+            exit "$status"
           fi
           grep -q '"object": *"chat.completion"' "$RUNNER_TEMP/windows.log" ||
             { echo "::error title=README step failed::Try it ran, but no chat completion came back"; exit 1; }
