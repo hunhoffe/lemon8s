@@ -281,7 +281,7 @@ There's no cap on output either: the gateway passes a request's `max_tokens` thr
 
 ### Revocation (on main)
 
-Closing a key, its expiry, deleting the person's User, or narrowing their clearance refuses the key's new requests at once. If one of control's watches of the Kubernetes API stalls or fails, control refuses everything within 80 seconds. The bound is long on purpose: failing closed refuses every request, so a short one would turn a brief stall of the API server into an outage. Concurrency tests run control under thousands of schedules with shuttle: every request ends exactly once, nothing stays open with a dead key, and nothing is granted after a revocation.
+Closing a key, its expiry, deleting the person's User, or narrowing their clearance refuses the key's new requests at once. If one of control's watches of the Kubernetes API stalls or fails, control refuses everything within 80 seconds. The bound is long on purpose: failing closed refuses every request, so a short one would turn a brief stall of the API server into an outage. Concurrency tests run control under thousands of schedules with shuttle: every request ends exactly once, and nothing is granted after a revocation.
 
 An answer already streaming runs to its end, bounded by its `max_tokens` over the decode rate ([derived above](#bounds-before-and-after-the-key-on-main)). Cutting live answers is the roadmap's [live cuts](proposals/live-cuts.md).
 

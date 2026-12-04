@@ -12,7 +12,7 @@ mod common;
 use std::time::Duration;
 
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
-use common::{DEPLOYMENT, MODEL, code, denial, deployment, key_hash, model, name, user};
+use common::{DEPLOYMENT, MODEL, denial, deployment, key_hash, model, name, user};
 use control::crd::{self, Model, ModelDeployment, Session, Tool, User};
 use control::{Control, DEFAULT_MAX_SESSION_LIFETIME, ErrorCode};
 use k8s_openapi::api::core::v1::{ConfigMap, Namespace, Node, Pod, Secret, Service};
@@ -557,21 +557,6 @@ fn started(control: &Control, key: &str) -> u64 {
     request
 }
 
-/// Rechecks on each tick of `changes`, as the gateway does, until something is cut.
-async fn until_cut(control: &Control, changes: &mut watch::Receiver<u64>) -> Vec<(u64, Denial)> {
-    let deadline = Instant::now() + SYNC_TIMEOUT;
-    loop {
-        tokio::time::timeout_at(deadline, changes.changed())
-            .await
-            .expect("nothing was cut")
-            .unwrap();
-        let cuts = control.recheck();
-        if !cuts.is_empty() {
-            return cuts.into_iter().map(|c| (c.request, c.denial)).collect();
-        }
-    }
-}
-
 #[tokio::test]
 #[ignore = "needs a Kubernetes API server (L8S_KUBECONFIG)"]
 async fn the_api_server_enforces_the_crd_rules() {
@@ -854,17 +839,18 @@ async fn a_watch_cut_off_lists_everything_again_once_it_reconnects() {
     let cluster = Cluster::connect().await;
     let relay = Relay::to(&cluster).await;
     let (control, _running) = cluster.control(relay.config.clone()).await;
-    let mut changes = control.changes();
-    changes.mark_unchanged();
 
     relay.set(Relay::CUT);
+    // Made while every watch is cut off, so only one that reconnects sees them.
+    let bob = cluster.create(&user("bob", &["finance"])).await;
+    cluster
+        .create(&common::session("key-b", &bob, &["finance"]))
+        .await;
     tokio::time::sleep(Duration::from_secs(2)).await;
     relay.set(Relay::FORWARDING);
 
-    // Nothing in the namespace changes, so only a watch's new list can signal.
-    tokio::time::timeout(SYNC_TIMEOUT, changes.changed())
+    until_decided(|| control.check_key(&key_hash("key-b")), Result::is_ok)
         .await
-        .expect("no watch listed everything again after reconnecting")
         .unwrap();
     cluster.delete_namespace().await;
 }
@@ -910,15 +896,13 @@ async fn a_stalled_api_server_fails_control_closed_in_time_and_a_quiet_one_never
 
 #[tokio::test]
 #[ignore = "needs a Kubernetes API server (L8S_KUBECONFIG)"]
-async fn a_deleted_model_deployment_cuts_the_stream() {
+async fn a_deleted_model_deployment_refuses_its_started_request() {
     let cluster = Cluster::connect().await;
     let [_, bob] = cluster.configure(true).await;
     let (control, _running) = cluster.control(cluster.config.clone()).await;
     cluster.until_conditions(DEPLOYMENT, READY).await;
     cluster.session(&control, "key-b", &bob, &["finance"]).await;
     let request = started(&control, "key-b");
-    let mut changes = control.changes();
-    changes.mark_unchanged();
 
     cluster
         .api::<ModelDeployment>()
@@ -926,16 +910,22 @@ async fn a_deleted_model_deployment_cuts_the_stream() {
         .await
         .unwrap();
 
+    until_decided(
+        || control.open_request(&key_hash("key-b"), Some(&name(MODEL))),
+        Result::is_err,
+    )
+    .await
+    .unwrap_err();
     assert_eq!(
-        until_cut(&control, &mut changes).await,
-        [(request, Denial::UnknownDeployment)]
+        denial(control.complete_request(&key_hash("key-b"), request)),
+        Denial::UnknownDeployment
     );
     cluster.delete_namespace().await;
 }
 
 #[tokio::test]
 #[ignore = "needs a Kubernetes API server (L8S_KUBECONFIG)"]
-async fn a_session_expires_cuts_its_stream_and_is_swept() {
+async fn an_expired_session_is_refused_and_swept() {
     let cluster = Cluster::connect().await;
     let [_, bob] = cluster.configure(true).await;
     let (control, _running) = cluster.control(cluster.config.clone()).await;
@@ -946,14 +936,9 @@ async fn a_session_expires_cuts_its_stream_and_is_swept() {
     until_decided(|| control.check_key(&key_hash("key-b")), Result::is_ok)
         .await
         .unwrap();
-    let request = started(&control, "key-b");
-    let mut changes = control.changes();
-    changes.mark_unchanged();
 
-    assert_eq!(
-        until_cut(&control, &mut changes).await,
-        [(request, Denial::SessionExpired)]
-    );
+    let refused = until_decided(|| control.check_key(&key_hash("key-b")), Result::is_err).await;
+    assert_eq!(refused.unwrap_err().code, ErrorCode::InvalidApiKey);
     assert!(Timestamp::now() >= created.spec.expires_at.0);
     let key = String::from(key_hash("key-b"));
     let uid = created.uid().unwrap();
@@ -980,8 +965,6 @@ async fn a_user_or_session_being_deleted_is_refused_at_once() {
     cluster.session(&control, "key-b", &bob, &["finance"]).await;
     let alices = started(&control, "key-a");
     let bobs = started(&control, "key-b");
-    let mut changes = control.changes();
-    changes.mark_unchanged();
     let sessions = cluster.api::<Session>();
 
     // Held by a finalizer, alice stays, and the garbage collector leaves her session alone.
@@ -990,13 +973,11 @@ async fn a_user_or_session_being_deleted_is_refused_at_once() {
         .delete("alice", &DeleteParams::background())
         .await
         .unwrap();
+    let refused = until_decided(|| control.check_key(&key_hash("key-a")), Result::is_err).await;
+    assert_eq!(refused.unwrap_err().code, ErrorCode::InvalidApiKey);
     assert_eq!(
-        until_cut(&control, &mut changes).await,
-        [(alices, Denial::UserRevoked)]
-    );
-    assert_eq!(
-        code(control.check_key(&key_hash("key-a"))),
-        ErrorCode::InvalidApiKey
+        denial(control.complete_request(&key_hash("key-a"), alices)),
+        Denial::UserRevoked
     );
     let alices_key = String::from(key_hash("key-a"));
     assert!(sessions.get_opt(&alices_key).await.unwrap().is_some());
@@ -1007,13 +988,11 @@ async fn a_user_or_session_being_deleted_is_refused_at_once() {
         .delete(&bobs_key, &DeleteParams::foreground())
         .await
         .unwrap();
+    let refused = until_decided(|| control.check_key(&key_hash("key-b")), Result::is_err).await;
+    assert_eq!(refused.unwrap_err().code, ErrorCode::InvalidApiKey);
     assert_eq!(
-        until_cut(&control, &mut changes).await,
-        [(bobs, Denial::SessionClosed)]
-    );
-    assert_eq!(
-        code(control.check_key(&key_hash("key-b"))),
-        ErrorCode::InvalidApiKey
+        denial(control.complete_request(&key_hash("key-b"), bobs)),
+        Denial::SessionClosed
     );
     assert!(sessions.get_opt(&bobs_key).await.unwrap().is_some());
 

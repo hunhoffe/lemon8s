@@ -13,7 +13,7 @@ use policy::{Denial, Label};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-use crate::call::{Candidate, Cut, ErrorCode, ErrorReply, ListedModel, ModelList, RequestOpened};
+use crate::call::{Candidate, ErrorCode, ErrorReply, ListedModel, ModelList, RequestOpened};
 use crate::crd::{Model, ModelDeployment, Session, Tool, User};
 use crate::sync::Mutex;
 use crate::watch::api_failure;
@@ -60,8 +60,6 @@ struct Inner {
     stores: Stores,
     sessions: Api<Session>,
     requests: Mutex<Requests>,
-    /// Ticks on each change that can end an open request.
-    cuts: watch::Sender<u64>,
     /// Ticks on every change to the caches, and when a watch fails or recovers: the timer
     /// re-reads its next deadline.
     updates: watch::Sender<u64>,
@@ -174,20 +172,11 @@ impl Control {
                 stores,
                 sessions,
                 requests: Mutex::default(),
-                cuts: watch::Sender::new(0),
                 updates: watch::Sender::new(0),
                 listed: watch::Sender::new(BTreeSet::new()),
                 failing: Mutex::default(),
             }),
         }
-    }
-
-    /// Changes whenever something might end an open request: a change in Kubernetes, a session's
-    /// expiry, or a watch failing for `STALE_AFTER`. On each change, the gateway marks it seen, as
-    /// `changed()` does, and then calls `recheck`. Marking it after would lose a change made
-    /// during the recheck, and its cut.
-    pub fn changes(&self) -> watch::Receiver<u64> {
-        self.inner.cuts.subscribe()
     }
 
     pub(crate) fn updates(&self) -> watch::Receiver<u64> {
@@ -200,7 +189,7 @@ impl Control {
         K: Resource<DynamicType = ()>,
     {
         let kind = K::kind(&());
-        let cuts = match event {
+        match event {
             Err(_) => {
                 self.failed(&kind);
                 return;
@@ -212,26 +201,11 @@ impl Control {
                 self.inner
                     .listed
                     .send_if_modified(|kinds| kinds.insert(kind.to_string()));
-                true
             }
-            Ok(watcher::Event::Delete(_)) => true,
-            Ok(watcher::Event::Apply(object)) => match kind.as_ref() {
-                // Readiness gates only new work, and only a deleted node cuts. A tool call is
-                // decided once, as it arrives.
-                "Node" | "EndpointSlice" | "Tool" => false,
-                // A new session revokes nothing; one being deleted or losing its owner does.
-                "Session" => {
-                    object.meta().deletion_timestamp.is_some()
-                        || object.owner_references().len() != 1
-                }
-                _ => true,
-            },
-        };
+            Ok(watcher::Event::Delete(_) | watcher::Event::Apply(_)) => {}
+        }
         self.inner.failing.lock().remove(kind.as_ref());
         self.inner.updates.send_modify(|count| *count += 1);
-        if cuts {
-            self.inner.cuts.send_modify(|count| *count += 1);
-        }
     }
 
     /// Records that `kind`'s watch, or a round-trip for it, failed. The first failure's time
@@ -546,8 +520,6 @@ impl Control {
         key: &KeyHash,
         model: Option<&Name>,
     ) -> Result<RequestOpened, ErrorReply> {
-        // Held from the first read of the caches to the audit line: a recheck after a change
-        // runs either before this, which then reads the change, or after, and sees the request.
         let mut requests = self.inner.requests.lock();
         let holder = self.holder(key)?;
         let audit = Audit {
@@ -648,17 +620,13 @@ impl Control {
 
     /// Re-authorizes the request, binds it to `deployment` and starts it. Returns the deployment
     /// as it authorized it, endpoint included, which may have changed since the request
-    /// opened. Register the request's stream before calling this: a cut can arrive before it
-    /// returns.
+    /// opened.
     pub fn dispatch(
         &self,
         key: &KeyHash,
         request: u64,
         deployment: &Name,
     ) -> Result<Candidate, ErrorReply> {
-        // Under the lock from the first read of the caches, a recheck sees the request either
-        // unstarted, before this reads them, or started, and can't audit its cut before this
-        // audits the grant.
         let mut requests = self.inner.requests.lock();
         let holder = self.holder(key)?;
         let Some(open) = requests.of(request, &holder) else {
@@ -763,7 +731,7 @@ impl Control {
     }
 
     /// Ends a started request opened under `key`, and returns whether its session could still
-    /// use it. A cut, a completion, or a failure ends a request once: the others find it gone.
+    /// use it. A completion or a failure ends a request once: the other finds it gone.
     /// Ending needs neither a live session nor a current cache.
     pub fn complete_request(&self, key: &KeyHash, request: u64) -> Result<(), ErrorReply> {
         let mut requests = self.inner.requests.lock();
@@ -798,47 +766,6 @@ impl Control {
             Audit::ended("request_failed", request, &ended).write(Ok(()));
         }
         Ok(())
-    }
-
-    /// Checks every open request against the caches as they are now, and ends those that no
-    /// longer pass: a deleted, expired, or replaced session or `User`; a narrowed clearance; a
-    /// deployment that now serves another label; a deleted or replaced deployment, `Model`, or
-    /// node. While a watch has failed past `STALE_AFTER`, it ends them all. A cut can name a
-    /// request whose `dispatch` hasn't returned yet, so register each stream before dispatching
-    /// it. Each call that opens, starts, or ends a request reads the caches only while it holds
-    /// the requests, as this does, so it runs wholly before or after a recheck.
-    #[must_use = "the requests it returns are already ended: cut their streams"]
-    pub fn recheck(&self) -> Vec<Cut> {
-        let ended: Vec<(u64, Request, Denial)> = {
-            let mut requests = self.inner.requests.lock();
-            let current = self.current();
-            let failing: Vec<(u64, Denial)> = requests
-                .open
-                .iter()
-                .filter_map(|(id, r)| {
-                    let checked = match current {
-                        Ok(()) => self.still_allowed(r),
-                        Err(_) => Err(Denial::WatchFailing),
-                    };
-                    checked.err().map(|d| (*id, d))
-                })
-                .collect();
-            failing
-                .into_iter()
-                .filter_map(|(id, denial)| Some((id, requests.open.remove(&id)?, denial)))
-                .collect()
-        };
-        ended
-            .into_iter()
-            .map(|(id, request, denial)| {
-                Audit::ended("request_cut", id, &request).write(Err(&denial));
-                Cut {
-                    request: id,
-                    session: request.session_uid.unwrap_or_default(),
-                    denial,
-                }
-            })
-            .collect()
     }
 
     /// How many `User`s the cache holds, for the gateway's metrics, or `None` while the caches
@@ -935,11 +862,6 @@ impl Control {
             .map(|since| *since + STALE_AFTER)
             .any(|at| from.1 < at && at <= to.1);
         ended || stale
-    }
-
-    /// At a deadline: signals `changes`, so the gateway's recheck cuts.
-    pub(crate) fn deadline_reached(&self) {
-        self.inner.cuts.send_modify(|count| *count += 1);
     }
 
     /// Deletes every session past its end, by UID, so one created again under the same name
@@ -1050,208 +972,17 @@ impl<'a> Audit<'a> {
 
 #[cfg(all(test, not(feature = "shuttle")))]
 mod tests {
-    use std::sync::Arc;
     use std::time::Duration;
 
-    use k8s_openapi::api::core::v1::Node;
-    use k8s_openapi::api::discovery::v1::EndpointSlice;
     use k8s_openapi::apimachinery::pkg::apis::meta::v1::{ObjectMeta, Time};
     use k8s_openapi::jiff::{SignedDuration, Timestamp};
-    use kube::runtime::reflector::{self, store::Writer};
+    use kube::runtime::reflector;
     use kube::runtime::watcher;
-    use kube::{Api, Client, Config, Resource};
-    use parking_lot::Mutex;
+    use kube::{Api, Client, Config};
     use tokio::time::Instant;
 
     use super::{Control, STALE_AFTER, Stores};
-    use crate::crd::{Model, ModelDeployment, Session, SessionSpec, User, UserSpec};
-    use crate::wire::{KeyHash, Name};
-
-    /// Control with every cache listed, alice's public session under `key`, and a ready public
-    /// engine, `engine`, so a request opens and starts.
-    struct Public {
-        control: Control,
-        sessions: Writer<Session>,
-        session: Session,
-        key: KeyHash,
-    }
-
-    fn public() -> Public {
-        let meta = |name: &str| ObjectMeta {
-            name: Some(name.to_owned()),
-            namespace: Some("lemonade".to_owned()),
-            uid: Some(format!("uid-{name}")),
-            ..ObjectMeta::default()
-        };
-        let (users, mut users_writer) = reflector::store();
-        let (sessions, mut sessions_writer) = reflector::store();
-        let (models, mut models_writer) = reflector::store();
-        let (deployments, mut deployments_writer) = reflector::store();
-        let (nodes, mut nodes_writer) = reflector::store();
-        let (endpoint_slices, mut slices_writer) = reflector::store();
-        let client = Client::try_from(Config::new("http://127.0.0.1:1".parse().unwrap())).unwrap();
-        let control = Control::new(
-            Stores {
-                users,
-                sessions,
-                models,
-                deployments,
-                nodes,
-                endpoint_slices,
-                tools: reflector::store().0,
-            },
-            Api::namespaced(client, "lemonade"),
-            "lemonade",
-            Duration::from_secs(3600),
-        );
-        let alice = User {
-            metadata: meta("alice"),
-            spec: UserSpec {
-                clearance: Vec::new(),
-            },
-        };
-        let key = KeyHash([7; 32]);
-        let session = Session {
-            metadata: ObjectMeta {
-                creation_timestamp: Some(Time(Timestamp::now())),
-                owner_references: alice.owner_ref(&()).map(|owner| vec![owner]),
-                ..meta(&String::from(key))
-            },
-            spec: SessionSpec {
-                label: Vec::new(),
-                expires_at: Time(Timestamp::now() + SignedDuration::from_mins(30)),
-            },
-        };
-        let model: Model = serde_json::from_value(serde_json::json!({
-            "metadata": meta("model"),
-            "spec": {"name": "Model", "recipe": "llamacpp", "approvedFor": [], "checkpoints":
-                {"main": {"checkpoint": "a/b:Q4_0", "files": {"b.gguf": "ab".repeat(32)}}}},
-        }))
-        .unwrap();
-        let deployment: ModelDeployment = serde_json::from_value(serde_json::json!({
-            "metadata": meta("engine"),
-            "spec": {"node": "node", "model": "model", "trustedFor": [],
-                     "engineService": {"name": "engine"}},
-        }))
-        .unwrap();
-        let node: Node = serde_json::from_value(serde_json::json!({
-            "metadata": {"name": "node", "uid": "uid-node"},
-            "status": {"conditions": [{"type": "Ready", "status": "True"}]},
-        }))
-        .unwrap();
-        let slice: EndpointSlice = serde_json::from_value(serde_json::json!({
-            "metadata": {"name": "engine-x", "namespace": "lemonade",
-                         "labels": {"kubernetes.io/service-name": "engine"}},
-            "addressType": "IPv4",
-            "endpoints": [{"addresses": ["10.0.0.1"], "conditions": {"ready": true},
-                           "nodeName": "node"}],
-            "ports": [{"name": "http", "port": 13305}],
-        }))
-        .unwrap();
-        users_writer.apply_watcher_event(&watcher::Event::Apply(alice));
-        sessions_writer.apply_watcher_event(&watcher::Event::Apply(session.clone()));
-        models_writer.apply_watcher_event(&watcher::Event::Apply(model));
-        deployments_writer.apply_watcher_event(&watcher::Event::Apply(deployment));
-        nodes_writer.apply_watcher_event(&watcher::Event::Apply(node));
-        slices_writer.apply_watcher_event(&watcher::Event::Apply(slice));
-        control.observe::<User>(&Ok(watcher::Event::InitDone));
-        control.observe::<Session>(&Ok(watcher::Event::InitDone));
-        control.observe::<Model>(&Ok(watcher::Event::InitDone));
-        control.observe::<ModelDeployment>(&Ok(watcher::Event::InitDone));
-        control.observe::<Node>(&Ok(watcher::Event::InitDone));
-        control.observe::<EndpointSlice>(&Ok(watcher::Event::InitDone));
-        control.observe::<crate::crd::Tool>(&Ok(watcher::Event::InitDone));
-
-        let usable = control.open_request(&key, None).unwrap().request;
-        control
-            .dispatch(&key, usable, &Name::new("engine").unwrap())
-            .unwrap();
-        control.complete_request(&key, usable).unwrap();
-        Public {
-            control,
-            sessions: sessions_writer,
-            session,
-            key,
-        }
-    }
-
-    /// The log lines written through it, in tracing's text format.
-    #[derive(Clone, Default)]
-    struct Lines(Arc<Mutex<Vec<u8>>>);
-
-    impl std::io::Write for Lines {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    #[tokio::test]
-    async fn no_request_is_recorded_for_a_session_a_recheck_has_already_passed() {
-        let Public {
-            control,
-            mut sessions,
-            session,
-            key,
-        } = public();
-
-        // As a recheck holds the requests, a request arrives and its session is deleted; the
-        // recheck has passed it by the time the request could be recorded.
-        let rechecking = control.inner.requests.lock();
-        let arriving = std::thread::spawn({
-            let control = control.clone();
-            move || control.open_request(&key, None)
-        });
-        std::thread::sleep(Duration::from_millis(100));
-        sessions.apply_watcher_event(&watcher::Event::Delete(session));
-        drop(rechecking);
-
-        assert!(arriving.join().unwrap().is_err());
-        assert!(control.inner.requests.lock().open.is_empty());
-    }
-
-    #[tokio::test]
-    async fn no_work_is_granted_to_a_session_that_expired_while_dispatch_waited() {
-        let Public {
-            control,
-            mut sessions,
-            mut session,
-            key,
-        } = public();
-        let request = control.open_request(&key, None).unwrap().request;
-
-        // As a recheck holds the requests, dispatch arrives and the session expires.
-        let rechecking = control.inner.requests.lock();
-        let lines = Lines::default();
-        let dispatching = std::thread::spawn({
-            let (control, lines) = (control.clone(), lines.clone());
-            move || {
-                let log = tracing_subscriber::fmt()
-                    .with_writer(move || lines.clone())
-                    .finish();
-                tracing::subscriber::with_default(log, || {
-                    control.dispatch(&key, request, &Name::new("engine").unwrap())
-                })
-            }
-        });
-        std::thread::sleep(Duration::from_millis(100));
-        session.spec.expires_at = Time(Timestamp::now() - SignedDuration::from_secs(1));
-        sessions.apply_watcher_event(&watcher::Event::Apply(session));
-        drop(rechecking);
-
-        assert!(dispatching.join().unwrap().is_err());
-        assert!(
-            control.inner.requests.lock().open[&request]
-                .started
-                .is_none()
-        );
-        let log = String::from_utf8(lines.0.lock().clone()).unwrap();
-        assert!(!log.contains("granted"), "{log}");
-    }
+    use crate::crd::{Session, SessionSpec, User};
 
     #[tokio::test(start_paused = true)]
     async fn control_wakes_for_the_next_expiry_and_for_a_watch_reaching_stale_after() {

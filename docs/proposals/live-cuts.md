@@ -1,6 +1,6 @@
 # Proposal: live cuts and honest stream endings
 
-Status: on the [roadmap](../../ROADMAP.md#live-cuts-and-honest-stream-endings). Control's side is on main; the gateway's isn't built.
+Status: on the [roadmap](../../ROADMAP.md#live-cuts-and-honest-stream-endings). Not built.
 
 ## The problem
 
@@ -9,7 +9,7 @@ In the first release, revocation reaches new requests at once, and streams only 
 - **A revoked key's current answer runs to its end.** Closing a key, its expiry, deleting its person, or narrowing their clearance refuses the key's next request, but an answer already streaming continues. Its bound is its `max_tokens` over the decode rate: minutes, for Claude Code's 32,000 output tokens ([derived in design.md](../design.md#bounds-before-and-after-the-key-on-main)).
 - **A stream's ending reaches only the audit log.** The gateway logs a stream as completed only if its last complete event is `data: [DONE]` or the Messages API's `message_stop`, and otherwise as failed, but it adds nothing to the stream itself, so a client whose stream the engine ends early, but cleanly, sees no error.
 
-Control already does the hard part, on main. Its change signal fires whenever a Session, a User, a clearance, a ModelDeployment, a Model, or a Node changes, a session expires, or a watch fails, and its re-check ends every open request that no longer passes, returning each with its reason. The gateway doesn't call the re-check yet: it checks a request again only at its end, which withholds an answer that isn't streamed. This proposal delivers control's cuts to streams.
+On main, the gateway checks a request again only at its end, which withholds an answer that isn't streamed. This proposal adds two things to control: a change signal that fires whenever a Session, a User, a clearance, a ModelDeployment, a Model, or a Node changes, a session expires, or a watch fails; and a re-check that ends every open request that no longer passes, returning each with its reason, by the same checks a request's end already runs. It then delivers those cuts to streams.
 
 ## The design
 
@@ -17,7 +17,7 @@ Control already does the hard part, on main. Its change signal fires whenever a 
 
 A cutter task in the gateway waits for control's change signal, marks the change seen, calls the re-check, and cancels each returned request's token. Marking the change seen before the re-check matters, as control's signal requires: a change that lands during the re-check then triggers another, instead of losing its cut.
 
-Each request already ends exactly once on main, completed, failed, or cut, as control's concurrency tests check, and a request cut between opening and dispatch is one that dispatch refuses, so nothing streams. The gateway registers each open request's cut handle the moment control opens it, before anything can dispatch it, so every cut finds its stream. The queue by band shares this seam: it attaches its slot to the same handle, so a cut also frees the slot.
+Each request already ends exactly once on main, completed or failed, as control's concurrency tests check; a cut becomes a third end, under the same lock, and a request cut between opening and dispatch is one that dispatch refuses, so nothing streams. The gateway registers each open request's cut handle the moment control opens it, before anything can dispatch it, so every cut finds its stream. The queue by band shares this seam: it attaches its slot to the same handle, so a cut also frees the slot.
 
 ### What a cut looks like
 
@@ -39,7 +39,7 @@ As on main, the gateway rewrites `model` in each event's data by parsing its JSO
 
 ### Size
 
-Estimated at 280 lines of gateway code, 250 of unit tests, and 150 of end-to-end tests.
+Estimated at 100 lines of control code, 280 of gateway code, 570 of unit and concurrency tests, and 150 of end-to-end tests.
 
 ## Tests
 
