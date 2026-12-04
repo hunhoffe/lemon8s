@@ -41,7 +41,7 @@ pub type Body = BoxBody<Bytes, BoxError>;
 
 /// The largest request body accepted: prompts are text, and long ones are still well below this.
 const MAX_BODY: usize = 16 << 20;
-/// The largest answer, or line of a streamed one, read whole, to give back its `model` as the
+/// The largest JSON answer, or line of a streamed one, read whole, to give back its `model` as the
 /// client named it.
 const MAX_ANSWER: usize = 8 << 20;
 const BODY_TIMEOUT: Duration = Duration::from_secs(30);
@@ -894,65 +894,74 @@ impl Gateway {
             .unwrap_or_default()
             .to_ascii_lowercase();
         let streamed = media.starts_with("text/event-stream");
-        let mut out = if streamed {
+        // Only JSON names a model and reports usage, so only JSON is read whole: audio, or a
+        // plain-text transcript, goes on byte for byte as it comes, however long.
+        let mut out = if streamed || !media.starts_with("application/json") {
             let metrics = Arc::clone(&self.metrics);
             let tags = tags.to_owned();
             let deployment = engine.deployment.clone();
-            let end: End = Box::new(move |ended| {
+            let end = move |ended: Ended| {
                 let _held = (admitted, running);
                 metrics.duration(route.as_str(), arrived.elapsed());
                 metrics.tokens(&deployment, ended.usage);
                 if let Some(first) = ended.first_output.filter(|_| succeeded) {
                     metrics.first_token(agent, first - arrived);
                 }
-                let outcome = match (succeeded, ended.whole) {
-                    (false, _) => "engine_error",
-                    (true, false) => "cut",
-                    (true, true) => guard.complete().map_or_else(
-                        |refusal| {
+                let (outcome, passed) = match (succeeded, ended.whole) {
+                    (false, _) => ("engine_error", Ok(())),
+                    (true, false) => ("cut", Ok(())),
+                    (true, true) => match guard.complete() {
+                        Ok(()) => ("ok", Ok(())),
+                        Err(refusal) => {
                             tracing::debug!(
                                 code = refusal.code,
-                                "a streamed answer ended after its request no longer passed"
+                                "an answer ended after its request no longer passed"
                             );
-                            refusal.code
-                        },
-                        |()| "ok",
-                    ),
+                            (refusal.code, Err(refusal.code))
+                        }
+                    },
                 };
                 metrics.request(route.as_str(), &tags, outcome);
-            });
-            let (silence, pings) = if route == Route::Messages {
-                (self.idle_timeout.max(MESSAGES_SILENCE), true)
-            } else {
-                (self.idle_timeout, false)
+                passed
             };
-            Response::new(Tracked::new(incoming, end, silence, pings, requested).boxed())
+            if streamed {
+                let (silence, pings) = if route == Route::Messages {
+                    (self.idle_timeout.max(MESSAGES_SILENCE), true)
+                } else {
+                    (self.idle_timeout, false)
+                };
+                let end: End = Box::new(move |ended| _ = end(ended));
+                Response::new(Tracked::new(incoming, end, silence, pings, requested).boxed())
+            } else {
+                let settle: Settle = Box::new(move |whole| {
+                    end(Ended {
+                        whole,
+                        usage: Usage::default(),
+                        first_output: None,
+                    })
+                    .map_err(BoxError::from)
+                });
+                Response::new(Passed::new(incoming, self.idle_timeout, None, Some(settle)).boxed())
+            }
         } else {
-            let answer = tokio::time::timeout(
-                self.idle_timeout,
-                Limited::new(incoming, MAX_ANSWER).collect(),
+            let answer = Limited::new(
+                Passed::new(incoming, self.idle_timeout, None, None),
+                MAX_ANSWER,
             )
+            .collect()
             .await
-            .ok()
-            .and_then(Result::ok)
-            .ok_or_else(|| {
+            .map_err(|_| {
                 unreachable(
                     "engine_answer_truncated",
                     "the model's engine stopped before its answer was whole",
                 )
             })?
             .to_bytes();
-            // Only JSON names a model and reports usage: a plain-text transcript, or audio, goes
-            // on byte for byte.
-            let answer = if media.starts_with("application/json") {
-                self.metrics.tokens(
-                    &engine.deployment,
-                    fields::usage(&answer).unwrap_or_default(),
-                );
-                fields::with_model(&answer, &requested).map_or(answer, Bytes::from)
-            } else {
-                answer
-            };
+            self.metrics.tokens(
+                &engine.deployment,
+                fields::usage(&answer).unwrap_or_default(),
+            );
+            let answer = fields::with_model(&answer, &requested).map_or(answer, Bytes::from);
             drop((admitted, running));
             // Nothing is sent yet, so an answer whose request no longer passes is withheld.
             if succeeded {
@@ -1178,6 +1187,90 @@ where
 impl<B> Drop for Tracked<B> {
     fn drop(&mut self) {
         self.finish(false);
+    }
+}
+
+/// Told once whether a passed-on answer was whole; an error it gives ends the answer instead.
+type Settle = Box<dyn FnOnce(bool) -> Result<(), BoxError> + Send + Sync>;
+
+/// An answer passed on as it comes, ended with an error after `timeout` of silence. `end` learns,
+/// once, whether it was whole: yes at its end; no on an error, after the silence, or if the client
+/// went away first. At the end, an error from `end` takes the place of the last frame.
+struct Passed<B> {
+    inner: B,
+    timeout: Duration,
+    silence: Pin<Box<Sleep>>,
+    /// A tool call's admission, given back when its answer ends.
+    _held: Option<OwnedSemaphorePermit>,
+    end: Option<Settle>,
+}
+
+impl<B> Passed<B> {
+    fn new(
+        inner: B,
+        timeout: Duration,
+        held: Option<OwnedSemaphorePermit>,
+        end: Option<Settle>,
+    ) -> Self {
+        Self {
+            inner,
+            timeout,
+            silence: Box::pin(tokio::time::sleep(timeout)),
+            _held: held,
+            end,
+        }
+    }
+
+    fn settle(&mut self, whole: bool) -> Result<(), BoxError> {
+        self.end.take().map_or(Ok(()), |end| end(whole))
+    }
+}
+
+impl<B> http_body::Body for Passed<B>
+where
+    B: http_body::Body<Data = Bytes> + Unpin,
+    B::Error: Into<BoxError>,
+{
+    type Data = Bytes;
+    type Error = BoxError;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+        match Pin::new(&mut self.inner).poll_frame(cx) {
+            Poll::Ready(None) => Poll::Ready(self.settle(true).err().map(Err)),
+            Poll::Ready(Some(Ok(frame))) => {
+                // hyper may stop polling once the body says it's at its end, so the last frame counts too.
+                if self.inner.is_end_stream()
+                    && let Err(error) = self.settle(true)
+                {
+                    return Poll::Ready(Some(Err(error)));
+                }
+                let deadline = Instant::now() + self.timeout;
+                self.silence.as_mut().reset(deadline);
+                Poll::Ready(Some(Ok(frame)))
+            }
+            Poll::Ready(Some(Err(error))) => {
+                _ = self.settle(false);
+                Poll::Ready(Some(Err(error.into())))
+            }
+            Poll::Pending if self.silence.as_mut().poll(cx).is_ready() => {
+                _ = self.settle(false);
+                Poll::Ready(Some(Err("the answer went silent".into())))
+            }
+            Poll::Pending => Poll::Pending,
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.end.is_none() && self.inner.is_end_stream()
+    }
+}
+
+impl<B> Drop for Passed<B> {
+    fn drop(&mut self) {
+        _ = self.settle(false);
     }
 }
 
@@ -1728,6 +1821,98 @@ mod tests {
             "engine-finance",
             "with every engine full, one still takes it, and refuses it as busy"
         );
+    }
+
+    /// Sends a speech request, and returns the call and the engine's socket once the engine has
+    /// read it.
+    async fn speak(
+        gateway: &Arc<Gateway>,
+        engine: &tokio::net::TcpListener,
+    ) -> (
+        tokio::task::JoinHandle<Result<Response<Body>, Infallible>>,
+        tokio::net::TcpStream,
+    ) {
+        let call = tokio::spawn(
+            gateway.clone().handle(
+                Request::post("/v1/audio/speech")
+                    .header(AUTHORIZATION, format!("Bearer {KEY}"))
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Full::new(Bytes::from_static(
+                        br#"{"model": "Qwen3-0.6B", "input": "hi", "response_format": "wav"}"#,
+                    )))
+                    .unwrap(),
+            ),
+        );
+        let (mut socket, _) = engine.accept().await.unwrap();
+        received(&mut socket).await;
+        (call, socket)
+    }
+
+    /// Answers on `socket` with `length` bytes of `answer_type`, written as they're read; returns
+    /// the bytes.
+    fn answer_with(mut socket: tokio::net::TcpStream, answer_type: &str, length: usize) -> Bytes {
+        let sent: Bytes = (0..=250u8).cycle().take(length).collect();
+        let written = sent.clone();
+        let head = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: {answer_type}\r\ncontent-length: {length}\r\n\r\n"
+        );
+        tokio::spawn(async move {
+            socket.write_all(head.as_bytes()).await?;
+            socket.write_all(&written).await
+        });
+        sent
+    }
+
+    #[tokio::test]
+    async fn audio_past_the_largest_json_answer_goes_on_whole_and_json_that_long_is_refused() {
+        let (control, _sessions, engine) = control();
+        let (gateway, engine) = gateway_and_engine(control.clone(), engine);
+        let (call, socket) = speak(&gateway, &engine).await;
+        let sent = answer_with(socket, "audio/wav", MAX_ANSWER + (1 << 20));
+        let response = call.await.unwrap().unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[CONTENT_TYPE], "audio/wav");
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert!(body == sent, "{} bytes of {}", body.len(), sent.len());
+        assert_eq!(
+            control
+                .fail_request(&KeyHash::of(KEY), 0)
+                .unwrap_err()
+                .denial,
+            Some(Denial::UnknownRequest),
+            "completed at its end"
+        );
+        let (call, socket) = speak(&gateway, &engine).await;
+        answer_with(socket, "application/json", MAX_ANSWER + 1);
+        let response = call.await.unwrap().unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert!(
+            String::from_utf8_lossy(&body).contains("engine_answer_truncated"),
+            "{body:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn audio_whose_request_no_longer_passes_at_its_end_is_cut_there() {
+        let (control, mut sessions, engine) = control();
+        let (gateway, engine) = gateway_and_engine(control, engine);
+        let (call, socket) = speak(&gateway, &engine).await;
+        sessions.apply_watcher_event(&watcher::Event::Delete(objects(0).1));
+        answer_with(socket, "audio/wav", 1024);
+        let response = call.await.unwrap().unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let mut body = response.into_body();
+        let mut passed = 0;
+        let cut = loop {
+            match body.frame().await {
+                Some(Ok(frame)) => passed += frame.into_data().map_or(0, |data| data.len()),
+                Some(Err(_)) => break true,
+                None => break false,
+            }
+        };
+        assert!(cut, "the answer ended whole");
+        assert!(passed < 1024, "its last bytes are held back: {passed}");
     }
 
     #[tokio::test]
@@ -3112,5 +3297,58 @@ data: {"type":"message_start","message":{"content":[]}}
         assert!(matches!(body.frame().await, Some(Err(_))));
         assert_eq!(started.elapsed(), IDLE);
         assert_eq!(*ends.lock().unwrap(), [false]);
+    }
+
+    fn passed<B>(inner: B, refuse: bool) -> (Passed<B>, Arc<StdMutex<Vec<bool>>>) {
+        let ends = Arc::new(StdMutex::new(Vec::new()));
+        let seen = Arc::clone(&ends);
+        let settle: Settle = Box::new(move |whole| {
+            seen.lock().unwrap().push(whole);
+            if refuse {
+                Err("refused".into())
+            } else {
+                Ok(())
+            }
+        });
+        (Passed::new(inner, IDLE, None, Some(settle)), ends)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_passed_answer_is_bounded_by_its_silence_and_not_its_length() {
+        let frames = stream::iter(0..3).then(|_| async {
+            tokio::time::sleep(IDLE / 2).await;
+            Ok::<_, Infallible>(Frame::data(Bytes::from_static(b"RIFF")))
+        });
+        let (body, ends) = passed(StreamBody::new(Box::pin(frames)), false);
+        let started = Instant::now();
+        assert_eq!(body.collect().await.unwrap().to_bytes(), "RIFFRIFFRIFF");
+        assert!(started.elapsed() > IDLE);
+        assert_eq!(*ends.lock().unwrap(), [true]);
+
+        let first = Ok::<_, Infallible>(Frame::data(Bytes::from_static(b"RIFF")));
+        let frames = stream::iter([first]).chain(stream::pending());
+        let (mut body, ends) = passed(StreamBody::new(frames), false);
+        assert!(matches!(body.frame().await, Some(Ok(_))));
+        let started = Instant::now();
+        assert!(matches!(body.frame().await, Some(Err(_))));
+        assert_eq!(started.elapsed(), IDLE);
+        assert_eq!(*ends.lock().unwrap(), [false]);
+    }
+
+    #[tokio::test]
+    async fn a_passed_answer_refused_at_its_end_ends_with_an_error_in_place_of_its_last_frame() {
+        let (mut body, ends) = passed(Full::new(Bytes::from_static(b"RIFF")), true);
+        assert!(matches!(body.frame().await, Some(Err(_))));
+        assert_eq!(*ends.lock().unwrap(), [true]);
+        let frames = stream::iter([Ok::<_, Infallible>(Frame::data(Bytes::from_static(
+            b"RIFF",
+        )))]);
+        let (mut body, ends) = passed(StreamBody::new(frames), true);
+        assert!(matches!(body.frame().await, Some(Ok(_))));
+        assert!(matches!(body.frame().await, Some(Err(_))));
+        assert_eq!(*ends.lock().unwrap(), [true]);
+        let (body, ends) = passed(Empty::<Bytes>::new(), false);
+        drop(body);
+        assert_eq!(*ends.lock().unwrap(), [false], "a client gone first");
     }
 }

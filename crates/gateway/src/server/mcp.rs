@@ -4,16 +4,13 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
 use control::{KeyHash, Name, TAGS_HEADER};
 use http::header::{ACCEPT, CACHE_CONTROL, CONTENT_TYPE, RETRY_AFTER};
 use http::{HeaderName, HeaderValue, Method, Request, Response, StatusCode};
-use http_body::Frame;
 use http_body_util::{BodyExt, Full};
 use parking_lot::Mutex;
 use policy::{CallerKind, Label, TOOL_ANSWER_TIMEOUT};
@@ -21,9 +18,9 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
-use tokio::time::{Instant, Sleep};
+use tokio::time::Instant;
 
-use super::{BoxError, Gateway, full};
+use super::{BoxError, Gateway, Passed, full};
 use crate::refusal::Refusal;
 
 /// The largest message: a tool call's arguments, such as code to run, are well below it.
@@ -354,7 +351,7 @@ impl Gateway {
             }
             _ => {}
         }
-        let mut out = Response::new(Passed::new(incoming, self.idle_timeout, held).boxed());
+        let mut out = Response::new(Passed::new(incoming, self.idle_timeout, held, None).boxed());
         *out.status_mut() = parts.status;
         for name in [CONTENT_TYPE, CACHE_CONTROL, SESSION] {
             if let Some(value) = parts.headers.get(&name) {
@@ -422,56 +419,6 @@ impl Gateway {
             return Err(Box::new(busy));
         };
         Ok((received.body, message.id, Some(held)))
-    }
-}
-
-/// An answer passed on as it comes, ended with an error after `timeout` of silence.
-struct Passed<B> {
-    inner: B,
-    timeout: Duration,
-    silence: Pin<Box<Sleep>>,
-    /// A tool call's admission, given back when its answer ends.
-    _held: Option<OwnedSemaphorePermit>,
-}
-
-impl<B> Passed<B> {
-    fn new(inner: B, timeout: Duration, held: Option<OwnedSemaphorePermit>) -> Self {
-        Self {
-            inner,
-            timeout,
-            silence: Box::pin(tokio::time::sleep(timeout)),
-            _held: held,
-        }
-    }
-}
-
-impl<B> http_body::Body for Passed<B>
-where
-    B: http_body::Body<Data = Bytes> + Unpin,
-    B::Error: Into<BoxError>,
-{
-    type Data = Bytes;
-    type Error = BoxError;
-
-    fn poll_frame(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
-        match Pin::new(&mut self.inner).poll_frame(cx) {
-            Poll::Ready(frame) => {
-                let deadline = Instant::now() + self.timeout;
-                self.silence.as_mut().reset(deadline);
-                Poll::Ready(frame.map(|f| f.map_err(Into::into)))
-            }
-            Poll::Pending if self.silence.as_mut().poll(cx).is_ready() => {
-                Poll::Ready(Some(Err("the tools went silent".into())))
-            }
-            Poll::Pending => Poll::Pending,
-        }
-    }
-
-    fn is_end_stream(&self) -> bool {
-        self.inner.is_end_stream()
     }
 }
 
