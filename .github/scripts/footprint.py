@@ -508,6 +508,13 @@ def disk(args):
                     text=True,
                 ).stdout
                 result[key][path] = int(out.split()[0]) / MIB
+    present = [path for path in counted if os.path.exists(path)]
+    if present:
+        # One du over every counted path counts each inode once, such as a volume the kubelet bind-mounts into a pod.
+        out = subprocess.run(
+            ["du", "-scB1", "-x", *present], check=True, capture_output=True, text=True
+        ).stdout
+        result["total"] = int(out.splitlines()[-1].split()[0]) / MIB
     if args.k3s:
         out = subprocess.run(
             ["k3s", "crictl", "images", "-o", "json"],
@@ -770,6 +777,10 @@ def report(args):
             images = {i["name"]: i["mib"] for i in used["images"]}
             added = sorted(set(images) - previous_images)
             previous_images |= set(images)
+            if "total" in used:
+                message.append(
+                    f"Disk, each file once across the counted paths: {used['total']:,.1f} MiB"
+                )
             message.append(
                 "Disk: "
                 + ", ".join(
@@ -903,7 +914,7 @@ def report(args):
         )
         stored = "n/a"
         if used:
-            stored = f"{sum(used['paths'].values()) + sum(i['mib'] for i in used['images'] if i['source'] == 'docker'):,.1f}"
+            stored = f"{used.get('total', sum(used['paths'].values())) + sum(i['mib'] for i in used['images'] if i['source'] == 'docker'):,.1f}"
         rows.append(
             f"| {title} | {host['used_mib']['median']:,.1f} | {host['busy_cores']['median']:.3f} | {loaded} | {stored} |"
         )
