@@ -48,7 +48,7 @@ struct Cli {
 
 #[derive(Args)]
 struct Global {
-    /// The install's namespace [default: lemonade].
+    /// The install's namespace [default: config.json's, or lemonade].
     #[arg(
         long,
         short = 'n',
@@ -57,13 +57,13 @@ struct Global {
         env = "L8S_NAMESPACE"
     )]
     namespace: Option<String>,
-    /// The install's Helm release [default: lemonade].
+    /// The install's Helm release [default: config.json's, or lemonade].
     #[arg(long, global = true, display_order = 100, env = "L8S_RELEASE")]
     release: Option<String>,
-    /// The kubeconfig [default: KUBECONFIG's, or ~/.kube/config].
+    /// The kubeconfig [default: config.json's, or KUBECONFIG's, or ~/.kube/config].
     #[arg(long, global = true, display_order = 100, env = "L8S_KUBECONFIG")]
     kubeconfig: Option<PathBuf>,
-    /// The kubeconfig's context [default: its current one].
+    /// The kubeconfig's context [default: config.json's, or its current one].
     #[arg(long, global = true, display_order = 100, env = "L8S_CONTEXT")]
     context: Option<String>,
     /// Print what would change, and change nothing.
@@ -73,13 +73,14 @@ struct Global {
 
 #[derive(Args)]
 struct ChartArgs {
-    /// The chart: deploy/chart/lemonnetes in a clone of the repository, or a released one.
+    /// The chart: deploy/chart/lemonnetes in a clone of the repository, or a released one
+    /// [default: config.json's].
     #[arg(long, env = "L8S_CHART")]
     chart: Option<String>,
-    /// The chart's version, for a released one.
+    /// The chart's version, for a released one [default: config.json's].
     #[arg(long, env = "L8S_CHART_VERSION")]
     version: Option<String>,
-    /// Helm [default: helm].
+    /// Helm [default: config.json's, or helm].
     #[arg(long, env = "L8S_HELM")]
     helm: Option<PathBuf>,
 }
@@ -132,7 +133,7 @@ enum Command {
         shell: Option<Shell>,
         #[arg(long, help = "A file holding the key [default: the key in L8S_KEY]")]
         key_file: Option<PathBuf>,
-        /// The gateway's URL [default: its Service's].
+        /// The gateway's URL [default: config.json's, or its Service's].
         #[arg(long, env = "L8S_GATEWAY_URL")]
         gateway_url: Option<String>,
         #[arg(
@@ -157,7 +158,7 @@ enum Command {
         /// Only the last lines.
         #[arg(long)]
         tail: Option<i64>,
-        /// With several hosts, Lemonade's on this Node [default: the newest pod's].
+        /// With several hosts, the pod on this Node [default: the newest].
         #[arg(long, value_name = "NODE")]
         host: Option<String>,
     },
@@ -208,19 +209,19 @@ enum UserCommand {
         #[arg(long, value_delimiter = ',')]
         clearance: Vec<String>,
     },
+    /// List the people who get keys, with their clearance.
     List,
     /// Remove a person, closing all their keys.
-    Remove {
-        name: String,
-    },
+    Remove { name: String },
 }
 
 #[derive(Args)]
 struct Key {
-    /// The user to act as [default: the one l8s install recorded].
+    /// The user to act as [default: config.json's, which l8s install records].
     #[arg(long = "as", global = true, value_name = "USER", env = "L8S_AS")]
     as_user: Option<String>,
-    /// A group to act in, such as l8s:operators; give it again for more.
+    /// A group to act in, such as l8s:operators; give it again for more [default:
+    /// config.json's, which l8s install records].
     #[arg(
         long = "as-group",
         global = true,
