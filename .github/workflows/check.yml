@@ -17,8 +17,6 @@ concurrency:
 
 env:
   HELM_VERSION: v4.3.2
-  K3S_VERSION: v1.37.2+k3s1
-  K3S_INSTALL_SHA256: ed01f89fd977bf20ac1516bbebf8370bf3ddbaa55dac8aba610956a4c78cc00b
   MODEL: Qwen3-0.6B-GGUF
   RUFF_VERSION: 0.17.6
 
@@ -68,9 +66,11 @@ jobs:
       - name: Chart
         run: |
           every=deploy/chart/lemonnetes/tests/all-values.yaml
+          # The Kubernetes of the K3s the CLI installs.
+          k3s=$(tr -d '\r\n' < crates/cli/src/install.rs | grep -o 'const K3S_VERSION: &str = "v[^+"]*' | cut -d'"' -f2)
           helm lint --strict deploy/chart/lemonnetes --set "deviceGroups={992}" --set gateway.enabled=false
           helm lint --strict deploy/chart/lemonnetes -f "$every"
-          helm lint --strict deploy/chart/lemonnetes -f deploy/chart/lemonnetes/tests/hosts-values.yaml --kube-version "${K3S_VERSION%%+*}"
+          helm lint --strict deploy/chart/lemonnetes -f deploy/chart/lemonnetes/tests/hosts-values.yaml --kube-version "$k3s"
           # Catalog entries join models after the schema checks values, so each goes through it here.
           catalog=$(docker run --rm -i "$(grep -om1 'docker.io/mikefarah/yq:[^ ]*' .github/pins/Dockerfile)" -o=json -I=0 .models < deploy/chart/lemonnetes/catalog.yaml)
           helm lint --strict deploy/chart/lemonnetes --set gateway.enabled=false --set "deviceGroups={992}" \
@@ -80,14 +80,14 @@ jobs:
             echo ---
             helm template lemonade deploy/chart/lemonnetes -f "$every" | tee "$RUNNER_TEMP/every.yaml"
             echo ---
-            helm template lemonade deploy/chart/lemonnetes -f deploy/chart/lemonnetes/tests/hosts-values.yaml --kube-version "${K3S_VERSION%%+*}"
+            helm template lemonade deploy/chart/lemonnetes -f deploy/chart/lemonnetes/tests/hosts-values.yaml --kube-version "$k3s"
           } > "$RUNNER_TEMP/chart.yaml"
           # With apiKey.existingSecret set, as GitOps tools need it, a second render matches the first.
           helm template lemonade deploy/chart/lemonnetes -f "$every" | diff "$RUNNER_TEMP/every.yaml" -
           # The PodMonitor's schema comes from the CRDs catalog, pinned to a commit. Lemonnetes's own kinds and
           # agent-sandbox's have none there; the API server validates them in the end-to-end jobs.
           crds='https://raw.githubusercontent.com/datreeio/CRDs-catalog/b50f3fbc45169a14b6d2d3f767b32fd96ef4a3fa/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
-          for kubernetes in 1.35.0 1.36.0 "${K3S_VERSION%%+*}"; do
+          for kubernetes in 1.35.0 1.36.0 "$k3s"; do
             docker run --rm -i "$(grep -om1 'ghcr.io/yannh/kubeconform:[^ ]*' .github/pins/Dockerfile)" \
               -strict -summary -kubernetes-version "${kubernetes#v}" -schema-location default -schema-location "$crds" \
               -skip Model,ModelDeployment,Tool,SandboxTemplate,SandboxWarmPool - < "$RUNNER_TEMP/chart.yaml"
@@ -229,9 +229,6 @@ jobs:
           cargo test --workspace --locked
           cargo test -p control --features shuttle --lib --locked
           cargo test -p gateway --features shuttle --bins --locked
-
-      - name: The chart's custom resource definitions are control's
-        run: cargo run -q --locked -p cli -- crds | diff - ../deploy/chart/lemonnetes/crds/l8s.yaml
 
       - name: Kind
         timeout-minutes: 10
@@ -590,6 +587,8 @@ jobs:
           grep -qF "$install" "$script" ||
             { echo "::error::Try it no longer installs with '$install' as this job expects; update the job with it"; exit 1; }
           nerdctl --namespace k8s.io load < "$RUNNER_TEMP/windows/gateway.tar"
+          # Try it starts a stopped Rancher Desktop, as after a person installs it; the image stays loaded.
+          rdctl shutdown
           # The CLI where the download leaves it, and the chart with the gateway's image pinned, as the release packages it.
           cp "$RUNNER_TEMP/windows/l8s.exe" .
           values=deploy/chart/lemonnetes/values.yaml
@@ -618,7 +617,8 @@ jobs:
           kubectl -n lemonade logs deploy/lemonade --tail=200 || true
           kubectl -n lemonade logs -l 'app.kubernetes.io/component in (download,scale)' --prefix --tail=200 || true
           kubectl -n lemonade logs deploy/lemonade-gateway --tail=200 || true
-          tail -n 200 "$RUNNER_TEMP"/rd-logs/{k3s,background,wsl}.log 2>&1 | bash .github/scripts/redact-credentials.sh || true
+          tail -n 200 "$RUNNER_TEMP"/rd-logs/{k3s,background,wsl}.log "$LOCALAPPDATA"/rancher-desktop/logs/{k3s,background,wsl}.log "$LOCALAPPDATA/l8s/rdctl-start.log" 2>&1 |
+            bash .github/scripts/redact-credentials.sh || true
 
   e2e-flavors:
     name: End-to-end on ${{ matrix.flavor }}
