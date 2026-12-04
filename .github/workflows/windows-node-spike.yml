@@ -518,9 +518,17 @@ jobs:
             }
             'all free'
           }
-          Invoke-SpikeCheck "The k3s.exe agent service starts, with --server https://$($env:WSL_IP):6443 and --node-ip $env:WINDOWS_IP" {
+          # WSL gives its distro the host's name, which the server's node already took, and K3s refuses a second node
+          # under a name it has a node password for.
+          $windowsNode = "$($env:COMPUTERNAME.ToLower())-windows"
+          Invoke-SpikeCheck "The k3s.exe agent service starts as node $windowsNode, with --server https://$($env:WSL_IP):6443 and --node-ip $env:WINDOWS_IP" {
             Install-SpikeService -Name k3s-agent -Executable "$env:RUNNER_TEMP\k3s\k3s.exe" `
-              -Arguments 'agent', '--server', "https://$($env:WSL_IP):6443", '--token', 'spike', '--node-ip', $env:WINDOWS_IP
+              -Arguments 'agent', '--server', "https://$($env:WSL_IP):6443", '--token', 'spike', '--node-ip', $env:WINDOWS_IP, '--node-name', $windowsNode
+          }
+          Invoke-SpikeCheck 'The server''s node is named after this host, as the Windows node would be without --node-name' -NonFatal {
+            $names = Invoke-Checked wsl.exe -d $Distro -u root -e k3s kubectl get nodes -o 'jsonpath={.items[*].metadata.name}'
+            if ($names -notmatch "(^|\s)$($env:COMPUTERNAME.ToLower())(\s|$)") { throw "the server's nodes are $names" }
+            "nodes: $names"
           }
           Invoke-SpikeCheck 'k3s.exe agent registers a Windows node with the server in WSL2' {
             $deadline = (Get-Date).AddMinutes(10)
