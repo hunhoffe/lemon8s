@@ -213,7 +213,14 @@ impl Tools {
     /// Whether `key` may use MCP session `id`: only one it began, still remembered.
     fn owned(&self, id: &str, key: &KeyHash) -> Result<(), Refusal> {
         let mut sessions = self.sessions.lock();
-        match sessions.get_mut(&KeyHash::of(id)) {
+        let id = KeyHash::of(id);
+        if sessions
+            .get(&id)
+            .is_some_and(|(_, used)| used.elapsed() >= SESSION_IDLE)
+        {
+            sessions.remove(&id);
+        }
+        match sessions.get_mut(&id) {
             Some((owner, used)) if owner == key => {
                 *used = Instant::now();
                 Ok(())
@@ -931,6 +938,29 @@ mod tests {
                 .unwrap()
                 .starts_with("no_tools")
         );
+    }
+
+    #[test]
+    fn a_session_unused_for_its_idle_time_is_forgotten_when_next_used() {
+        let tools = Tools::new(String::new());
+        let key = KeyHash::of(KEY);
+        tools.began("idle", &key);
+        tools.began("fresh", &key);
+        let idle = Instant::now().checked_sub(SESSION_IDLE).unwrap();
+        tools
+            .sessions
+            .lock()
+            .get_mut(&KeyHash::of("idle"))
+            .unwrap()
+            .1 = idle;
+
+        let refused = tools.owned("idle", &key).unwrap_err();
+        assert_eq!(
+            (refused.status, refused.code),
+            (StatusCode::NOT_FOUND, "session_not_found")
+        );
+        assert!(!tools.sessions.lock().contains_key(&KeyHash::of("idle")));
+        assert!(tools.owned("fresh", &key).is_ok());
     }
 
     #[test]
