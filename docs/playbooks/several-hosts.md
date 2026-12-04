@@ -1,17 +1,16 @@
 # Run it on several hosts
 
-Several hosts form one K3s cluster behind one gateway. Each host runs a Lemonade of its own, for the engines that name it, and mounts its models and its llama.cpp build read-only from a registry, [zot](https://zotregistry.dev), on the server. The download Job, on the server, downloads each model once, checks it against its pins, packs it as an image, and pushes it to zot. Hosts pull from each other first, through K3s's embedded registry, then from zot, and each host's Lemonade checks every file against its pin again before it starts.
+Several hosts form one K3s cluster behind one gateway. Each host runs its own Lemonade, for the engines that name it, from models and a llama.cpp build pulled as images from other hosts or from [zot](https://zotregistry.dev), a registry on the server ([design.md](../design.md#several-hosts)).
 
-- **Requirements:** K3s v1.36.2 or later, since hosts mount models as image volumes; CI tests v1.37.2. Between the hosts, open TCP ports 6443 (the API server), 10250 (the kubelet), 5001 (the embedded registry), and 30500 (zot), and UDP port 51820 (WireGuard, which encrypts what crosses the LAN, prompts included).
-- **Recipes:** Hosts serve `llamacpp` models from Hugging Face, for chat, embeddings, and reranking; the other recipes, `llamacpp-hrx`, `vllm`, `flm`, `whispercpp`, `kokoro`, and `sd-cpp`, serve from one host only, for now, so an install with `hosts` declares none of them.
-- **Backends and builds:** Each host runs the `vulkan`, `cpu`, or `rocm` backend, on the server's CPU architecture. The download Job installs Vulkan and CPU builds on the server, without the hosts' GPUs. Each build's image is named for Lemonade's version and any llama.cpp release that `settings.llamacpp.<backend>_bin` names, so that setting takes a release, such as `b6500`, or `builtin`, not `latest` or a path.
-- **ROCm builds:** Lemonade installs a ROCm build only where it sees the GPU, and the build holds ROCm's runtime for one GPU family, so each `rocm` host also names its GPU's family, such as `gfx1100` for a Radeon Pro W7900, and a Job builds it on the first host of each family, from the stable channel's TheRock tarball, which the chart sets in `rocm_install_method`. That Job stops only that host's Lemonade, and only when no host of the family runs the build for this Lemonade version yet, so about once per upgrade; it needs about 26 GB of the host's disk while it runs, for TheRock's runtime unpacked and packed, and if the family in values is wrong, it stops and names the one Lemonade sees. A family's image is large, 13.1 GB for `gfx1100`, 11 GB of it TheRock's runtime, so its first pull to each ROCm host takes minutes: 129 s over 1 GbE, against 24 s for a 2.5 GB model from another host.
-- **One GPU family per ROCm host:** A ROCm host's GPUs must all be of one family: AMD's device plugin offers every GPU on a host as `amd.com/gpu`, so on a host with a discrete GPU and an integrated one of another family, it may give Lemonade's pod either, and the pod then stops before Lemonade starts, naming the family it got. The device plugin from v1.31.0.12 can offer each GPU under its product's name instead, with `--resource_naming_strategy=product`, so that host's `devices` can name the one GPU to use, such as `amd.com/amd-radeon-pro-w7900`; Lemonnetes hasn't tested that yet. Otherwise, turn the other GPU off in the host's firmware.
-- **Windows:** A Windows host can't join with a GPU, since WSL2 gives pods none.
+- **Requirements:** K3s v1.36.2 or later, for image volumes; CI tests v1.37.2. Between the hosts, open TCP ports 6443 (the API server), 10250 (the kubelet), 5001 (the embedded registry), and 30500 (zot), and UDP port 51820 (WireGuard, which encrypts what crosses the LAN, prompts included).
+- **Models and backends:** hosts serve only `llamacpp` models from Hugging Face, for chat, embeddings, and reranking, with the `vulkan`, `cpu`, or `rocm` backend, on the server's CPU architecture. The download Job installs Vulkan and CPU builds on the server. `settings.llamacpp.<backend>_bin` names the build's image, so it takes a llama.cpp release, such as `b6500`, or `builtin`, not `latest` or a path.
+- **ROCm builds:** a ROCm build carries ROCm's runtime for one GPU family, so each `rocm` host names its family, such as `gfx1100` for a Radeon Pro W7900. When no host of a family runs the build for this Lemonade version, about once per upgrade, a Job builds it from TheRock's stable channel (`rocm_install_method`) on the family's first host, stopping that host's Lemonade and taking about 26 GB of its disk. If values name the wrong family, it stops and names the right one. The image is 13.1 GB for `gfx1100`, 11 GB of it TheRock's runtime: its first pull to each ROCm host took 129 s over 1 GbE, against 24 s for a 2.5 GB model from another host.
+- **One GPU family per ROCm host:** AMD's device plugin offers every GPU as `amd.com/gpu`, so on a host with two families, Lemonade's pod may get the wrong one; it then stops before Lemonade starts, naming the family. Turn the other GPU off in firmware. The device plugin's `--resource_naming_strategy=product`, from v1.31.0.12, lets `devices` name one GPU, such as `amd.com/amd-radeon-pro-w7900`; Lemonnetes hasn't tested it.
+- **Windows:** a Windows host can't join with a GPU: WSL2 gives pods none.
 
 ## Set up the hosts
 
-1. On a computer of your own, make the registry's CA and certificate, for the server's name, which every host resolves, or its address. Keep `ca.key` there, off the cluster: only you need it, to sign the next certificate before this one expires in 825 days.
+1. On a computer of your own, make the registry's CA and certificate for the server's name, which every host resolves, or its address. Keep `ca.key` there, off the cluster, to sign the next certificate before this one expires in 825 days.
 
    ```bash
    server=server.example.lan
@@ -22,7 +21,7 @@ Several hosts form one K3s cluster behind one gateway. Each host runs a Lemonade
    openssl x509 -req -in tls.csr -CA ca.crt -CAkey ca.key -days 825 -extfile tls.ext -out tls.crt
    ```
 
-2. On every host, the server first, before installing K3s, copy `ca.crt` there and name the registry for K3s. The `mirrors` entries let each host pull from the others before zot:
+2. On every host, the server first, before installing K3s, copy `ca.crt` and name the registry for K3s. The `mirrors` entries let each host pull from the others before zot:
 
    ```bash
    server=server.example.lan
@@ -38,7 +37,7 @@ Several hosts form one K3s cluster behind one gateway. Each host runs a Lemonade
    EOF
    ```
 
-3. On the server, in the clone where you built the `l8s` CLI and `gateway.tar` as in the README's [Try it](../../README.md#try-it) step 1, install K3s with its embedded registry and WireGuard, from its install script checked against the SHA-256 `l8s install` pins, with the gateway's image for K3s to import as it starts. `l8s install` installs one host, so these steps do what it does with the server's own flags: keep the gateway's address on the server, as K3s's load balancer otherwise publishes it on every host, copy K3s's kubeconfig for kubectl, Helm, and `l8s`, install AMD's GPU device plugin, which runs on every host, from its chart checked against the SHA-256 `l8s install` pins, and make a join token that expires in 30 minutes:
+3. On the server, in the clone where you built the `l8s` CLI and `gateway.tar` (the README's [Try it](../../README.md#try-it) step 1), install K3s, with the gateway's image, and AMD's GPU device plugin, for every host, as `l8s install` does, with the server's flags: the embedded registry, WireGuard, and the gateway's address kept on the server, which K3s's load balancer otherwise publishes on every host. Then make a join token that expires in 30 minutes:
 
    ```bash
    sudo install -D -m 600 gateway.tar /var/lib/rancher/k3s/agent/images/l8s-gateway.tar
@@ -55,7 +54,7 @@ Several hosts form one K3s cluster behind one gateway. Each host runs a Lemonade
    sudo k3s token create --ttl 30m
    ```
 
-4. On each other host, save the token where only root reads it, and join. K3s reads the file at every start and waits until it exists, so leave it there; once the host has joined, it uses credentials of its own, and the token expires harmlessly:
+4. On each other host, save the token where only root reads it, and join. Leave the file: K3s reads it at every start and waits until it exists, and once the host has joined, the expired token is harmless:
 
    ```bash
    server=server.example.lan
@@ -68,7 +67,7 @@ Several hosts form one K3s cluster behind one gateway. Each host runs a Lemonade
 
    On the server, `kubectl get nodes` lists the host once it has joined.
 
-5. Write the hosts into values, such as `hosts.yaml`: the server's node, where the gateway, zot, and the download Job run; each host's node, backend (the top-level `backend` by default), devices, and render group, from `getent group render | cut -d: -f3` on that host; and each engine's host. A label served on two hosts takes an engine on each, and the gateway sends each key's requests to the same one while it has room, so its prompt cache holds:
+5. Write the hosts into values, such as `hosts.yaml`: the server's node, where the gateway, zot, and the download Job run; each host's node, backend (by default the top-level `backend`), devices, and render group, from `getent group render | cut -d: -f3` there; and each engine's host. A label on two hosts takes an engine on each:
 
    ```yaml
    node: server
@@ -95,7 +94,7 @@ Several hosts form one K3s cluster behind one gateway. Each host runs a Lemonade
      - {name: qwen-2, model: Qwen3-4B-Instruct-2507, tags: [], ctxSize: 8192, host: workstation-2}
    ```
 
-6. Give zot its key and certificate in a Secret, from the computer that holds them, then delete `tls.key` there, and install the chart with the values:
+6. Give zot its key and certificate in a Secret, from the computer that holds them, delete `tls.key` there, and install the chart with the values:
 
    ```bash
    kubectl create namespace lemonade
@@ -105,18 +104,18 @@ Several hosts form one K3s cluster behind one gateway. Each host runs a Lemonade
    helm install lemonade deploy/chart/lemonnetes --namespace lemonade -f hosts.yaml --set gateway.image=l8s-gateway:dev --timeout 30m
    ```
 
-   Anyone in `registry.clients` may pull from zot, and only the download and ROCm build Jobs push, with a password the chart makes, or the one in `registry.existingSecret`. `l8s status` shows each host's engines, and people get keys with `l8s user add` and `l8s key create`, and connect apps with `l8s env`, as in the README's [Try it](../../README.md#try-it) step 3; apps reach the gateway at the server's address. Helm installed this release, not `l8s install`, so first set who issues keys, as [Give each person a key](lemonade-on-kubernetes.md#give-each-person-a-key) step 5 explains: `export L8S_AS=$USER L8S_AS_GROUPS=l8s:operators`.
+   Anyone in `registry.clients` may pull from zot; only the download and ROCm build Jobs push, with a password the chart makes or `registry.existingSecret` holds. Helm, not `l8s install`, installed this release, so set who issues keys ([Give each person a key](lemonade-on-kubernetes.md#give-each-person-a-key) step 5): `export L8S_AS=$USER L8S_AS_GROUPS=l8s:operators`. Then `l8s status` shows each host's engines, and keys and apps work as in the README's [Try it](../../README.md#try-it) step 3, at the server's address.
 
-   After each install and upgrade, `kubectl -n lemonade get l8smodel` shows whether zot holds every image of each served model, in its `Available` condition: `True` with reason `InRegistry`, or `False` with reason `NotInRegistry`, whose message names the images zot lacks. kube-state-metrics' custom-resource configuration can export the condition to a dashboard.
+   After each install and upgrade, `kubectl -n lemonade get l8smodel` shows whether zot holds each served model's images: `Available` is `True` with reason `InRegistry`, or `False` with reason `NotInRegistry` and a message naming the missing ones. kube-state-metrics can export it to a dashboard.
 
 ## Upgrade, or move from one host
 
-Install and upgrade several hosts with the Helm CLI. The chart reads the cluster as it renders, for the registry's push password, which it makes once and keeps, and for whether a ROCm host already runs its family's build. A tool that renders without the cluster, as GitOps tools do, would make a new password at every render and build every ROCm family at every sync, stopping its host each time. With such a tool, make the password yourself, in a Secret with `password` and `htpasswd`, as `htpasswd -nbB l8s-push <password>` prints it, name it in `registry.existingSecret` and in place of `l8s-registry-htpasswd` in `zot.externalSecrets`, and leave ROCm hosts out.
+Install and upgrade several hosts with the Helm CLI, which lets the chart read the cluster for the registry's push password, made once, and for which ROCm families are built. GitOps tools render without the cluster, so they'd make a new password at every render, and rebuild every ROCm family, stopping its host, at every sync. With them, put a password in a Secret with `password` and `htpasswd`, as `htpasswd -nbB l8s-push <password>` prints it; name it in `registry.existingSecret` and in place of `l8s-registry-htpasswd` in `zot.externalSecrets`; and leave ROCm hosts out.
 
-An install on one host can't become one on several hosts by an upgrade, since the download Job runs before the registry exists, and the chart refuses it. Uninstall it with `helm -n lemonade uninstall lemonade`, which keeps its models' volume, `lemonade-models`, for the download Job to use again, and the custom resource definitions. Helm doesn't update those on an install, and a Model's `Available` condition needs this chart's, so apply them with `kubectl apply --server-side --force-conflicts --field-manager=helm -f deploy/chart/lemonnetes/crds/`, then install as above.
+The chart refuses an upgrade that adds hosts to a one-host install, since the download Job runs before the registry exists. Uninstall with `helm -n lemonade uninstall lemonade`, which keeps the custom resource definitions and the models' volume, `lemonade-models`, for reuse. Apply this chart's definitions, which a Model's `Available` condition needs, as [Give each person a key](lemonade-on-kubernetes.md#give-each-person-a-key) step 3 does, then install as above.
 
-Each host's Lemonade starts from values every time its pod starts, so a setting changed through a host's Lemonade lasts only until that pod restarts. Set settings in values instead, as [Change a setting](lemonade-on-kubernetes.md#change-a-setting) shows.
+A host's Lemonade starts from values at every pod start, so a setting changed through it lasts only until its pod restarts; set settings in values, as [Change a setting](lemonade-on-kubernetes.md#change-a-setting) shows.
 
 ## Repair a host's copy of a model
 
-If a host's Lemonade stops with "differs from its pins", the copy on that host is damaged. Scale its Deployment, `lemonade-<node>`, to 0, remove the image on the host with `sudo k3s crictl rmi <image>`, as `kubectl -n lemonade describe pod` names it, and scale it back to 1 once containerd has removed the copy, in a few seconds; the host pulls it again.
+If a host's Lemonade stops with "differs from its pins", that host's copy is damaged. Scale the Deployment `lemonade-<node>` to 0, run `sudo k3s crictl rmi <image>` on the host, with the image `kubectl -n lemonade describe pod` names, and scale back to 1 a few seconds later, once containerd has removed it; the host pulls it again.

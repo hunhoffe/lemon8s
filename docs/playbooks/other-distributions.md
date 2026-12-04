@@ -1,12 +1,10 @@
 # Run it on other distributions and Windows
 
-The chart supports Kubernetes 1.35 to 1.37, and should run on any distribution with a default storage class. To use a GPU, it needs the GPU vendor's device plugin, and to keep other pods out, a network plugin that enforces NetworkPolicy; with Cilium, set its `policyCIDRMatchMode` to `nodes`, so the gateway's NetworkPolicy can let it reach the API server. Every pull request tests it on the CPU, on Linux in K3s, kind, k0s, minikube, RKE2, and upstream Kubernetes set up by kubeadm with Cilium, and on Windows in Rancher Desktop. The sections below cover what differs: loading the gateway's image, a LoadBalancer, Windows, installing as a namespace admin, and GitOps tools.
+The chart supports Kubernetes 1.35 to 1.37, on any distribution with a default storage class; CI tests [these](../design.md#distributions-networkpolicy-and-windows) on the CPU. A GPU needs its vendor's device plugin, and keeping other pods out needs a network plugin that enforces NetworkPolicy. With Cilium, set `policyCIDRMatchMode` to `nodes`, so the gateway's NetworkPolicy can let it reach the API server.
 
 ## Load an image
 
-The README's [Try it](../../README.md#try-it) step 1 builds the gateway's image and the `l8s` CLI, and its step 2 hands the image to K3s; on Windows, `nerdctl` builds both where Rancher Desktop finds them. Until Lemonnetes's first release publishes the image, build it from this repository.
-
-Other distributions take an image you built in their own way:
+Build the gateway's image as the README's [Try it](../../README.md#try-it) step 1 does, then load it:
 
 | Distribution | Load an image you built |
 | --- | --- |
@@ -16,10 +14,11 @@ Other distributions take an image you built in their own way:
 | k0s | `docker save <image> \| sudo k0s ctr images import -` |
 | kind | `kind load docker-image <image>` |
 | minikube | `minikube image load <image>` |
+| Rancher Desktop, on Windows | none, built with `nerdctl --namespace k8s.io build`; an archive: `nerdctl --namespace k8s.io load -i <archive>` |
 
 ## A LoadBalancer
 
-The gateway's Service is a LoadBalancer, which needs one from the cluster, or it stays Pending; otherwise set `service.type` to `NodePort` and give apps the node's address and port. Add the address apps use to `tls.ipAddresses` or `tls.dnsNames`.
+The gateway's Service is a LoadBalancer, which stays Pending unless the cluster provides one. Otherwise, set `service.type` to `NodePort` and give apps the node's address and port. Add the address apps use to `tls.ipAddresses` or `tls.dnsNames`.
 
 | Distribution | LoadBalancer |
 | --- | --- |
@@ -32,11 +31,13 @@ The gateway's Service is a LoadBalancer, which needs one from the cluster, or it
 
 ## Windows
 
-Lemonnetes runs on Windows on the CPU, in Rancher Desktop, as the README's [Try it](../../README.md#try-it) installs it. Rancher Desktop sets up kubectl's and Helm's own kubeconfig, so they need nothing more, and l8s's directory is `%APPDATA%\l8s`. There, `config.json` keeps l8s's settings, such as the namespace and release, `lemonade` by default; flags and `L8S_` variables override them, as `l8s --help` says.
+Lemonnetes runs on Windows on the CPU, in Rancher Desktop, as the README's [Try it](../../README.md#try-it) installs it, with kubectl's and Helm's kubeconfig set up. l8s keeps its settings, such as the namespace and release, `lemonade` by default, in `%APPDATA%\l8s\config.json`; flags and `L8S_` variables override them.
 
 ## Install as a namespace admin
 
-Without the gateway, a namespace admin installs with `--skip-crds --set gateway.enabled=false`, and the chart then makes nothing cluster-scoped; Helm installs `crds/` only on a first install, never on an upgrade, so upgrading an install made before the gateway needs nothing more. With models, they also set `gateway.apiServer`, as below, which the Jobs that stop and start Lemonade around a download reach. With the gateway, a namespace admin can install without cluster-wide rights, once a cluster admin has applied the custom resource definitions and the chart's cluster-scoped objects. They are the gateway's read of Nodes, the admission policy on Sessions, the PriorityClass, a ClusterRole that lets every namespace admin manage Lemonnetes's objects in their namespace, and, with tools, the sandboxes' namespace and what's in it. So each namespace admin is a full Lemonnetes operator there, Users and Sessions included. That grants nothing they don't already have: they can read Lemonade's own key from its Secret. The cluster admin, with the namespace admin's values:
+Without the gateway, a namespace admin installs with `--skip-crds --set gateway.enabled=false`, and the chart makes nothing cluster-scoped; an upgrade of an install made before the gateway needs nothing more, since Helm installs `crds/` only on a first install. With models, they also set `gateway.apiServer`, as below, for the Jobs that stop and start Lemonade.
+
+With the gateway, a cluster admin first applies the custom resource definitions and the chart's cluster-scoped objects: the gateway's read of Nodes, the admission policy on Sessions, the PriorityClass, a ClusterRole that makes every namespace admin a full Lemonnetes operator in their namespace, Users and Sessions included, and, with tools, the sandboxes' namespace, `lemonade-sandboxes`. That grants nothing new: a namespace admin can already read Lemonade's key from its Secret. The cluster admin runs, with the namespace admin's values:
 
 ```bash
 kubectl apply --server-side -f deploy/chart/lemonnetes/crds/
@@ -45,8 +46,20 @@ kubectl get endpointslice -n default kubernetes -o jsonpath='{.endpoints[*].addr
 kubectl -n kube-system get service -l k8s-app=kube-dns -o jsonpath='{.items[0].spec.clusterIP}'
 ```
 
-The namespace admin then installs with `--skip-crds --set clusterResources=false`, sets `gateway.apiServer.cidrs` and `gateway.apiServer.ports` to the addresses, each with `/32`, and the ports the third command printed, sets `tools.codeRunner.sandbox.dnsServiceIP` with tools on, to cluster DNS's address, which the last command printed, and sets `node`, from `kubectl get nodes`, and the addresses apps use, in `tls.ipAddresses` or `tls.dnsNames`, since Helm can't read Nodes for them. To remove the cluster-scoped objects after an uninstall, the cluster admin runs the same `helm template` command into `kubectl delete -f -`.
+The namespace admin then installs with `--skip-crds --set clusterResources=false`, setting what Helm can't read:
+
+- `gateway.apiServer.cidrs` and `gateway.apiServer.ports`: the addresses, each with `/32`, and the ports the third command printed.
+- With tools on, `tools.codeRunner.sandbox.dnsServiceIP`: cluster DNS's address, which the last command printed.
+- `node`, from `kubectl get nodes`, and the addresses apps use, in `tls.ipAddresses` or `tls.dnsNames`.
+
+To remove the cluster-scoped objects after an uninstall, the cluster admin pipes the same `helm template` command into `kubectl delete -f -`.
 
 ## GitOps tools
 
-GitOps tools such as Argo CD render the chart without reading the cluster, so with them set `tls.source` to `cert-manager` or `existing`, never the chart's own certificate, which they'd make again at each render, set `apiKey.existingSecret`, and set `node`, the addresses apps use, and `gateway.apiServer` to the API server's addresses and ports from `kubectl get endpointslice -n default kubernetes`. With tools, also set `tools.agentgateway.existingSecret`, and with several hosts, the registry's push password, as [Run it on several hosts](several-hosts.md#upgrade-or-move-from-one-host) says.
+GitOps tools such as Argo CD render the chart without reading the cluster, so set:
+
+- `tls.source` to `cert-manager` or `existing`, not the chart's own certificate, which they'd make again at each render.
+- `apiKey.existingSecret`.
+- `node`, the addresses apps use, and `gateway.apiServer`, from `kubectl get endpointslice -n default kubernetes`.
+- With tools, `tools.agentgateway.existingSecret`.
+- With several hosts, the registry's push password, as [Upgrade, or move from one host](several-hosts.md#upgrade-or-move-from-one-host) says.
