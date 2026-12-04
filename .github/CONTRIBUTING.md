@@ -274,7 +274,7 @@ Install or upgrade with the backend you mean to test, such as `--set backend=vul
 | --- | --- |
 | Dependabot | The actions; the test requirements and the docs fetcher's; the Rust crates and the toolchain in rust-toolchain.toml; the base images of the Dockerfiles in crates, deploy/coder/claude-code, deploy/docs-fetch, and tests/e2e/workspace; Lemonade's image in [values.yaml](../deploy/chart/lemonnetes/values.yaml), its tag and digest together; and the agents template's Terraform providers |
 | Hand, in [check.yml](workflows/check.yml) and [scan.yml](workflows/scan.yml) | The zizmor, Trivy, and yq images, Helm, and the cargo-deny and cargo-about releases |
-| Hand, in [release.yml](workflows/release.yml) | Helm, BuildKit, syft, the registry image, and Xcode |
+| Hand, in [release.yml](workflows/release.yml) | Helm, BuildKit, syft, the registry image, Xcode, and cargo-deny, as check.yml pins it |
 | Hand, in the gateway's [Dockerfile](../crates/Dockerfile) | Rust's version, `RUSTUP_TOOLCHAIN`, with each Dependabot bump of rust-toolchain.toml; zig, cargo-zigbuild, cargo-auditable, which the macOS build also installs, and cargo-about |
 | Hand, in the agents workspace's [Dockerfile](../deploy/coder/claude-code/Dockerfile) | Helm, typos, and Claude Code |
 | Hand, in [sources.txt](../deploy/docs-fetch/sources.txt) | The sources of the docs fetcher's copyleft code, with each change of its lxml or base image; the Release workflow fails until they match |
