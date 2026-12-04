@@ -671,7 +671,7 @@ mod tests {
             chart_version: Some("0.1.1-alpha".to_owned()),
             ..Flags::default()
         };
-        let settings = Settings::resolve(pinned, kept, dirs);
+        let settings = Settings::resolve(pinned, kept.clone(), dirs.clone());
         let steps = plan(
             &linux(),
             &Options::default(),
@@ -684,6 +684,24 @@ mod tests {
             steps
                 .to_string()
                 .contains(&format!("{RELEASED_CHART} --version 0.1.1-alpha "))
+        );
+        let same_as_kept = Flags {
+            chart_version: Some("0.1.0-alpha".to_owned()),
+            ..Flags::default()
+        };
+        let settings = Settings::resolve(same_as_kept, kept, dirs);
+        let steps = plan(
+            &linux(),
+            &Options::default(),
+            &settings,
+            Some("0.2.0-alpha"),
+        )
+        .unwrap()
+        .0;
+        assert!(
+            steps
+                .to_string()
+                .contains(&format!("{RELEASED_CHART} --version 0.1.0-alpha "))
         );
     }
 
