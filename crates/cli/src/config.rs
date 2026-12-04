@@ -244,6 +244,19 @@ impl Settings {
         Ok(config)
     }
 
+    /// The kubeconfig's context l8s uses: `context`, else the kubeconfig's current one.
+    pub fn context_name(&self) -> Option<String> {
+        if self.context.is_some() {
+            return self.context.clone();
+        }
+        match &self.kubeconfig {
+            Some(path) => Kubeconfig::read_from(path),
+            None => Kubeconfig::read(),
+        }
+        .ok()?
+        .current_context
+    }
+
     /// The labels of the release's pods and objects of one `component`, such as `lemonade`.
     pub fn selector(&self, component: &str) -> String {
         format!(
@@ -340,6 +353,33 @@ mod tests {
             .auth_info;
         assert_eq!(set.impersonate.as_deref(), Some("ana"));
         assert_eq!(set.impersonate_groups, Some(vec!["ops".to_owned()]));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_context_is_the_one_given_else_the_kubeconfig_s_current_one() {
+        let dir = std::env::temp_dir().join(format!("l8s-config-context-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let kubeconfig = dir.join("kubeconfig");
+        fs::write(
+            &kubeconfig,
+            "apiVersion: v1\nkind: Config\nclusters: [{name: c, cluster: {server: \"https://127.0.0.1:1\"}}]\nusers: [{name: u, user: {token: t}}]\ncontexts: [{name: rancher-desktop, context: {cluster: c, user: u}}, {name: x, context: {cluster: c, user: u}}]\ncurrent-context: rancher-desktop\n",
+        )
+        .unwrap();
+        let with = |context: Option<&str>| {
+            Settings::resolve(
+                Flags {
+                    kubeconfig: Some(kubeconfig.clone()),
+                    context: context.map(str::to_owned),
+                    ..Flags::default()
+                },
+                File::default(),
+                dirs(),
+            )
+            .context_name()
+        };
+        assert_eq!(with(None).as_deref(), Some("rancher-desktop"));
+        assert_eq!(with(Some("x")).as_deref(), Some("x"));
         fs::remove_dir_all(&dir).unwrap();
     }
 

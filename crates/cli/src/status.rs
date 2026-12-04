@@ -20,7 +20,7 @@ use rustls_pki_types::{CertificateDer, ServerName};
 use webpki::EndEntityCert;
 
 use crate::config::Settings;
-use crate::install::Os;
+use crate::install::{Os, RANCHER_DESKTOP_CONTEXT};
 use crate::people::table;
 use crate::plan::{is_ready, is_rolled_out, write_private};
 
@@ -434,6 +434,10 @@ pub async fn env(
     key_file: Option<PathBuf>,
     dry_run: bool,
 ) -> Result<String, String> {
+    let mut forwarded = settings
+        .gateway_url
+        .as_deref()
+        .is_some_and(|url| url.contains("://localhost:"));
     let url = if let Some(url) = &settings.gateway_url {
         url.clone()
     } else {
@@ -443,7 +447,11 @@ pub async fn env(
             .await
             .map_err(|e| format!("reading Service {}: {e}", settings.release))?;
         let addresses = ingress_addresses(&service);
-        let address = if addresses.is_empty() || Os::this() == Os::Windows {
+        let address = if addresses.is_empty() {
+            forwarded = true;
+            "localhost".to_owned()
+        } else if settings.context_name().as_deref() == Some(RANCHER_DESKTOP_CONTEXT) {
+            // Rancher Desktop serves its load balancers' ports at localhost itself.
             "localhost".to_owned()
         } else {
             let (_, leaf) = gateway_certificates(client, settings).await?;
@@ -472,7 +480,7 @@ pub async fn env(
     }
     out.push_str(&shell.set("L8S_CA", &ca));
     out.push_str(&shell.set("NODE_EXTRA_CA_CERTS", &ca));
-    if url.contains("://localhost:") {
+    if forwarded {
         eprintln!("l8s: apps reach the gateway at localhost while l8s forward runs");
     }
     Ok(out)
