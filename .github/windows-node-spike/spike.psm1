@@ -40,17 +40,37 @@ function Add-SpikeResult {
 }
 
 function Add-SpikeEvidence {
+    <#
+    .SYNOPSIS
+    Records what $Script prints as evidence, or, when $Exists finds nothing to read, one line saying the job never
+    reached it, rather than the error from reading something that isn't there.
+
+    .DESCRIPTION
+    -Informational evidence, such as system-info, is a notice even when it holds words like "error".
+    #>
     param(
         [Parameter(Mandatory)][string]$Title,
-        [Parameter(Mandatory)][scriptblock]$Script
+        [Parameter(Mandatory)][scriptblock]$Script,
+        [scriptblock]$Exists,
+        [switch]$Informational
     )
-    $raw = try { . $Script 2>&1 | Out-String } catch { "$_" }
-    $text = (Protect-SpikeText $raw).TrimEnd()
+    $reached = -not $Exists -or [bool]$(try { . $Exists 2>$null } catch { $false })
+    $text = if ($reached) {
+        $raw = try { . $Script 2>&1 | Out-String } catch { "$_" }
+        (Protect-SpikeText $raw).TrimEnd()
+    } else {
+        'not reached'
+    }
     $global:LASTEXITCODE = 0
-    @("<details><summary>$Title</summary>", '', '```text', $text, '```', '', '</details>', '') |
-        Add-Content -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'evidence.md')
-    @{ title = $Title; text = $text } | ConvertTo-Json -Compress |
+    $markdown = if ($reached) { @("<details><summary>$Title</summary>", '', '```text', $text, '```', '', '</details>', '') } else { @("$($Title): not reached", '') }
+    $markdown | Add-Content -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'evidence.md')
+    @{ title = $Title; text = $text; reached = $reached; informational = [bool]$Informational } | ConvertTo-Json -Compress |
         Add-Content -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'evidence.jsonl')
+}
+
+function Test-SpikeDistro {
+    # wsl.exe -l -q lists the distros' names; without WSL_UTF8 it prints them in UTF-16.
+    [bool](@(wsl.exe -l -q 2>$null) | Where-Object { $_.Trim([char]0, ' ') -eq $Distro })
 }
 
 function Write-SpikeAnnotation {
@@ -77,10 +97,11 @@ function Format-Diagnostic {
     #>
     param(
         [AllowEmptyString()][string]$Text,
-        [int]$Budget = 3000
+        [int]$Budget = 3000,
+        [switch]$TailOnly
     )
     $lines = @($Text -split '\r?\n' | Where-Object { $_.Trim() } | ForEach-Object { if ($_.Length -gt 300) { $_.Substring(0, 300) + '...' } else { $_ } })
-    $diagnostic = @($lines | Where-Object { $_ -match $DiagnosticLine } | Select-Object -Unique | Select-Object -Last 20)
+    $diagnostic = if ($TailOnly) { @() } else { @($lines | Where-Object { $_ -match $DiagnosticLine } | Select-Object -Unique | Select-Object -Last 20) }
     $head = if ($diagnostic) { @('Lines that look like a failure:') + $diagnostic + @('', 'Last lines:') } else { @() }
     $left = $Budget - ($head -join "`n").Length
     $tail = [Collections.Generic.List[string]]::new()
@@ -116,14 +137,24 @@ function Write-SpikeSummary {
     foreach ($failed in @($results | Where-Object result -Like 'FAIL*') | Select-Object -First 10) {
         Write-SpikeAnnotation -Kind error -Title "$short [$env:RUNNER_LABEL] $($failed.result): $($failed.check)" -Message (Format-Diagnostic $failed.detail)
     }
-    $evidence = @(Get-Content -ErrorAction SilentlyContinue (Join-Path $env:RUNNER_TEMP 'evidence.jsonl') | ForEach-Object { $_ | ConvertFrom-Json }) |
-        ForEach-Object { [pscustomobject]@{ Title = $_.title; Text = $_.text; Failures = @($_.text -split '\r?\n' | Where-Object { $_ -match $DiagnosticLine }).Count } } |
+    $recorded = @(Get-Content -ErrorAction SilentlyContinue (Join-Path $env:RUNNER_TEMP 'evidence.jsonl') | ForEach-Object { $_ | ConvertFrom-Json })
+    $evidence = $recorded | Where-Object reached |
+        ForEach-Object {
+            $failures = if ($_.informational) { 0 } else { @($_.text -split '\r?\n' | Where-Object { $_ -match $DiagnosticLine }).Count }
+            [pscustomobject]@{ Title = $_.title; Text = $_.text; Failures = $failures }
+        } |
         Sort-Object -Property Failures -Descending -Stable
     foreach ($kind in 'warning', 'notice') {
-        $chosen = @($evidence | Where-Object { ($_.Failures -gt 0) -eq ($kind -eq 'warning') }) | Select-Object -First ($kind -eq 'notice' ? 9 : 10)
+        $chosen = @($evidence | Where-Object { ($_.Failures -gt 0) -eq ($kind -eq 'warning') }) | Select-Object -First ($kind -eq 'notice' ? 8 : 10)
         foreach ($block in $chosen) {
-            Write-SpikeAnnotation -Kind $kind -Title "$short [$env:RUNNER_LABEL]: $($block.Title)" -Message (Format-Diagnostic $block.Text)
+            Write-SpikeAnnotation -Kind $kind -Title "$short [$env:RUNNER_LABEL]: $($block.Title)" -Message (Format-Diagnostic $block.Text -TailOnly:($kind -eq 'notice'))
         }
+    }
+    # One notice for them all keeps the step within GitHub's 10 notices.
+    $unreached = @($recorded | Where-Object { -not $_.reached })
+    if ($unreached) {
+        Write-SpikeAnnotation -Kind notice -Title "$short [$env:RUNNER_LABEL]: $($unreached.Count) evidence blocks not reached" `
+            -Message (($unreached | ForEach-Object { "$($_.title): not reached" }) -join "`n")
     }
     $passed = @($results | Where-Object result -EQ PASS)
     if ($passed) {
@@ -230,22 +261,38 @@ function Install-SpikeService {
     ) | Set-Content -Encoding utf8NoBOM (Join-Path $dir "$Name.xml")
     Invoke-Checked $wrapper install | Out-Null
     Invoke-Checked $wrapper start | Out-Null
-    Assert-SpikeService $Name
+    # WinSW's start returns once the service control manager has launched WinSW, which reports Running only after
+    # it has started the wrapped process.
+    $deadline = (Get-Date).AddSeconds(120)
+    while ((Assert-SpikeService $Name) -ne "the $Name service is Running") {
+        if ((Get-Date) -gt $deadline) { throw (Get-SpikeServiceFailure $Name 'still StartPending after 120 s') }
+        Start-Sleep -Seconds 1
+    }
+    "the $Name service is Running"
+}
+
+function Get-SpikeServiceFailure {
+    # Why the service isn't up, with WinSW's record, which holds the exit code, and its last lines.
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][string]$Why
+    )
+    $record = Get-Content -Tail 10 -ErrorAction SilentlyContinue (Join-Path $env:RUNNER_TEMP "$Name.wrapper.log")
+    $written = Get-Content -Tail 30 -ErrorAction SilentlyContinue (Join-Path $env:RUNNER_TEMP "$Name.err.log")
+    (@("the $Name service is $Why", 'WinSW:') + $record + @('Its last lines:') + $written) -join "`n"
 }
 
 function Assert-SpikeService {
     <#
     .SYNOPSIS
-    Throws, with WinSW's record and the last lines the service wrote, unless the service is running.
+    Throws, with WinSW's record and the last lines the service wrote, if the service isn't installed or has stopped;
+    Running and StartPending both pass.
     #>
     param([Parameter(Mandatory)][string]$Name)
     $status = (Get-Service -Name $Name -ErrorAction SilentlyContinue).Status
-    if ($status -ne 'Running') {
-        $record = Get-Content -Tail 10 -ErrorAction SilentlyContinue (Join-Path $env:RUNNER_TEMP "$Name.wrapper.log")
-        $written = Get-Content -Tail 30 -ErrorAction SilentlyContinue (Join-Path $env:RUNNER_TEMP "$Name.err.log")
-        throw (@("the $Name service is $(if ($status) { $status } else { 'not installed' })", 'WinSW:') + $record + @('Its last lines:') + $written) -join "`n"
-    }
-    "the $Name service is running"
+    if (-not $status) { throw (Get-SpikeServiceFailure $Name 'not installed') }
+    if ($status -notin 'Running', 'StartPending') { throw (Get-SpikeServiceFailure $Name $status) }
+    "the $Name service is $status"
 }
 
 function Add-SpikeServiceEvidence {
@@ -253,10 +300,12 @@ function Add-SpikeServiceEvidence {
         [Parameter(Mandatory)][string]$Name,
         [int]$Tail = 150
     )
-    Add-SpikeEvidence "The $Name service: its status, WinSW's record, and its last $Tail lines" {
-        "Status: $((Get-Service -Name $Name -ErrorAction SilentlyContinue).Status)"
-        Get-Content -Tail 20 -ErrorAction Continue (Join-Path $env:RUNNER_TEMP "$Name.wrapper.log")
-        Get-Content -Tail $Tail -ErrorAction Continue (Join-Path $env:RUNNER_TEMP "$Name.err.log")
+    Add-SpikeEvidence "The $Name service: its status, WinSW's record, and its last $Tail lines" -Exists { Get-Service -Name $Name -ErrorAction SilentlyContinue } {
+        "Status: $((Get-Service -Name $Name).Status)"
+        foreach ($log in @{ name = "$Name.wrapper.log"; lines = 20 }, @{ name = "$Name.err.log"; lines = $Tail }) {
+            $path = Join-Path $env:RUNNER_TEMP $log.name
+            if (Test-Path $path) { Get-Content -Tail $log.lines $path } else { "No $($log.name) yet." }
+        }
     }
 }
 

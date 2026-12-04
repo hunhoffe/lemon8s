@@ -80,7 +80,7 @@ jobs:
             if ($owner.User -ne 'SYSTEM' -or $process.SessionId -ne 0) { throw "lemond.exe runs as $identity" }
             "lemond.exe, PID $($process.ProcessId), runs as $identity"
           }
-          Add-SpikeEvidence 'Interactive logons on the runner while lemond.exe runs (quser)' { quser }
+          Add-SpikeEvidence 'Interactive logons on the runner while lemond.exe runs (quser)' -Informational { quser }
 
       - name: Pull the model and ask it, as SYSTEM
         run: |
@@ -99,14 +99,14 @@ jobs:
             Assert-Answer (Invoke-RestMethod -Method Post -Uri http://127.0.0.1:13305/v1/chat/completions `
               -ContentType application/json -Body (Get-ChatBody $env:MODEL) -TimeoutSec 1500)
           }
-          Add-SpikeEvidence 'GET /v1/system-info' { Invoke-RestMethod http://127.0.0.1:13305/v1/system-info | ConvertTo-Json -Depth 10 }
+          Add-SpikeEvidence 'GET /v1/system-info' -Informational { Invoke-RestMethod http://127.0.0.1:13305/v1/system-info | ConvertTo-Json -Depth 10 }
 
       - name: Summary
         if: always()
         run: |
           Import-Module ./.github/windows-node-spike/spike.psm1
-          Add-SpikeEvidence 'The scheduled task' { Get-ScheduledTask -TaskName l8s-lemond | Get-ScheduledTaskInfo | Format-List | Out-String }
-          Add-SpikeEvidence 'lemond.log, last 100 lines' { Get-Content -Tail 100 C:\l8s\system\lemond.log }
+          Add-SpikeEvidence 'The scheduled task' -Informational -Exists { Get-ScheduledTask -TaskName l8s-lemond -ErrorAction SilentlyContinue } { Get-ScheduledTask -TaskName l8s-lemond | Get-ScheduledTaskInfo | Format-List | Out-String }
+          Add-SpikeEvidence 'lemond.log, last 100 lines' -Exists { Test-Path C:\l8s\system\lemond.log } { Get-Content -Tail 100 C:\l8s\system\lemond.log }
           Write-SpikeSummary "1. Lemonade headless as SYSTEM, on $env:RUNNER_LABEL"
 
   build-k3s:
@@ -223,10 +223,10 @@ jobs:
         if: always()
         run: |
           Import-Module ./.github/windows-node-spike/spike.psm1
-          Add-SpikeEvidence 'The Lemonade pod' { & $K3sBin kubectl describe pod -l app=lemonade-windows }
-          Add-SpikeEvidence 'lemond.exe, last 100 lines' { & $K3sBin kubectl logs ds/lemonade-windows -c lemonade --tail=100 }
-          Add-SpikeEvidence 'The model init container, last 50 lines' { & $K3sBin kubectl logs ds/lemonade-windows -c model --tail=50 }
-          Add-SpikeEvidence 'Events' { & $K3sBin kubectl get events -A --sort-by=.lastTimestamp }
+          Add-SpikeEvidence 'The Lemonade pod' -Exists { & $K3sBin kubectl get daemonset lemonade-windows -o name 2>$null } { & $K3sBin kubectl describe pod -l app=lemonade-windows }
+          Add-SpikeEvidence 'lemond.exe, last 100 lines' -Exists { & $K3sBin kubectl get daemonset lemonade-windows -o name 2>$null } { & $K3sBin kubectl logs ds/lemonade-windows -c lemonade --tail=100 }
+          Add-SpikeEvidence 'The model init container, last 50 lines' -Exists { & $K3sBin kubectl get daemonset lemonade-windows -o name 2>$null } { & $K3sBin kubectl logs ds/lemonade-windows -c model --tail=50 }
+          Add-SpikeEvidence 'Events' -Exists { (& $K3sBin kubectl get --raw /readyz 2>$null) -eq 'ok' } { & $K3sBin kubectl get events -A --sort-by=.lastTimestamp }
           Add-SpikeEvidence 'HNS networks' { hnsdiag list networks }
           Add-SpikeServiceEvidence k3s-server
           Add-SpikeServiceEvidence zot -Tail 50
@@ -427,12 +427,12 @@ jobs:
           foreach ($part in 'Tools (agent-sandbox is Linux-only)', 'zot, the in-cluster model registry', 'The dashboard') {
             Add-SpikeResult -Check $part -Result 'not on native Windows yet' -Detail 'left out of this job'
           }
-          Add-SpikeEvidence 'l8s status' { & "$env:RUNNER_TEMP\l8s\l8s.exe" status }
-          Add-SpikeEvidence 'The ModelDeployment' { & $K3sBin kubectl -n lemonade get modeldeployment qwen3-public -o yaml }
-          Add-SpikeEvidence 'Pods' { & $K3sBin kubectl -n lemonade describe pods }
-          Add-SpikeEvidence 'The gateway, last 100 lines' { & $K3sBin kubectl -n lemonade logs deploy/lemonade-gateway --tail=100 }
-          Add-SpikeEvidence 'Lemonade, last 100 lines' { & $K3sBin kubectl -n lemonade logs deploy/lemonade --tail=100 }
-          Add-SpikeEvidence 'Events' { & $K3sBin kubectl get events -A --sort-by=.lastTimestamp }
+          Add-SpikeEvidence 'l8s status' -Exists { & $K3sBin kubectl get namespace lemonade -o name 2>$null } { & "$env:RUNNER_TEMP\l8s\l8s.exe" status }
+          Add-SpikeEvidence 'The ModelDeployment' -Exists { & $K3sBin kubectl -n lemonade get modeldeployment qwen3-public -o name 2>$null } { & $K3sBin kubectl -n lemonade get modeldeployment qwen3-public -o yaml }
+          Add-SpikeEvidence 'Pods' -Exists { & $K3sBin kubectl get namespace lemonade -o name 2>$null } { & $K3sBin kubectl -n lemonade describe pods }
+          Add-SpikeEvidence 'The gateway, last 100 lines' -Exists { & $K3sBin kubectl -n lemonade get deployment lemonade-gateway -o name 2>$null } { & $K3sBin kubectl -n lemonade logs deploy/lemonade-gateway --tail=100 }
+          Add-SpikeEvidence 'Lemonade, last 100 lines' -Exists { & $K3sBin kubectl -n lemonade get deployment lemonade -o name 2>$null } { & $K3sBin kubectl -n lemonade logs deploy/lemonade --tail=100 }
+          Add-SpikeEvidence 'Events' -Exists { (& $K3sBin kubectl get --raw /readyz 2>$null) -eq 'ok' } { & $K3sBin kubectl get events -A --sort-by=.lastTimestamp }
           Add-SpikeServiceEvidence k3s-server
           Write-SpikeSummary "5. Lemonnetes natively on k3s.exe, no WSL and no Linux node, on $env:RUNNER_LABEL"
 
@@ -548,19 +548,19 @@ jobs:
         if: always()
         run: |
           Import-Module ./.github/windows-node-spike/spike.psm1
-          Add-SpikeEvidence 'Nodes' { wsl.exe -d $Distro -u root -e k3s kubectl get nodes -o wide }
-          Add-SpikeEvidence 'The Windows node' { wsl.exe -d $Distro -u root -e k3s kubectl describe node -l kubernetes.io/os=windows }
-          Add-SpikeEvidence 'Pods and events' { wsl.exe -d $Distro -u root -e k3s kubectl get pods,events -A -o wide }
-          Add-SpikeEvidence 'The Lemonade pod' { wsl.exe -d $Distro -u root -e k3s kubectl describe pod -l app=lemonade-windows }
-          Add-SpikeEvidence 'Host network adapters' { Get-NetIPAddress -AddressFamily IPv4 | Format-Table InterfaceAlias, IPAddress, PrefixLength | Out-String }
+          Add-SpikeEvidence 'Nodes' -Exists { Test-SpikeDistro } { wsl.exe -d $Distro -u root -e k3s kubectl get nodes -o wide }
+          Add-SpikeEvidence 'The Windows node' -Exists { (Test-SpikeDistro) -and (wsl.exe -d $Distro -u root -e k3s kubectl get nodes -l kubernetes.io/os=windows -o name 2>$null) } { wsl.exe -d $Distro -u root -e k3s kubectl describe node -l kubernetes.io/os=windows }
+          Add-SpikeEvidence 'Pods and events' -Exists { Test-SpikeDistro } { wsl.exe -d $Distro -u root -e k3s kubectl get pods,events -A -o wide }
+          Add-SpikeEvidence 'The Lemonade pod' -Exists { (Test-SpikeDistro) -and (wsl.exe -d $Distro -u root -e k3s kubectl get daemonset lemonade-windows -o name 2>$null) } { wsl.exe -d $Distro -u root -e k3s kubectl describe pod -l app=lemonade-windows }
+          Add-SpikeEvidence 'Host network adapters' -Informational { Get-NetIPAddress -AddressFamily IPv4 | Format-Table InterfaceAlias, IPAddress, PrefixLength | Out-String }
           Add-SpikeEvidence 'HNS networks' { hnsdiag list networks }
-          Add-SpikeEvidence 'WSL2: its version, addresses, and routes' {
+          Add-SpikeEvidence 'WSL2: its version, addresses, and routes' -Informational -Exists { Test-SpikeDistro } {
             wsl.exe --version
             wsl.exe -d $Distro -u root -e ip -4 addr
             wsl.exe -d $Distro -u root -e ip -4 route
           }
           Add-SpikeServiceEvidence k3s-agent
-          Add-SpikeEvidence 'K3s server in WSL2, last 100 lines' { wsl.exe -d $Distro -u root -e tail -n 100 /var/log/k3s.log }
+          Add-SpikeEvidence 'K3s server in WSL2, last 100 lines' -Exists { Test-SpikeDistro } { wsl.exe -d $Distro -u root -e tail -n 100 /var/log/k3s.log }
           Write-SpikeSummary '3. Mixed cluster: K3s server in WSL2, k3s.exe agent on the windows-2025 host'
 
   wsl-node:
@@ -582,7 +582,7 @@ jobs:
           Invoke-SpikeCheck 'The WSL2 host has /dev/dxg' -NonFatal {
             Invoke-Checked wsl.exe -d $Distro -u root -e ls -l /dev/dxg
           }
-          Add-SpikeEvidence 'The WSL2 host: /usr/lib/wsl' { wsl.exe -d $Distro -u root -e ls -la /usr/lib/wsl/lib /usr/lib/wsl/drivers }
+          Add-SpikeEvidence 'The WSL2 host: /usr/lib/wsl' -Informational -Exists { Test-SpikeDistro } { wsl.exe -d $Distro -u root -e ls -la /usr/lib/wsl/lib /usr/lib/wsl/drivers }
           Invoke-SpikeCheck 'A privileged Lemonade pod, with /usr/lib/wsl/lib and any /dev/dxg mounted by path, is Ready' {
             Invoke-Checked wsl.exe -d $Distro -u root -e l8s-spike dxg-pod
             Invoke-Checked wsl.exe -d $Distro -u root -e k3s kubectl wait --for=condition=Ready pod/lemonade --timeout=10m
@@ -592,8 +592,8 @@ jobs:
           Invoke-SpikeCheck 'The pod sees /dev/dxg' -NonFatal {
             Invoke-Checked wsl.exe -d $Distro -u root -e k3s kubectl exec lemonade '--' ls -l /dev/dxg
           }
-          Add-SpikeEvidence 'In the pod: /usr/lib/wsl/lib' { wsl.exe -d $Distro -u root -e k3s kubectl exec lemonade '--' ls -la /usr/lib/wsl/lib }
-          Add-SpikeEvidence 'GET /v1/system-info from the pod' { wsl.exe -d $Distro -u root -e curl -sS "http://${ip}:13305/v1/system-info" }
+          Add-SpikeEvidence 'In the pod: /usr/lib/wsl/lib' -Informational { wsl.exe -d $Distro -u root -e k3s kubectl exec lemonade '--' ls -la /usr/lib/wsl/lib }
+          Add-SpikeEvidence 'GET /v1/system-info from the pod' -Informational { wsl.exe -d $Distro -u root -e curl -sS "http://${ip}:13305/v1/system-info" }
           Invoke-SpikeCheck "Lemonade in the pod pulls $env:MODEL" {
             @{ model_name = $env:MODEL } | ConvertTo-Json -Compress |
               Invoke-Checked wsl.exe -d $Distro -u root -e l8s-spike post "http://${ip}:13305/v1/pull" | Out-Null
@@ -607,7 +607,7 @@ jobs:
         if: always()
         run: |
           Import-Module ./.github/windows-node-spike/spike.psm1
-          Add-SpikeEvidence 'The Lemonade pod' { wsl.exe -d $Distro -u root -e k3s kubectl describe pod lemonade }
-          Add-SpikeEvidence 'Lemonade, last 100 lines' { wsl.exe -d $Distro -u root -e k3s kubectl logs lemonade --tail=100 }
-          Add-SpikeEvidence 'K3s server in WSL2, last 100 lines' { wsl.exe -d $Distro -u root -e tail -n 100 /var/log/k3s.log }
+          Add-SpikeEvidence 'The Lemonade pod' -Exists { (Test-SpikeDistro) -and (wsl.exe -d $Distro -u root -e k3s kubectl get pod lemonade -o name 2>$null) } { wsl.exe -d $Distro -u root -e k3s kubectl describe pod lemonade }
+          Add-SpikeEvidence 'Lemonade, last 100 lines' -Exists { (Test-SpikeDistro) -and (wsl.exe -d $Distro -u root -e k3s kubectl get pod lemonade -o name 2>$null) } { wsl.exe -d $Distro -u root -e k3s kubectl logs lemonade --tail=100 }
+          Add-SpikeEvidence 'K3s server in WSL2, last 100 lines' -Exists { Test-SpikeDistro } { wsl.exe -d $Distro -u root -e tail -n 100 /var/log/k3s.log }
           Write-SpikeSummary '4. Architecture D: K3s in WSL2, a Lemonade pod with /dev/dxg, on windows-2025'
