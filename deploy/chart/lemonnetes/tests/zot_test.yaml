@@ -24,6 +24,13 @@ tests:
           path: data["config.json"]
           pattern: '"anonymousPolicy": \["read"\]'
 
+  - it: keeps in each repository the tag last checked, the current release's, and the last two pushed, and deletes the rest
+    template: charts/zot/templates/configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["config.json"]
+          pattern: '"gc": true,\s+"retention": \{\s+"policies": \[\s+\{\s+"repositories": \["\*\*"\],\s+"deleteUntagged": true,\s+"keepTags": \[\{"patterns": \["\.\*"\], "mostRecentlyPulledCount": 1, "mostRecentlyPushedCount": 2\}\]'
+
   - it: runs zot as the chart's ServiceAccount, which has no token, and makes none of its own
     asserts:
       - equal:

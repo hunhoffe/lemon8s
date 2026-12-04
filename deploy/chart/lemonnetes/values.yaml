@@ -62,11 +62,26 @@ zot:
     scheme: HTTPS
   mountConfig: true
   # A layer is a model file or a build, up to tens of GB, so a push or a pull gets an hour, not zot's default minute.
+  # Each repository keeps the tag the chart's Jobs last checked, which is the current release's, and
+  # the last two pushed, for a rollback; zot's hourly collection deletes the rest.
   configFiles:
     config.json: |-
       {
         "distSpecVersion": "1.1.1",
-        "storage": {"rootDirectory": "/var/lib/registry", "dedupe": false, "gc": true},
+        "storage": {
+          "rootDirectory": "/var/lib/registry",
+          "dedupe": false,
+          "gc": true,
+          "retention": {
+            "policies": [
+              {
+                "repositories": ["**"],
+                "deleteUntagged": true,
+                "keepTags": [{"patterns": [".*"], "mostRecentlyPulledCount": 1, "mostRecentlyPushedCount": 2}]
+              }
+            ]
+          }
+        },
         "http": {
           "address": "0.0.0.0",
           "port": "5000",
