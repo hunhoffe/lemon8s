@@ -19,7 +19,7 @@ Each workspace is a [hardened pod](../design.md#the-hardened-workspace-pod) that
 
 [demo.sh](../../deploy/coder/demo.sh) takes a host with a distribution that [Run it on other distributions](other-distributions.md) lists, or Windows with Rancher Desktop, to Claude Code answering through the gateway in a Coder workspace. CI runs it on every distribution and on Windows, with a small workspace of its own in place of Claude Code's.
 
-You need `kubectl`, [Helm](https://helm.sh/docs/intro/install/), [jq](https://jqlang.org/download/), `curl`, and `openssl`, and Docker on Linux, or Rancher Desktop's `nerdctl` on Windows, where the script runs in Git Bash. On kind and minikube, their own CLI loads the images; on K3s, RKE2, kubeadm, and k0s, `sudo` does. Run the script from a clone of the repository at the release's tag, so that it installs the release's chart:
+You need `kubectl`, [Helm](https://helm.sh/docs/intro/install/), [jq](https://jqlang.org/download/), `curl`, and `openssl`, and Docker on Linux, or Rancher Desktop's `nerdctl` on Windows, where the script runs in Git Bash. On kind and minikube, their own CLI loads the images; on K3s, RKE2, kubeadm, and k0s, `sudo` does. Run the script from a clone of the repository at the release's tag, so that it installs the release's chart, with the `l8s` CLI that the README's [Try it](../../README.md#try-it) downloads in that folder or on your PATH:
 
 ```bash
 git clone --branch v0.1.0-alpha https://github.com/lemonade-sdk/lemonnetes && cd lemonnetes
@@ -27,13 +27,14 @@ deploy/coder/demo.sh --distribution k3s
 ```
 
 - **`--distribution`:** `k3s`, `rke2`, `kubeadm`, `k0s`, `kind`, `minikube`, `k3d`, or `rancher-desktop`.
-- **`--release`:** the release the demo installs, or adds its gateway and engine to, `lemonade` by default. The script changes a release it didn't install only when you name it here.
+- **`--release`:** the release the demo installs, or adds its gateway and engine to, `lemonade` by default. The script changes a release it didn't install, such as the README's, only when you name it here: naming it is your consent.
 - **`--namespace`:** that release's namespace, `lemonade` by default.
 - **`--host`:** on [several hosts](several-hosts.md), the agents' engine's host, the release's first by default.
+- **`--build`:** builds the gateway's image and the `l8s` CLI from the clone, and installs the clone's chart with them, in place of the release's.
 
 The script keeps its files, the CLIs and Coder's password included, in `.demo`, which only you should read. After a failure, run it again; it continues from what's there. It:
 
-1. Builds the gateway's image, the `l8s` CLI, and the workspace's image, and loads the images into the cluster. Claude Code's license bars redistribution, so its [Dockerfile](../../deploy/coder/claude-code/Dockerfile) downloads it from npm and checks its SHA-256 when you build.
+1. Builds the workspace's image and loads it into the cluster. Claude Code's license bars redistribution, so its [Dockerfile](../../deploy/coder/claude-code/Dockerfile) downloads it from npm and checks its SHA-256 when you build.
 2. Installs Lemonnetes on the CPU, or adds the gateway to the README's install with `--release lemonade`, with [demo.yaml](../../deploy/coder/demo.yaml)'s Qwen3-0.6B and an engine for keys with no tags. It replaces the install's models and engines, so run it on a test cluster, or before you declare your own. For a GPU, install Lemonnetes as the README does first.
 3. Installs PostgreSQL, the `agents` namespace with its NetworkPolicy, and Coder 2.40.0 from its chart, checked by its SHA-256. [postgres.yaml](../../deploy/coder/postgres.yaml) is one pod with a 1 GiB volume, for trying it out; for a team, put a managed or operator-run database, such as [CloudNativePG](https://cloudnative-pg.io)'s, with backups, in the `coder-db` Secret's `url`.
 4. Copies the gateway's certificate into `agents` for workspaces to trust, and gives ana a Lemonnetes User.
@@ -45,18 +46,7 @@ Then sign in to Coder at the address the script prints, as `ana@example.com`, wi
 Qwen3-0.6B is too small for real work. On a GPU, use Qwen3.6-35B-A3B, the demo's GPU model ([why](../design.md#claude-codes-settings)). Install Lemonnetes on the GPU as the README does, put these entries in place of `demo.yaml`'s `models` and `engines`, and run the script again with `--release lemonade`, which downloads the model's 23.3 GB within its 30-minute timeout:
 
 ```yaml
-models:
-  - name: Qwen3.6-35B-A3B
-    recipe: llamacpp
-    checkpoints:
-      main:
-        checkpoint: unsloth/Qwen3.6-35B-A3B-GGUF:Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf
-        files:
-          Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf: "707a55a8a4397ecde44de0c499d3e68c1ad1d240d1da65826b4949d1043f4450"
-      mmproj:
-        checkpoint: unsloth/Qwen3.6-35B-A3B-GGUF:mmproj-F16.gguf
-        files:
-          mmproj-F16.gguf: "8971ee4f331ff0a4c609374f32984b3d4e6dc086c0aa35f1d637fad1829e887f"
+models: [Qwen3.6-35B-A3B]
 engines:
   - name: agents
     model: Qwen3.6-35B-A3B
@@ -87,7 +77,7 @@ export L8S_AS=l8s-demo L8S_AS_GROUPS=l8s:operators
      kubectl -n agents create secret generic "l8s-key-$id" --from-file=key=/dev/stdin
    ```
 
-   The pipe keeps the key out of the process list. On Windows, where kubectl can't open `/dev/stdin`, `demo.sh` shows a way that works everywhere. To give the key tags, add `--label`; an engine must serve the template's model for exactly those tags.
+   The pipe keeps the key out of the process list. On Windows, where kubectl can't open `/dev/stdin`, make the Secret in PowerShell, as step 1 of [Connect apps](connect-apps.md#open-webui) does, named `l8s-key-<id>`, in `agents`. To give the key tags, add `--label`; an engine must serve the template's model for exactly those tags.
 3. They create a workspace from the `claude-code` template, in the dashboard or with `coder create --template claude-code <name>`.
 
 A key lasts at most `sessions.maxLifetimeDays`, 30 days by default. To renew it, delete their Secret, issue a key into it again, and restart their workspaces. To take an agent's access away, close its key, then delete the Secret:

@@ -6,13 +6,14 @@ set -euo pipefail
 
 usage() {
   echo "usage: deploy/coder/demo.sh --distribution k3s|rke2|kubeadm|k0s|kind|minikube|k3d|rancher-desktop" \
-    "[--workspace DIRECTORY] [--gateway-image IMAGE] [--release NAME] [--namespace NAMESPACE] [--host NODE]" >&2
+    "[--workspace DIRECTORY] [--build | --gateway-image IMAGE] [--release NAME] [--namespace NAMESPACE] [--host NODE]" >&2
   exit 2
 }
 
 distribution=
 workspace=deploy/coder/claude-code
 gateway_image=
+build_from_source=
 release=lemonade
 namespace=lemonade
 host=
@@ -26,6 +27,7 @@ while [ $# -gt 0 ]; do
     --release) release=$2 named=yes ;;
     --namespace) namespace=$2 ;;
     --host) host=$2 ;;
+    --build) build_from_source=yes; shift; continue ;;
     *) usage ;;
   esac
   shift 2
@@ -34,6 +36,7 @@ case $distribution in
   k3s | rke2 | kubeadm | k0s | kind | minikube | k3d | rancher-desktop) ;;
   *) usage ;;
 esac
+[ -z "$build_from_source" ] || [ -z "$gateway_image" ] || usage
 if [ ! -f "$workspace/Dockerfile" ] || [ ! -f "$workspace/check.sh" ]; then
   echo "$workspace needs a Dockerfile and a check.sh" >&2
   exit 2
@@ -71,10 +74,16 @@ build() {
   esac
 }
 
-echo "== Building the images and loading them into the cluster"
+# By default, the release's chart, whose gateway image it pins, and the l8s the README's Try it downloads.
+chart=(oci://ghcr.io/lemonade-sdk/charts/lemonnetes --version "$(sed -n 's/^version: //p' deploy/chart/lemonnetes/Chart.yaml | tr -d '\r')")
+image=()
 l8s=l8s
 built=
-if [ -z "$gateway_image" ]; then
+if [ -n "$build_from_source" ] || [ -n "$gateway_image" ]; then
+  chart=(deploy/chart/lemonnetes)
+fi
+if [ -n "$build_from_source" ]; then
+  echo "== Building the gateway's image and the l8s CLI from this clone"
   built=yes
   gateway_image="l8s-gateway:dev"
   build "$gateway_image" crates
@@ -84,12 +93,18 @@ if [ -z "$gateway_image" ]; then
     docker build --target cli --output type=local,dest=.demo/bin crates
   fi
   l8s=.demo/bin/l8s
+elif [ -z "$gateway_image" ] && ! command -v l8s >/dev/null; then
+  [ -x ./l8s ] || [ -x ./l8s.exe ] ||
+    { echo "Download the l8s CLI into this folder or onto PATH, as the README's Try it does, or pass --build to build it" >&2; exit 2; }
+  l8s=./l8s
 fi
+[ -z "$gateway_image" ] || image=(--set gateway.image="$gateway_image")
+echo "== Building the workspace's image and loading it into the cluster"
 workspace_image="l8s-$(basename "$workspace"):dev"
 build "$workspace_image" "$workspace"
 
 echo "== Lemonnetes with its gateway, and an engine for agents"
-kubectl apply --server-side --force-conflicts --field-manager=helm -f deploy/chart/lemonnetes/crds/
+helm show crds "${chart[@]}" | kubectl apply --server-side --force-conflicts --field-manager=helm -f -
 first=()
 if ! helm -n "$namespace" status "$release" >/dev/null 2>&1; then
   kubectl create namespace "$namespace" --dry-run=client -o yaml | kubectl apply -f -
@@ -99,7 +114,7 @@ fi
 selector=app.kubernetes.io/instance=$release,app.kubernetes.io/component=lemonade
 hosts=$(helm -n "$namespace" get values "$release" --all -o json 2>/dev/null | jq -b -r '.hosts // [] | .[].node' || true)
 if [ -n "$hosts" ]; then
-  # Several hosts: the release's node stays the server's, and the agents' engine runs on --host, or the first host.
+  # Several hosts: the release's node stays as it is, and the agents' engine runs on --host, or the first host.
   [ -n "$host" ] || host=$(head -n 1 <<< "$hosts")
   grep -qxF "$host" <<< "$hosts" || { echo "--host $host isn't one of the release's hosts: $(paste -sd " " <<< "$hosts")" >&2; exit 2; }
   place=(--set "engines[0].host=$host")
@@ -109,8 +124,8 @@ else
   [ -n "$node" ] || node=$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')
   place=(--set node="$node")
 fi
-helm upgrade --install "$release" deploy/chart/lemonnetes --namespace "$namespace" --timeout 30m --reset-then-reuse-values "${first[@]}" \
-  -f deploy/coder/demo.yaml --set gateway.enabled=true --set gateway.image="$gateway_image" "${place[@]}"
+helm upgrade --install "$release" "${chart[@]}" --namespace "$namespace" --timeout 30m --reset-then-reuse-values "${first[@]}" \
+  -f deploy/coder/demo.yaml --set gateway.enabled=true "${image[@]}" "${place[@]}"
 if [ -n "$built" ]; then
   # An image built again keeps its tag, so the gateway restarts to run it.
   kubectl -n "$namespace" rollout restart "deploy/$release-gateway"

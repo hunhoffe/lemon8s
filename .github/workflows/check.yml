@@ -831,7 +831,7 @@ jobs:
           # On the CPU, as the playbook's On the CPU says, with this pull request's chart and the gateway's image the job builds in place of the release's.
           awk -v install="$install" -v agents="$agents" '
             $0 == install {$0 = "./l8s install --chart deploy/chart/lemonnetes --cpu --model Qwen3-0.6B --no-k3s --gateway-image l8s-gateway:dev"}
-            $0 == agents {$0 = "deploy/coder/demo.sh --distribution kind --workspace tests/e2e/workspace --release lemonade"}
+            $0 == agents {$0 = "deploy/coder/demo.sh --distribution kind --workspace tests/e2e/workspace --build --release lemonade"}
             {print}' "$script" | sed "s#$released#deploy/chart/lemonnetes#g" > "$script.ci"
           docker build --target cli --output . crates
           docker build -t l8s-gateway:dev crates
