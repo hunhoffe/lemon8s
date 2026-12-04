@@ -23,13 +23,18 @@ runs:
         deadline=$((SECONDS + 1800))
         # Called from another workflow, as the nightly run calls Check, a job's name starts with the caller's job's.
         match='$1 == name || substr($1, length($1) - length(name) - 2) == " / " name {print $2 "/" $3}'
+        # Every installing job polls at once, so each waits 30 s and up to 10 s more at random, and after an API
+        # error, twice as long each time, up to 2 minutes, to stay under the API's secondary rate limits.
+        backoff=30
         while :; do
           if ! jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
             --jq '.jobs[] | [.name, .status, (.conclusion // "")] | @tsv'); then
             [ "$SECONDS" -lt "$deadline" ] || { echo "::error::the API didn't list this run's jobs within 30 minutes"; exit 1; }
-            sleep 15
+            backoff=$((backoff * 2 > 120 ? 120 : backoff * 2))
+            sleep $((backoff + RANDOM % 10))
             continue
           fi
+          backoff=30
           while IFS= read -r name; do
             [ -n "$name" ] || continue
             state=$(awk -F '\t' -v name="$name" "$match" <<< "$jobs")
@@ -47,7 +52,7 @@ runs:
             echo "::error::the build didn't finish within 30 minutes"
             exit 1
           fi
-          sleep 15
+          sleep $((backoff + RANDOM % 10))
         done
 
     - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
