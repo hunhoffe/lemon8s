@@ -271,8 +271,6 @@ spec:
     sideEffects: false
   approvedFor: []
   isolation: perLabel
-  # agent once approvals are built: a person approves each call an agent's key makes.
-  approval: never
   descriptions:
     fetch: {{ include "l8s.docsFetchDescription" (dict "hosts" $hosts) | quote }}
 {{- end }}

@@ -451,10 +451,9 @@ spec:
   capabilities: {internet: false, credential: false, sideEffects: false}
   approvedFor: [finance]
   isolation: perCall
-  approval: never
 ```
 
-Its tools appear as `notes_<tool>`. An optional `descriptions`, by the server's name for each tool, replaces the description the server gives it, and can change in place. A tool with `internet: true` serves public keys only, whatever its tags. Until they're built, control refuses an `approval` other than `never`, and `isolation: perLabel` for a tool without `internet: true`.
+Its tools appear as `notes_<tool>`. An optional `descriptions`, by the server's name for each tool, replaces the description the server gives it, and can change in place. A tool with `internet: true` serves public keys only, whatever its tags. Until it's built, control refuses `isolation: perLabel` for a tool without `internet: true`.
 
 ## Run it without the gateway
 

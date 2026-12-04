@@ -20,7 +20,7 @@ flowchart LR
 
 ### A Tool, declared like a Model
 
-A Tool resource names its MCP server, states its capabilities (whether it reaches the internet, holds a credential, or has side effects), lists the tags it's approved for, and sets its isolation and its approval rule. Control applies the rule below and writes agentgateway's configuration from the Tools, so a new tool needs no change to the gateway. Only the approval rule and the tools' descriptions can change; a new label, a new server, or new capabilities make a new Tool.
+A Tool resource names its MCP server, states its capabilities (whether it reaches the internet, holds a credential, or has side effects), lists the tags it's approved for, and sets its isolation; part 4 adds its approval rule. Control applies the rule below and writes agentgateway's configuration from the Tools, so a new tool needs no change to the gateway. Only the tools' descriptions, and with part 4 the approval rule, can change; a new label, a new server, or new capabilities make a new Tool.
 
 ### Who a tool serves
 
@@ -37,7 +37,7 @@ No tool server holds two labels' data at once, except a per-call tool's own fron
 
 ### Approvals: the gateway holds the call
 
-A Tool's approval rule is `never`, `always`, or `agent`: when a key issued to an agent makes the call. The gateway holds the call until the person approves it, through `l8s approvals` or inline in the chat app through MCP elicitation where the client supports it. Which versions of Open WebUI and Claude Code support elicitation is checked before that part lands. A timeout refuses, and every decision is audited.
+Part 4 adds the Tool's `approval` field, its approval rule: `never`, `always`, or `agent`, when a key issued to an agent makes the call; the built parts have no such field. Under a rule that asks, the gateway holds the call until the person approves it, through `l8s approvals` or inline in the chat app through MCP elicitation where the client supports it. Which versions of Open WebUI and Claude Code support elicitation is checked before that part lands. A timeout refuses, and every decision is audited.
 
 ### The sandbox: a locked-down container now, a VM later
 

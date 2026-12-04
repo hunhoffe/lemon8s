@@ -1285,7 +1285,6 @@ async fn the_api_server_enforces_the_tool_rules() {
         .await
         .unwrap();
     assert_eq!(created.data["spec"]["server"]["path"], "/mcp");
-    assert_eq!(created.data["spec"]["approval"], "never");
     let tools = cluster.api::<Tool>();
     for change in [
         json!({"spec": {"approvedFor": ["finance", "legal"]}}),
@@ -1300,19 +1299,15 @@ async fn the_api_server_enforces_the_tool_rules() {
         );
         assert_eq!(code, 422, "{change}");
         assert!(
-            message.contains("only approval changes"),
+            message.contains("only descriptions change"),
             "{change}: {message}"
         );
     }
-    for change in [
-        json!({"spec": {"approval": "always"}}),
-        json!({"spec": {"descriptions": {"run": "Runs Python."}}}),
-    ] {
-        tools
-            .patch("runner", &PatchParams::default(), &Patch::Merge(&change))
-            .await
-            .unwrap();
-    }
+    let change = json!({"spec": {"descriptions": {"run": "Runs Python."}}});
+    tools
+        .patch("runner", &PatchParams::default(), &Patch::Merge(&change))
+        .await
+        .unwrap();
 
     cluster.delete_namespace().await;
 }
