@@ -407,7 +407,7 @@ impl ModelsCommand {
                 models::check_engine_load_live(settings, &name, &options).await?;
                 let args = ["load".to_owned(), name.clone()]
                     .into_iter()
-                    .chain(options)
+                    .chain(models::cache_off(options))
                     .collect();
                 models::lemonade(settings, &name, args, host.as_deref(), dry_run).await?;
             }

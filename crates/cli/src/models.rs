@@ -243,15 +243,18 @@ async fn serving(
     .collect())
 }
 
-/// Refuses `lemonade load` options whose `--llamacpp-args` or `--hrx-args` set what the chart
-/// refuses in a model's `llamacpp_args` or `hrx_args`: llama-server's slots, or its host-memory
-/// prompt cache, quoted or not.
+/// `lemonade load` options that take llama-server's arguments.
+const LLAMA_SERVER_ARGS: [&str; 3] = ["--llamacpp-args", "--hrx-args", "--rocmfpx-args"];
+
+/// Refuses `lemonade load` options whose llama-server arguments set what the chart refuses in a
+/// model's `llamacpp_args` or `hrx_args`: llama-server's slots, or its host-memory prompt cache,
+/// quoted or not.
 pub fn check_load(model: &str, options: &[String]) -> Result<(), String> {
     let mut options = options.iter();
     while let Some(option) = options.next() {
         let args = match option.split_once('=') {
-            Some(("--llamacpp-args" | "--hrx-args", args)) => args,
-            None if option == "--llamacpp-args" || option == "--hrx-args" => {
+            Some((name, args)) if LLAMA_SERVER_ARGS.contains(&name) => args,
+            None if LLAMA_SERVER_ARGS.contains(&option.as_str()) => {
                 let Some(args) = options.next() else { break };
                 args
             }
@@ -268,12 +271,35 @@ pub fn check_load(model: &str, options: &[String]) -> Result<(), String> {
             }
             if ["--cache-ram", "-cram", "--cache-idle-slots"].contains(&flag) {
                 return Err(format!(
-                    "l8s models load {model} sets llama-server's host-memory prompt cache, which engines run without (llama.cpp issue 27148)"
+                    "l8s models load {model} sets llama-server's host-memory prompt cache, which the chart turns off (llama.cpp issue 27148)"
                 ));
             }
         }
     }
     Ok(())
+}
+
+/// `options` with `--cache-ram 0` after each set of llama-server arguments: a load's own
+/// arguments replace the ones the chart registered, which turn llama-server's host-memory prompt
+/// cache off, since it takes up to 8 GiB beyond the pod's own memory.
+pub fn cache_off(options: Vec<String>) -> Vec<String> {
+    let mut kept = Vec::with_capacity(options.len());
+    let mut options = options.into_iter();
+    while let Some(option) = options.next() {
+        match option.split_once('=') {
+            Some((name, args)) if LLAMA_SERVER_ARGS.contains(&name) => {
+                kept.push(format!("{name}={}", format!("{args} --cache-ram 0").trim()));
+            }
+            None if LLAMA_SERVER_ARGS.contains(&option.as_str()) => {
+                kept.push(option);
+                if let Some(args) = options.next() {
+                    kept.push(format!("{args} --cache-ram 0").trim().to_owned());
+                }
+            }
+            _ => kept.push(option),
+        }
+    }
+    kept
 }
 
 /// `lemonade load` options that replace an engine's saved llama-server arguments, the chart's
@@ -491,7 +517,7 @@ mod tests {
         };
         let slots =
             "l8s models load Qwen3-0.6B sets llama-server's slots; set engineParallel instead";
-        let cache = "l8s models load Qwen3-0.6B sets llama-server's host-memory prompt cache, which engines run without (llama.cpp issue 27148)";
+        let cache = "l8s models load Qwen3-0.6B sets llama-server's host-memory prompt cache, which the chart turns off (llama.cpp issue 27148)";
         assert_eq!(check(&["--ctx-size", "8192"]), Ok(()));
         assert_eq!(
             check(&["--llamacpp-args", "-fa on --no-cache-idle-slots"]),
@@ -519,6 +545,34 @@ mod tests {
             check(&["--ctx-size", "8192", "--llamacpp-args=--cache-idle-slots"]),
             Err(cache.into())
         );
+        assert_eq!(
+            check(&["--rocmfpx-args", "--cache-ram 2048"]),
+            Err(cache.into())
+        );
+    }
+
+    #[test]
+    fn a_load_s_own_llama_server_args_keep_the_prompt_cache_off() {
+        let off = |options: &[&str]| cache_off(options.iter().map(|o| (*o).to_owned()).collect());
+        assert_eq!(off(&["--ctx-size", "8192"]), ["--ctx-size", "8192"]);
+        assert_eq!(
+            off(&["--llamacpp-args", "-fa on", "--ctx-size", "8192"]),
+            [
+                "--llamacpp-args",
+                "-fa on --cache-ram 0",
+                "--ctx-size",
+                "8192"
+            ]
+        );
+        assert_eq!(
+            off(&["--hrx-args=-fa on"]),
+            ["--hrx-args=-fa on --cache-ram 0"]
+        );
+        assert_eq!(
+            off(&["--rocmfpx-args", ""]),
+            ["--rocmfpx-args", "--cache-ram 0"]
+        );
+        assert_eq!(off(&["--sdcpp-args", "-fa on"]), ["--sdcpp-args", "-fa on"]);
     }
 
     #[test]
