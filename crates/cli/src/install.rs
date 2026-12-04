@@ -227,7 +227,7 @@ pub fn plan(
         return Err("l8s installs K3s on Linux and Rancher Desktop on Windows; here, pass --no-k3s to install on the cluster your kubeconfig reaches".to_owned());
     }
     if options.image_archive.is_some() && !k3s {
-        return Err("--image-archive loads an image into the K3s l8s installs on Linux; load it into your cluster yourself, as the playbook shows".to_owned());
+        return Err("--image-archive loads an image into the K3s l8s installs on Linux; load it into your cluster yourself, as CONTRIBUTING's Run it from a clone shows".to_owned());
     }
     let cpu = options.cpu || rancher_desktop;
     let mut steps = Vec::new();
